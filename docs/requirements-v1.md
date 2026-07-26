@@ -1,7 +1,7 @@
 # go-file-platform v1.0 需求基线
 
 - 文档版本：v1.1
-- 生效状态：Draft（未提交、未签署；M0 闭环并独立复核前不构成已生效基线）
+- 生效状态：Draft（已本地提交；由仓库外证明绑定精确治理 SHA，且 OWNER 正式批准前不构成已生效基线）
 - 原始输入：`file-sharing-platform-requirements.md` v1.0
 - 需求优先级：P0 必须、P1 期望、P2 后续
 - 状态词汇遵循 `docs/development-plan-v1.md` §1.1 真值表；未明确映射、未测试或非 `PROVEN_PASS` 的 P0 和安全需求不得发布

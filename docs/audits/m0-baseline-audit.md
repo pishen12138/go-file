@@ -7,6 +7,8 @@
 - 首轮证据批次：`20260720T152632Z-m0-baseline`（只读历史）
 - closeout 证据批次：`20260723T173237Z-m0-closeout`
 - closeout 证据根：`C:\Users\Administrator\Documents\opencode\plan\_temp\audit\go-file-platform\20260723T173237Z-m0-closeout`
+- signoff 证据批次：`20260726T033739Z-m0-signoff`（从 closeout 字节级派生；不声称重新执行）
+- signoff 证据根：`C:\Users\Administrator\Documents\opencode\plan\_temp\audit\go-file-platform\20260726T033739Z-m0-signoff`
 
 ## 0. 状态词汇
 
@@ -27,7 +29,7 @@
 
 ## 1. 结论
 
-> 说明：`20260723T173237Z-m0-closeout` 已重建本地、远程和扫描原始记录。下表是治理候选提交创建前的状态；执行成功但仍待最终 manifest 和独立复核的项目保持 `NOT_PROVEN`。源码或运行证据已经证明不符合的项目直接标为 `PROVEN_FAIL`。
+> 说明：`20260723T173237Z-m0-closeout` 已重建本地、远程和扫描原始记录；`20260726T033739Z-m0-signoff` 排除不可公开的 host-key 标识源、固定凭据 harness 源码和编译缓存后重建安全索引，完整根 payload inventory 由最终 manifest 生成。下表是仓库内保守状态快照；当前证据接受状态以 signoff 批次中绑定精确 governance commit/tree 的 manifest 和独立证明为准。源码或运行证据已经证明不符合的项目始终标为 `PROVEN_FAIL`。
 
 | 判定 | 当前状态 | 依据/待办 |
 |---|---|---|
