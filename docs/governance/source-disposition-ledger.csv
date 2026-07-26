@@ -1,0 +1,19 @@
+source_clause_id,source_area,original_summary,disposition,replacement_req_id,priority_change,rationale,decision_owner,user_approval
+SRC-AUTH-DEFAULT-ADMIN,身份,首启创建固定默认管理员凭据,rejected,REQ-AUTH-001,P0->P0,固定默认凭据不可接受改为bootstrap一次性secret,PRODUCT,PENDING
+SRC-AUTH-TOKEN-RAW,身份,支持raw或Bearer Token,strengthened,REQ-AUTH-004,P0->P0,仅允许Bearer禁raw降级且旧Token全部失效不迁移,PRODUCT,PENDING
+SRC-GUEST-UPLOAD,权限,可配置游客上传下载权限,deferred,REQ-PERM-001,P0->P1,v1默认拒绝匿名上传是否保留可配置匿名模式待M0-B决策,PRODUCT,PENDING
+SRC-EXPLORER,功能,--path本地目录浏览及向当前目录上传,deferred,REQ-DOM-002,P0->P2,Explorer裸文件路径必须导入Resource或停用不保留旁路,PRODUCT,PENDING
+SRC-VIDEO,功能,--video目录浏览与在线播放,deferred,REQ-DOM-002,P1->P2,基础视频浏览降级为P2转码明确排除,PRODUCT,PENDING
+SRC-P2P,功能,P2P/CLI UDP rendezvous模式,rejected,none,P2->rejected,P2P扩大攻击面且非核心v1排除,PRODUCT,PENDING
+SRC-UPLOAD-UX,交互,多文件拖拽粘贴进度描述纯文本分享,deferred,REQ-UPLOAD-001,P1->P1,安全上传流水线先行UX在M3B补充,PRODUCT,PENDING
+SRC-IMAGE-BED,交互,图床粘贴上传返回URL复制Markdown,deferred,REQ-AUTH-004,P1->P1,图床合约依赖统一授权和API v2,PRODUCT,PENDING
+SRC-SEARCH,功能,搜索排序分页元数据展示,deferred,REQ-DOM-001,P1->P1,搜索需保证非公开项不泄露待M3B,PRODUCT,PENDING
+SRC-QR-COPY,交互,二维码复制链接移动端预览,deferred,REQ-CACHE-001,P1->P1,预览矩阵与缓存一起在M3B定义,PRODUCT,PENDING
+SRC-ADMIN-UI,管理,用户管理站点设置公告页脚统计,strengthened,REQ-PERM-001,P1->P1,管理UI必须建立在命名权限和安全渲染上,PRODUCT,PENDING
+SRC-COUNTER,统计,DownloadCounter历史计数,strengthened,REQ-STAT-001,P1->P0,计数改为权威原子计数与分析分离迁移保留旧值,PRODUCT,PENDING
+SRC-API-COMPAT,兼容,PicGo/ShareX/Typora/CLI/api兼容,strengthened,REQ-API-001,P0->P0,v1至少固定PicGo或ShareX一条兼容路径且旧API不得旁路安全边界,PRODUCT,PENDING
+SRC-SINGLE-BINARY,平台,单可执行文件双击自动开浏览器LAN,deferred,REQ-SUPPLY-003,P0->P2,Tier1锁定Linux Docker桌面单文件降为Tier2,PRODUCT,PENDING
+SRC-MYSQL-MIGRATE,数据,SQLite到MySQL迁移与计数保留,strengthened,REQ-MIG-001,P0->P0,跨引擎迁移需版本化迁移和双库测试,PRODUCT,PENDING
+SRC-SITE-BRANDING,管理,站点标题公告页脚自定义,retained,REQ-PERM-001,P1->P1,保留但需安全渲染和XSS防护,PRODUCT,PENDING
+SRC-FOLDER-SHARE,功能,文件夹Share递归授权打包下载,deferred,none,P0->P2,文件夹Share模型复杂v1不实现,PRODUCT,PENDING
+SRC-ACL,权限,指定用户或用户组Share ACL,deferred,none,P1->P2,身份受众ACL降为P2v1仅匿名/链接/密码,PRODUCT,PENDING
