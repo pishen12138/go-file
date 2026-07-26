@@ -1,6 +1,6 @@
 # go-file-platform
 
-本仓库是 `songquanpeng/go-file` 的安全重构开发分支，当前处于 **M0 基线闭环 / 重构前** 阶段。
+本仓库是 `songquanpeng/go-file` 的安全重构开发分支。M0-B 已选择“保留仓库、旁建新安全核心”的本地实施路径，当前进入 **M1 安全底座开发**。
 
 > [!WARNING]
 > **当前状态：`NO-GO`（不可用于公网、生产数据或发布）。**
@@ -9,8 +9,8 @@
 
 ## 当前定位
 
-- go-file 仅作为 MIT 许可的 UI、上传下载流程、旧 API 和部署代码的**条件性来源**，不是成熟的多用户安全分享核心。
-- 是否继续在此底座上重构，由 M0-B 条件决策决定。
+- go-file 仅作为 MIT 许可代码和 UI/UX 的**条件性来源**，不是成熟的多用户安全分享核心。
+- M0-B 决定在本仓库旁建 constructor-injected 安全核心；旧 controller/model/router 不作为新核心安全边界。见 [`docs/decisions/m0b-platform-decision.md`](docs/decisions/m0b-platform-decision.md)。
 - 完整发布物包含非 MIT 组件（如 QRious GPLv3），**不能**简单声明为“仅 MIT”。上游归属见 [`UPSTREAM.md`](UPSTREAM.md)。
 
 ## 治理与审计文档
@@ -23,6 +23,7 @@
 | [`docs/governance/finding-closure-ledger.md`](docs/governance/finding-closure-ledger.md) | B-01…B-12 阻断问题闭环台账与 Gate 注册表 |
 | [`docs/governance/traceability-matrix.csv`](docs/governance/traceability-matrix.csv) | 需求→工作项→Gate→测试 追踪矩阵 |
 | [`docs/governance/source-disposition-ledger.csv`](docs/governance/source-disposition-ledger.csv) | 原始条款保留/强化/延期/拒绝处置台账 |
+| [`docs/decisions/m0b-platform-decision.md`](docs/decisions/m0b-platform-decision.md) | M0-B 新安全核心与本地实施范围决策 |
 | [`docs/HANDOFF.md`](docs/HANDOFF.md) | 交接说明与接手顺序 |
 | [`docs/upstream-readme-historical.md`](docs/upstream-readme-historical.md) | 上游原始 README 存档（历史参考，非当前承诺） |
 

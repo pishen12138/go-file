@@ -69,6 +69,8 @@ Gate 通过条件一律要求：绑定精确 commit/tree、有原始命令记录
 | G-M0B-LICENSE | 许可证处置 | QRious、ECharts、图标/artwork 和 notices 均已替换或有批准的法律结论与完整发布义务 |
 | G-M0B-VERSION | 版本输入失败关闭 | 缺失/空/无效版本时所有构建入口失败；产物记录固定版本和源码身份 |
 
+M0-B 决策记录：`docs/decisions/m0b-platform-decision.md`。其中 `LOCAL_IMPLEMENTATION_GO` 是 OWNER 对本地隔离 M1 编码/测试的范围授权，不是 Gate 状态，也不改变上述非通过 Gate 或部署/发布 `NO-GO`。
+
 ### M1 安全底座 Gate
 
 | Gate ID | 名称 | 通过条件 | 关联需求 |
@@ -98,6 +100,7 @@ Gate 通过条件一律要求：绑定精确 commit/tree、有原始命令记录
 | G-M3A-RATE | 限频与后备 | 多维限频、可信代理、Redis TTL/基数及故障后备满足固定参数 | REQ-RATE-001 |
 | G-M3B-VISIBILITY | 公开可见性 | 只有明确有效且可发现的 Share 出现在首页/搜索/站点地图 | REQ-DOM-003 |
 | G-M3B-CACHE | 缓存矩阵 | 授权先于 ETag/304；public/unlisted/protected/error 响应缓存策略符合矩阵 | REQ-CACHE-001 |
+| G-M3B-THUMB | 缩略图解码安全 | 解码前像素限制及内存/CPU/墙钟限制通过；缓存键由 G-M3B-CACHE 验收，读取授权由 G-M2-AUTHZ 验收 | REQ-UPLOAD-003 |
 | G-M4-API | API v2 与兼容 | OpenAPI、统一错误、幂等、Bearer scope、并发/限频语义与选定兼容客户端通过；旧 API 有明确截止策略 | REQ-API-001 |
 | G-M5-STAT | 统计契约 | 统计真值表冻结；writer 实际字节与业务事件区分且可对账 | REQ-STAT-001 |
 | G-M5-PRIV | 隐私最小化 | IP/Referer/路径最小化、HMAC 假名化、留存和删除规则通过 | REQ-PRIV-001 |

@@ -33,7 +33,7 @@
 
 ### 1.3 底座定位
 
-go-file 仅作为 MIT 许可的轻量 UI、上传下载流程、旧 API 和部署代码来源，不视为成熟的多用户安全分享核心。是否继续使用该底座由 M0-B 条件决策决定。
+go-file 仅作为 MIT 许可代码、轻量 UI/UX 和兼容分析来源，不视为成熟的多用户安全分享核心。M0-B 已决定保留仓库但旁建 constructor-injected 安全核心；旧 controller/model/router 不构成新安全边界，详见 `docs/decisions/m0b-platform-decision.md`。
 
 ## 2. 领域不变量
 
@@ -79,7 +79,7 @@ Resource 不得通过物理路径直接公开。`/upload`、`/image`、`/explore
 - Cookie 为 Host-only，并设置 `HttpOnly`、`Secure`、`SameSite=Lax` 或更严格策略。
 - 登录、提权、降权和密码修改后轮换 Session。
 - 默认空闲超时不超过 30 分钟，绝对超时不超过 24 小时；可配置但不得无限期。
-- 登出、封禁、删除、降权和全局安全事件后旧会话立即失效。
+- 普通登出立即撤销当前 Session；封禁、删除、降权和全局安全事件立即撤销该用户全部旧 Session。
 - 浏览器 Cookie 认证的状态变更接口必须校验 CSRF token，并校验 Origin/Sec-Fetch-Site。
 - 登录和其他跳转目标只允许本站规范化路径，外部或协议相对目标一律拒绝。
 

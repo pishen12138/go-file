@@ -129,6 +129,13 @@ M0-A 分两个证据批次：
 
 ## 5. M0-B：底座条件决策
 
+### 决策结果（2026-07-26）
+
+- 采用 `docs/decisions/m0b-platform-decision.md`：保留仓库，旁建 constructor-injected 安全核心，不在旧控制器上增量建立安全边界。
+- `LOCAL_IMPLEMENTATION_GO` 只允许本地/授权隔离环境的 M1 开发；M0-B 聚合、部署、生产数据和发布仍为 `NO-GO`。
+- 新核心使用显式 allowlist router，M1 不注册任何旧文件路径、旧 API、下载或静态上传目录。
+- `G-M0B-SUPPLY`、`G-M0B-SECRET`、`G-M0B-LICENSE`、`G-M0B-VERSION` 保持非通过，不能被架构决策替代。
+
 ### 工作项
 
 1. 修复或隔离历史秘密：删除示例硬编码 Token，确认是否需要轮换，建立 secret scanning 门禁。
@@ -151,7 +158,7 @@ M0-A 分两个证据批次：
 ### 工作项
 
 1. 首启 bootstrap 流程，删除固定管理员密码。
-2. 密码 hash、旧明文密码迁移、参数升级和强制重置。
+2. 密码 hash、旧明文密码强制重置、历史 bcrypt 即时升级和参数升级；正常登录不验证旧明文值。
 3. Session/Cookie/CSRF/Origin 校验、会话轮换和撤销。
 4. 新 API Token 表、hash、scope、有效期和撤销；旧 Token 截止策略。
 5. 安全响应头、可信代理、TLS 感知和日志脱敏。
@@ -162,7 +169,7 @@ M0-A 分两个证据批次：
 ### 门禁
 
 - 无固定默认密码、空密码登录和明文认证凭据。
-- 封禁/降权/登出/改密后会话和 Token 失效。
+- 普通登出撤销当前 Session；封禁/删除/降权/改密撤销全部 Session 和 API Token；全局安全事件按事件范围撤销全部相关 Session。
 - CSRF、Cookie、会话固定、CORS、日志泄漏负向测试通过。
 - 上传路径穿越、符号链接、大小、MIME 和失败补偿测试通过。
 - SQLite/MySQL 迁移错误阻止启动，并可重复执行。
