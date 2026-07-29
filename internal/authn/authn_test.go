@@ -1,0 +1,530 @@
+package authn
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go-file/internal/httpsecurity"
+	"go-file/internal/migrate"
+	"go-file/internal/password"
+
+	_ "github.com/mattn/go-sqlite3"
+	"golang.org/x/crypto/bcrypt"
+)
+
+var testPassword = []byte("correct horse battery staple")
+
+type lockedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (clock *lockedClock) Now() time.Time {
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	return clock.now
+}
+
+func (clock *lockedClock) Set(value time.Time) {
+	clock.mu.Lock()
+	clock.now = value
+	clock.mu.Unlock()
+}
+
+type testEnvironment struct {
+	db      *sql.DB
+	dsn     string
+	manager *Manager
+	clock   *lockedClock
+	keys    KeySet
+	secret  []byte
+}
+
+func newTestEnvironment(t *testing.T, connections int) testEnvironment {
+	t.Helper()
+	name := strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())
+	dsn := fmt.Sprintf("file:authn-review-%s?mode=memory&cache=shared&_foreign_keys=on&_busy_timeout=10000", name)
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(connections)
+	t.Cleanup(func() { _ = db.Close() })
+	if err := migrate.Apply(context.Background(), db, migrate.SQLite); err != nil {
+		t.Fatalf("migrate.Apply() error = %v", err)
+	}
+	hasher, err := password.New(password.Options{MaxConcurrency: 32, Rand: rand.Reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &lockedClock{now: time.Date(2026, 7, 26, 12, 0, 0, 123456000, time.UTC)}
+	keys := KeySet{
+		Sessions: HMACKey{ID: "session-2026", Material: bytes.Repeat([]byte{0x11}, 32)},
+		Tokens:   HMACKey{ID: "token-2026", Material: bytes.Repeat([]byte{0x22}, 32)},
+		Audit:    HMACKey{ID: "audit-2026", Material: bytes.Repeat([]byte{0x33}, 32)},
+		CSRF:     HMACKey{ID: "csrf-2026", Material: bytes.Repeat([]byte{0x44}, 32)},
+	}
+	secret := bytes.Repeat([]byte{0x5a}, 32)
+	manager, err := New(Options{DB: db, Dialect: migrate.SQLite, Clock: clock.Now, Random: rand.Reader, PasswordHasher: hasher, Keys: keys, BootstrapSecret: secret})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	return testEnvironment{db: db, dsn: dsn, manager: manager, clock: clock, keys: keys, secret: secret}
+}
+
+func requestAudit(source Source) AuditMetadata {
+	return AuditMetadata{RequestID: "0123456789abcdef0123456789abcdef", Source: source}
+}
+
+func bootstrapAdmin(t *testing.T, environment testEnvironment) User {
+	t.Helper()
+	user, err := environment.manager.BootstrapConsole(context.Background(), BootstrapRequest{Username: "admin", Password: testPassword, Audit: requestAudit(SourceCLI)})
+	if err != nil {
+		t.Fatalf("BootstrapConsole() error = %v", err)
+	}
+	return user
+}
+
+func beginAndLogin(t *testing.T, environment testEnvironment, username string, passwordValue []byte, source Source) SessionCredentials {
+	t.Helper()
+	metadata := requestAudit(source)
+	preauth, err := environment.manager.BeginLogin(context.Background(), metadata)
+	if err != nil {
+		t.Fatalf("BeginLogin() error = %v", err)
+	}
+	credentials, err := environment.manager.Login(context.Background(), LoginRequest{Username: username, Password: passwordValue, PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: metadata})
+	if err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+	return credentials
+}
+
+func addUser(t *testing.T, environment testEnvironment, username, role string) (User, []byte) {
+	t.Helper()
+	value := []byte(username + " secure password")
+	hash, err := environment.manager.password.Hash(context.Background(), value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := environment.clock.Now().UnixMicro()
+	result, err := environment.db.Exec(`INSERT INTO m1_users (username, password_hash, reset_required, role, status, auth_version, created_at, updated_at) VALUES (?, ?, 0, ?, 'active', 1, ?, ?)`, username, []byte(hash), role, now, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := result.LastInsertId()
+	return User{ID: id, Username: username, Role: role, Status: "active", AuthVersion: 1}, value
+}
+
+func createToken(t *testing.T, environment testEnvironment, actor Actor, name string, scopes []Scope, expiry *time.Time) TokenCredentials {
+	t.Helper()
+	credentials, err := environment.manager.CreateToken(context.Background(), actor, CreateTokenRequest{Name: name, Scopes: scopes, ExpiresAt: expiry, Audit: requestAudit(SourceWeb)})
+	if err != nil {
+		t.Fatalf("CreateToken() error = %v", err)
+	}
+	return credentials
+}
+
+func authenticateToken(t *testing.T, environment testEnvironment, raw string, scopes ...Scope) TokenPrincipal {
+	t.Helper()
+	principal, err := environment.manager.AuthenticateToken(context.Background(), raw, requestAudit(SourceAPI), scopes...)
+	if err != nil {
+		t.Fatalf("AuthenticateToken() error = %v", err)
+	}
+	return principal
+}
+
+func TestBootstrapConsoleNetworkConcurrencyAndRestart(t *testing.T) {
+	t.Run("network always requires configured exact secret", func(t *testing.T) {
+		environment := newTestEnvironment(t, 2)
+		request := BootstrapNetworkRequest{BootstrapRequest: BootstrapRequest{Username: "admin", Password: testPassword, Audit: requestAudit(SourceWeb)}}
+		if _, err := environment.manager.BootstrapNetwork(context.Background(), request); !errors.Is(err, ErrBootstrapDenied) {
+			t.Fatalf("secretless network bootstrap error = %v", err)
+		}
+		request.Secret = bytes.Repeat([]byte{0x5b}, 32)
+		if _, err := environment.manager.BootstrapNetwork(context.Background(), request); !errors.Is(err, ErrBootstrapDenied) {
+			t.Fatalf("wrong-secret network bootstrap error = %v", err)
+		}
+		request.Secret = environment.secret
+		user, err := environment.manager.BootstrapNetwork(context.Background(), request)
+		if err != nil || user.Role != "admin" {
+			t.Fatalf("BootstrapNetwork() = %+v, %v", user, err)
+		}
+		if _, err := environment.manager.BootstrapNetwork(context.Background(), request); !errors.Is(err, ErrAlreadyInstalled) {
+			t.Fatalf("consumed network secret error = %v", err)
+		}
+	})
+
+	t.Run("console is explicit and secretless", func(t *testing.T) {
+		environment := newTestEnvironment(t, 1)
+		if _, err := environment.manager.BootstrapConsole(context.Background(), BootstrapRequest{Username: "admin", Password: testPassword, Audit: requestAudit(SourceCLI)}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("one concurrent winner", func(t *testing.T) {
+		environment := newTestEnvironment(t, 8)
+		const callers = 16
+		start := make(chan struct{})
+		results := make(chan error, callers)
+		var wait sync.WaitGroup
+		for i := 0; i < callers; i++ {
+			wait.Add(1)
+			go func(index int) {
+				defer wait.Done()
+				<-start
+				_, err := environment.manager.BootstrapConsole(context.Background(), BootstrapRequest{Username: fmt.Sprintf("admin%d", index), Password: testPassword, Audit: requestAudit(SourceCLI)})
+				results <- err
+			}(i)
+		}
+		close(start)
+		wait.Wait()
+		close(results)
+		successes := 0
+		for err := range results {
+			if err == nil {
+				successes++
+			} else if !errors.Is(err, ErrAlreadyInstalled) {
+				t.Errorf("loser error = %v", err)
+			}
+		}
+		if successes != 1 {
+			t.Fatalf("successes = %d, want 1", successes)
+		}
+	})
+
+	t.Run("restart cannot reuse bootstrap", func(t *testing.T) {
+		environment := newTestEnvironment(t, 2)
+		bootstrapAdmin(t, environment)
+		hasher, _ := password.New(password.Options{Rand: rand.Reader})
+		restarted, err := New(Options{DB: environment.db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: rand.Reader, PasswordHasher: hasher, Keys: environment.keys, BootstrapSecret: environment.secret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = restarted.BootstrapNetwork(context.Background(), BootstrapNetworkRequest{BootstrapRequest: BootstrapRequest{Username: "other", Password: testPassword, Audit: requestAudit(SourceWeb)}, Secret: bytes.Repeat([]byte{0x01}, 32)})
+		if !errors.Is(err, ErrAlreadyInstalled) {
+			t.Fatalf("restart bootstrap error = %v", err)
+		}
+	})
+}
+
+func TestPreAuthLoginFixationCSRFAndDeniedAudit(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	bootstrapAdmin(t, environment)
+	metadata := requestAudit(SourceWeb)
+	if _, err := environment.manager.Login(context.Background(), LoginRequest{Username: "admin", Password: testPassword, Audit: metadata}); !errors.Is(err, ErrCSRF) {
+		t.Fatalf("direct Login() error = %v, want ErrCSRF", err)
+	}
+	preauth, err := environment.manager.BeginLogin(context.Background(), metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.manager.VerifyPreAuthCSRF(context.Background(), preauth.Cookie.Value, preauth.CSRFToken); err != nil {
+		t.Fatalf("VerifyPreAuthCSRF() error = %v", err)
+	}
+	wrongCSRF := strings.Repeat("A", 43)
+	if _, err := environment.manager.Login(context.Background(), LoginRequest{Username: "admin", Password: testPassword, PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: wrongCSRF, Audit: metadata}); !errors.Is(err, ErrCSRF) {
+		t.Fatalf("wrong-CSRF Login() error = %v", err)
+	}
+
+	preauth, _ = environment.manager.BeginLogin(context.Background(), metadata)
+	credentials, err := environment.manager.Login(context.Background(), LoginRequest{Username: "admin", Password: testPassword, PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: metadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credentials.Cookie.Value == preauth.Cookie.Value || credentials.Session.UserID == 0 {
+		t.Fatal("login reused anonymous session or failed to bind a user")
+	}
+	if err := environment.manager.VerifyPreAuthCSRF(context.Background(), preauth.Cookie.Value, preauth.CSRFToken); !errors.Is(err, ErrCSRF) {
+		t.Fatalf("consumed preauth error = %v", err)
+	}
+	if _, err := environment.manager.Login(context.Background(), LoginRequest{Username: "admin", Password: testPassword, PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: metadata}); !errors.Is(err, ErrCSRF) {
+		t.Fatalf("replayed preauth error = %v", err)
+	}
+
+	for _, attempt := range []struct {
+		username string
+		password []byte
+	}{{"admin", []byte("wrong password")}, {"missing", []byte("wrong password")}} {
+		pre, _ := environment.manager.BeginLogin(context.Background(), metadata)
+		if _, err := environment.manager.Login(context.Background(), LoginRequest{Username: attempt.username, Password: attempt.password, PreAuthCookie: pre.Cookie.Value, PreAuthCSRF: pre.CSRFToken, Audit: metadata}); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("denied login error = %v", err)
+		}
+	}
+	rows, err := environment.db.Query(`SELECT target_id, reason FROM m1_audit_events WHERE action = 'auth.denied' AND target_type = 'login' ORDER BY event_id DESC LIMIT 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var pseudonym, reason string
+		if err := rows.Scan(&pseudonym, &reason); err != nil {
+			t.Fatal(err)
+		}
+		if len(pseudonym) != 64 || strings.Contains(pseudonym, "admin") || strings.Contains(pseudonym, "missing") || reason != "credentials_rejected" {
+			t.Fatalf("unsafe denied event: pseudonym=%q reason=%q", pseudonym, reason)
+		}
+		count++
+	}
+	if count != 2 {
+		t.Fatalf("denied event count = %d", count)
+	}
+}
+
+func TestDeniedLoginAuditFailureIsDeterministic(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	bootstrapAdmin(t, environment)
+	metadata := requestAudit(SourceWeb)
+	preauth, _ := environment.manager.BeginLogin(context.Background(), metadata)
+	if _, err := environment.db.Exec(`CREATE TRIGGER reject_auth_audit BEFORE INSERT ON m1_audit_events BEGIN SELECT RAISE(ABORT, 'reject audit'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := environment.manager.Login(context.Background(), LoginRequest{Username: "admin", Password: []byte("wrong password"), PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: metadata})
+	if !errors.Is(err, ErrAudit) {
+		t.Fatalf("Login() error = %v, want ErrAudit", err)
+	}
+	if err := environment.manager.VerifyPreAuthCSRF(context.Background(), preauth.Cookie.Value, preauth.CSRFToken); err != nil {
+		t.Fatalf("preauth was consumed despite audit rollback: %v", err)
+	}
+}
+
+func TestDeniedSessionAndTokenAuditFailureIsDeterministic(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	bootstrapAdmin(t, environment)
+	if _, err := environment.db.Exec(`CREATE TRIGGER reject_denied_auth BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'auth.denied' BEGIN SELECT RAISE(ABORT, 'reject'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.manager.AuthenticateSession(context.Background(), "malformed", requestAudit(SourceWeb)); !errors.Is(err, ErrAudit) {
+		t.Fatalf("AuthenticateSession() error = %v, want ErrAudit", err)
+	}
+	if _, err := environment.manager.AuthenticateToken(context.Background(), "malformed", requestAudit(SourceAPI)); !errors.Is(err, ErrAudit) {
+		t.Fatalf("AuthenticateToken() error = %v, want ErrAudit", err)
+	}
+}
+
+func TestPreAuthCSRFComposesWithOriginAndFetchMetadata(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	bootstrapAdmin(t, environment)
+	preauth, err := environment.manager.BeginLogin(context.Background(), requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator, err := httpsecurity.NewOriginValidator("https://app.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if err := validator.Validate(request); err != nil {
+			http.Error(writer, "forbidden", http.StatusForbidden)
+			return
+		}
+		cookie, err := request.Cookie(SessionCookieName)
+		if err != nil || environment.manager.VerifyPreAuthCSRF(request.Context(), cookie.Value, request.Header.Get("X-CSRF-Token")) != nil {
+			http.Error(writer, "forbidden", http.StatusForbidden)
+			return
+		}
+		writer.WriteHeader(http.StatusNoContent)
+	})
+	request := httptest.NewRequest(http.MethodPost, "https://app.example/login", nil)
+	request.Header.Set("Origin", "https://app.example")
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	request.Header.Set("X-CSRF-Token", preauth.CSRFToken)
+	request.AddCookie(&preauth.Cookie)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("combined valid status = %d", recorder.Code)
+	}
+	for _, missing := range []string{"Origin", "Sec-Fetch-Site", "X-CSRF-Token"} {
+		clone := request.Clone(context.Background())
+		clone.Header = request.Header.Clone()
+		clone.Header.Del(missing)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, clone)
+		if recorder.Code != http.StatusForbidden {
+			t.Fatalf("missing %s status = %d", missing, recorder.Code)
+		}
+	}
+}
+
+func TestForwardedOrLoopbackAddressCannotBypassNetworkSecret(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	request := httptest.NewRequest(http.MethodPost, "https://app.example/bootstrap", nil)
+	request.RemoteAddr = "127.0.0.1:1234"
+	request.Header.Set("Forwarded", "for=127.0.0.1;proto=https")
+	request.Header.Set("X-Forwarded-For", "127.0.0.1")
+	bootstrap := BootstrapNetworkRequest{BootstrapRequest: BootstrapRequest{Username: "admin", Password: testPassword, Audit: requestAudit(SourceWeb)}}
+	if _, err := environment.manager.BootstrapNetwork(request.Context(), bootstrap); !errors.Is(err, ErrBootstrapDenied) {
+		t.Fatalf("loopback/proxy secretless bootstrap error = %v", err)
+	}
+}
+
+func TestLoginRehashHMACOnlyAndStrictTokenState(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	user := bootstrapAdmin(t, environment)
+	legacy, err := bcrypt.GenerateFromPassword(testPassword, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.db.Exec(`UPDATE m1_users SET password_hash = ? WHERE id = ?`, legacy, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	credentials := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	var passwordHash string
+	if err := environment.db.QueryRow(`SELECT password_hash FROM m1_users WHERE id = ?`, user.ID).Scan(&passwordHash); err != nil || !strings.HasPrefix(passwordHash, "$argon2id$") {
+		t.Fatalf("rehash = %q, %v", passwordHash, err)
+	}
+	parsedSession, err := parseCredential(credentials.Cookie.Value, sessionPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sessionMAC, csrfMAC []byte
+	if err := environment.db.QueryRow(`SELECT secret_hmac, csrf_hmac FROM m1_sessions WHERE id = ?`, credentials.Session.SessionID).Scan(&sessionMAC, &csrfMAC); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(sessionMAC, parsedSession.secret) || len(sessionMAC) != 32 || len(csrfMAC) != 32 || credentials.Cookie.Name != SessionCookieName || !credentials.Cookie.Secure || !credentials.Cookie.HttpOnly || credentials.Cookie.Path != "/" {
+		t.Fatal("unsafe session persistence or cookie semantics")
+	}
+	if err := environment.manager.VerifyCSRF(context.Background(), credentials.Session.Actor, credentials.CSRFToken); err != nil {
+		t.Fatalf("VerifyCSRF() error = %v", err)
+	}
+	if _, err := environment.manager.CreateToken(context.Background(), credentials.Session.Actor, CreateTokenRequest{Name: "bad", Scopes: []Scope{"Upload"}, Audit: requestAudit(SourceWeb)}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("noncanonical scope error = %v", err)
+	}
+	token := createToken(t, environment, credentials.Session.Actor, "upload", []Scope{ScopeUpload}, nil)
+	parsedToken, err := parseCredential(token.Token, tokenPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tokenMAC []byte
+	var tokenAuth int64
+	var scopes string
+	if err := environment.db.QueryRow(`SELECT secret_hmac, auth_version, scopes FROM m1_api_tokens WHERE id = ?`, token.Metadata.ID).Scan(&tokenMAC, &tokenAuth, &scopes); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(tokenMAC, parsedToken.secret) || len(tokenMAC) != 32 || tokenAuth != user.AuthVersion || scopes != "upload" {
+		t.Fatalf("unsafe token row: auth=%d scopes=%q", tokenAuth, scopes)
+	}
+	if _, err := environment.manager.AuthenticateToken(context.Background(), token.Token, requestAudit(SourceAPI), ScopeUpload); err != nil {
+		t.Fatalf("AuthenticateToken() error = %v", err)
+	}
+}
+
+func TestSensitiveMutationAuditFailureRollsBack(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	var oldHash string
+	if err := environment.db.QueryRow(`SELECT password_hash FROM m1_users WHERE id = ?`, session.Session.UserID).Scan(&oldHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.db.Exec(`CREATE TRIGGER reject_password_audit BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'user.password.change' BEGIN SELECT RAISE(ABORT, 'reject'); END`); err != nil {
+		t.Fatal(err)
+	}
+	err := environment.manager.ChangePassword(context.Background(), session.Session.Actor, ChangePasswordRequest{NewPassword: []byte("replacement secure password"), Audit: requestAudit(SourceWeb)})
+	if !errors.Is(err, ErrAudit) {
+		t.Fatalf("ChangePassword() error = %v, want ErrAudit", err)
+	}
+	var currentHash string
+	var authVersion int64
+	if err := environment.db.QueryRow(`SELECT password_hash, auth_version FROM m1_users WHERE id = ?`, session.Session.UserID).Scan(&currentHash, &authVersion); err != nil {
+		t.Fatal(err)
+	}
+	if currentHash != oldHash || authVersion != 1 {
+		t.Fatal("password mutation committed despite audit failure")
+	}
+	if _, err := environment.manager.AuthenticateSession(context.Background(), session.Cookie.Value, requestAudit(SourceWeb)); err != nil {
+		t.Fatalf("session revoked despite rollback: %v", err)
+	}
+}
+
+func TestUserRoleAndStatusFailClosed(t *testing.T) {
+	t.Run("schema rejects unknown values", func(t *testing.T) {
+		environment := newTestEnvironment(t, 1)
+		now := environment.clock.Now().UnixMicro()
+		for _, test := range []struct {
+			username, role, status string
+		}{
+			{username: "unknown-role", role: "operator", status: UserStatusActive},
+			{username: "unknown-status", role: RoleUser, status: "pending"},
+		} {
+			if _, err := environment.db.Exec(`INSERT INTO m1_users (username, password_hash, reset_required, role, status, auth_version, created_at, updated_at) VALUES (?, X'01', 0, ?, ?, 1, ?, ?)`, test.username, test.role, test.status, now, now); err == nil {
+				t.Fatalf("schema accepted role=%q status=%q", test.role, test.status)
+			}
+		}
+	})
+
+	for _, test := range []struct {
+		name, column, value string
+	}{
+		{name: "unknown role", column: "role", value: "operator"},
+		{name: "unknown status", column: "status", value: "pending"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			environment := newTestEnvironment(t, 1)
+			user := bootstrapAdmin(t, environment)
+			session := beginAndLogin(t, environment, user.Username, testPassword, SourceWeb)
+			token := createToken(t, environment, session.Session.Actor, "runtime-state", []Scope{ScopeUpload}, nil)
+			if _, err := environment.db.Exec(`PRAGMA ignore_check_constraints = ON`); err != nil {
+				t.Fatal(err)
+			}
+			statement := fmt.Sprintf(`UPDATE m1_users SET %s = ? WHERE id = ?`, test.column)
+			if _, err := environment.db.Exec(statement, test.value, user.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := environment.manager.AuthenticateSession(context.Background(), session.Cookie.Value, requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("AuthenticateSession() error = %v, want ErrUnauthenticated", err)
+			}
+			if _, err := environment.manager.AuthenticateToken(context.Background(), token.Token, requestAudit(SourceAPI), ScopeUpload); !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("AuthenticateToken() error = %v, want ErrUnauthenticated", err)
+			}
+		})
+	}
+}
+
+func TestPasswordVerificationCapacityDoesNotBlockEstablishedCredentials(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	token := createToken(t, environment, session.Session.Actor, "capacity", []Scope{ScopeUpload}, nil)
+	preauth, err := environment.manager.BeginLogin(context.Background(), requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < cap(environment.manager.loginSlots); i++ {
+		environment.manager.loginSlots <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(environment.manager.loginSlots); i++ {
+			<-environment.manager.loginSlots
+		}
+	}()
+
+	_, err = environment.manager.Login(context.Background(), LoginRequest{
+		Username: "admin", Password: testPassword, PreAuthCookie: preauth.Cookie.Value,
+		PreAuthCSRF: preauth.CSRFToken, Audit: requestAudit(SourceWeb),
+	})
+	if !errors.Is(err, ErrAuthenticationCapacity) {
+		t.Fatalf("Login() error = %v, want ErrAuthenticationCapacity", err)
+	}
+	if err := environment.manager.VerifyPreAuthCSRF(context.Background(), preauth.Cookie.Value, preauth.CSRFToken); err != nil {
+		t.Fatalf("capacity rejection consumed pre-auth state: %v", err)
+	}
+	if _, err := environment.manager.AuthenticateSession(context.Background(), session.Cookie.Value, requestAudit(SourceWeb)); err != nil {
+		t.Fatalf("AuthenticateSession() while login slots full = %v", err)
+	}
+	if _, err := environment.manager.AuthenticateToken(context.Background(), token.Token, requestAudit(SourceAPI), ScopeUpload); err != nil {
+		t.Fatalf("AuthenticateToken() while login slots full = %v", err)
+	}
+}

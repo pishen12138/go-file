@@ -1,0 +1,271 @@
+package authn
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"go-file/internal/migrate"
+
+	"github.com/mattn/go-sqlite3"
+)
+
+const countingSQLiteDriverName = "authn-counting-sqlite3"
+
+var auditStatementCounter = &countingDriver{Driver: &sqlite3.SQLiteDriver{}}
+
+func init() {
+	sql.Register(countingSQLiteDriverName, auditStatementCounter)
+}
+
+type countingDriver struct {
+	driver.Driver
+	mu         sync.Mutex
+	statements []string
+	rowsRead   int
+}
+
+func (d *countingDriver) Open(name string) (driver.Conn, error) {
+	connection, err := d.Driver.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &countingConn{Conn: connection, owner: d}, nil
+}
+
+func (d *countingDriver) record(query string) {
+	d.mu.Lock()
+	d.statements = append(d.statements, strings.Join(strings.Fields(query), " "))
+	d.mu.Unlock()
+}
+
+func (d *countingDriver) reset() {
+	d.mu.Lock()
+	d.statements = nil
+	d.rowsRead = 0
+	d.mu.Unlock()
+}
+
+func (d *countingDriver) snapshot() ([]string, int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.statements...), d.rowsRead
+}
+
+func (d *countingDriver) recordRow() {
+	d.mu.Lock()
+	d.rowsRead++
+	d.mu.Unlock()
+}
+
+type countingConn struct {
+	driver.Conn
+	owner *countingDriver
+}
+
+func (c *countingConn) ExecContext(ctx context.Context, query string, arguments []driver.NamedValue) (driver.Result, error) {
+	executor, ok := c.Conn.(driver.ExecerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	c.owner.record(query)
+	return executor.ExecContext(ctx, query, arguments)
+}
+
+func (c *countingConn) QueryContext(ctx context.Context, query string, arguments []driver.NamedValue) (driver.Rows, error) {
+	queryer, ok := c.Conn.(driver.QueryerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	c.owner.record(query)
+	rows, err := queryer.QueryContext(ctx, query, arguments)
+	if err != nil {
+		return nil, err
+	}
+	return &countingRows{Rows: rows, owner: c.owner}, nil
+}
+
+type countingRows struct {
+	driver.Rows
+	owner *countingDriver
+}
+
+func (r *countingRows) Next(destination []driver.Value) error {
+	err := r.Rows.Next(destination)
+	if err == nil {
+		r.owner.recordRow()
+	}
+	return err
+}
+
+func TestAuditAppendQueryShapeIsConstant(t *testing.T) {
+	fixtures := []struct {
+		name   string
+		record auditRecord
+	}{
+		{name: "authentication denial", record: deniedAuditFixture("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")},
+		{name: "upload rejection", record: rejectedUploadAuditFixture(1)},
+		{name: "state mutation", record: tokenCreationAuditFixture(1)},
+	}
+	for _, fixture := range fixtures {
+		t.Run(fixture.name, func(t *testing.T) {
+			var baseline []string
+			var baselineRows int
+			for _, historySize := range []int{1, 1000} {
+				t.Run(strconv.Itoa(historySize), func(t *testing.T) {
+					environment := newTestEnvironment(t, 2)
+					bootstrapAdmin(t, environment)
+					seedAuditHistory(t, environment, historySize)
+					manager, db := countingManager(t, environment)
+
+					auditStatementCounter.reset()
+					tx, err := db.BeginTx(context.Background(), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = manager.appendAuditTx(context.Background(), tx, environment.clock.Now(), fixture.record)
+					if err != nil {
+						_ = tx.Rollback()
+						t.Fatalf("appendAuditTx() error = %v", err)
+					}
+					if err := tx.Commit(); err != nil {
+						t.Fatal(err)
+					}
+
+					statements, rowsRead := auditStatementCounter.snapshot()
+					assertConstantAuditStatements(t, statements)
+					if len(statements) != 4 {
+						t.Fatalf("append statement count = %d, want 4: %#v", len(statements), statements)
+					}
+					if historySize == 1 {
+						baseline = statements
+						baselineRows = rowsRead
+					} else if !reflect.DeepEqual(statements, baseline) {
+						t.Fatalf("append statements differ by history size\n1 event: %#v\n1000 events: %#v", baseline, statements)
+					}
+					if rowsRead != 2 || rowsRead != baselineRows {
+						t.Fatalf("append rows read = %d, baseline = %d; want 2", rowsRead, baselineRows)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestInvalidSessionAndBearerAuditsHaveConstantQueryShape(t *testing.T) {
+	var baseline []string
+	var baselineRows int
+	for _, historySize := range []int{1, 1000} {
+		t.Run(strconv.Itoa(historySize), func(t *testing.T) {
+			environment := newTestEnvironment(t, 2)
+			bootstrapAdmin(t, environment)
+			seedAuditHistory(t, environment, historySize)
+			manager, db := countingManager(t, environment)
+
+			auditStatementCounter.reset()
+			if _, err := manager.AuthenticateSession(context.Background(), "malformed", requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("AuthenticateSession() error = %v, want ErrUnauthenticated", err)
+			}
+			if _, err := manager.AuthenticateToken(context.Background(), "malformed", requestAudit(SourceAPI)); !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("AuthenticateToken() error = %v, want ErrUnauthenticated", err)
+			}
+			statements, rowsRead := auditStatementCounter.snapshot()
+			assertConstantAuditStatements(t, statements)
+			if len(statements) != 12 {
+				t.Fatalf("denied-auth statement count = %d, want 12: %#v", len(statements), statements)
+			}
+			if historySize == 1 {
+				baseline = statements
+				baselineRows = rowsRead
+			} else if !reflect.DeepEqual(statements, baseline) {
+				t.Fatalf("denied-auth statements differ by history size\n1 event: %#v\n1000 events: %#v", baseline, statements)
+			}
+			if rowsRead != 8 || rowsRead != baselineRows {
+				t.Fatalf("denied-auth rows read = %d, baseline = %d; want 8", rowsRead, baselineRows)
+			}
+			var denied int64
+			if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'auth.denied'`).Scan(&denied); err != nil || denied != 2 {
+				t.Fatalf("auth.denied count = %d, %v; want 2", denied, err)
+			}
+		})
+	}
+}
+
+func assertConstantAuditStatements(t *testing.T, statements []string) {
+	t.Helper()
+	var tailReads int
+	for _, statement := range statements {
+		upper := strings.ToUpper(statement)
+		if strings.Contains(upper, "SELECT") && strings.Contains(upper, "FROM M1_AUDIT_EVENTS") {
+			if !strings.Contains(upper, "WHERE EVENT_ID = ?") {
+				t.Fatalf("hot path issued non-tail audit read: %q", statement)
+			}
+			tailReads++
+		}
+	}
+	if tailReads == 0 {
+		t.Fatalf("hot path did not authenticate a primary-key audit tail: %#v", statements)
+	}
+}
+
+func seedAuditHistory(t *testing.T, environment testEnvironment, size int) {
+	t.Helper()
+	var current int
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events`).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if current > size {
+		t.Fatalf("initial audit history = %d, requested size %d", current, size)
+	}
+	tx, err := environment.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(tx)
+	for current < size {
+		if err := environment.manager.appendAuditTx(context.Background(), tx, environment.clock.Now(), recoveryAuditFixture("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")); err != nil {
+			t.Fatalf("seed append %d error = %v", current+1, err)
+		}
+		current++
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recoveryAuditFixture(storageKey string) auditRecord {
+	return auditRecord{AuthMethod: AuthMethodSystem, Metadata: requestAudit(SourceSystem), Event: auditEvent{TargetType: "upload", TargetID: storageKey, Action: "upload.recovery_rolled_back", Result: "success", Reason: "interrupted_upload_rolled_back"}}
+}
+
+func deniedAuditFixture(pseudonym string) auditRecord {
+	return auditRecord{AuthMethod: AuthMethodAPIToken, Metadata: requestAudit(SourceAPI), Event: auditEvent{TargetType: "api_token", TargetID: pseudonym, Action: "auth.denied", Result: "denied", Reason: "credential_rejected"}}
+}
+
+func rejectedUploadAuditFixture(ownerID int64) auditRecord {
+	return auditRecord{ActorUserID: &ownerID, AuthMethod: AuthMethodAPIToken, Metadata: requestAudit(SourceAPI), Event: auditEvent{TargetType: "upload", TargetID: strconv.FormatInt(ownerID, 10), Action: "upload.rejected", Result: "denied", Reason: "invalid_request", After: map[string]interface{}{"owner_id": ownerID}}}
+}
+
+func tokenCreationAuditFixture(ownerID int64) auditRecord {
+	return auditRecord{ActorUserID: &ownerID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "api_token", TargetID: "1", Action: "token.create", Result: "success", Reason: "api_token_created", After: map[string]interface{}{"scopes": string(ScopeUpload), "user_id": ownerID, "auth_version": int64(1)}}}
+}
+
+func countingManager(t *testing.T, environment testEnvironment) (*Manager, *sql.DB) {
+	t.Helper()
+	db, err := sql.Open(countingSQLiteDriverName, environment.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+	manager, err := New(Options{DB: db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: randReader{}, PasswordHasher: environment.manager.password, Keys: environment.keys, BootstrapSecret: environment.secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manager, db
+}

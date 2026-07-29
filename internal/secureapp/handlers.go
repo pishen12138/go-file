@@ -1,0 +1,762 @@
+package secureapp
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+
+	"go-file/internal/authn"
+	"go-file/internal/httpsecurity"
+	"go-file/internal/intake"
+)
+
+type secretBytes []byte
+
+func (value *secretBytes) UnmarshalJSON(data []byte) error {
+	var decoded string
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) || json.Unmarshal(data, &decoded) != nil {
+		return errInvalidRequest
+	}
+	*value = append((*value)[:0], decoded...)
+	return nil
+}
+
+func erase(value []byte) {
+	for i := range value {
+		value[i] = 0
+	}
+}
+
+type bootstrapInput struct {
+	Username        string      `json:"username"`
+	Password        secretBytes `json:"password"`
+	BootstrapSecret secretBytes `json:"bootstrap_secret"`
+}
+
+type loginInput struct {
+	Username string      `json:"username"`
+	Password secretBytes `json:"password"`
+	Redirect *string     `json:"redirect,omitempty"`
+}
+
+type optionalRFC3339 struct {
+	present bool
+	value   time.Time
+}
+
+func (value *optionalRFC3339) UnmarshalJSON(data []byte) error {
+	value.present = true
+	var text string
+	if bytes.Equal(data, []byte("null")) || json.Unmarshal(data, &text) != nil || text == "" {
+		return errInvalidRequest
+	}
+	parsed, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return errInvalidRequest
+	}
+	value.value = parsed
+	return nil
+}
+
+type createTokenInput struct {
+	Name      string          `json:"name"`
+	Scopes    []authn.Scope   `json:"scopes"`
+	ExpiresAt optionalRFC3339 `json:"expires_at,omitempty"`
+}
+
+type userOutput struct {
+	ID            int64      `json:"id"`
+	Username      string     `json:"username"`
+	Role          string     `json:"role"`
+	Status        string     `json:"status,omitempty"`
+	ResetRequired bool       `json:"reset_required,omitempty"`
+	CreatedAt     *time.Time `json:"created_at,omitempty"`
+}
+
+type tokenMetadataOutput struct {
+	ID         int64         `json:"id"`
+	Name       string        `json:"name"`
+	Scopes     []authn.Scope `json:"scopes"`
+	ExpiresAt  *time.Time    `json:"expires_at,omitempty"`
+	RevokedAt  *time.Time    `json:"revoked_at,omitempty"`
+	LastUsedAt *time.Time    `json:"last_used_at,omitempty"`
+	CreatedAt  time.Time     `json:"created_at"`
+}
+
+type authenticated struct {
+	actor   authn.Actor
+	session bool
+	bearer  bool
+}
+
+func auditMetadata(r *http.Request, source authn.Source) authn.AuditMetadata {
+	requestID, _ := httpsecurity.RequestIDFromContext(r.Context())
+	return authn.AuditMetadata{RequestID: requestID, Source: source}
+}
+
+func (a *app) bootstrap(c *gin.Context) {
+	if err := a.allow(c.Request, RateLimitBootstrap); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := requireNoCredentials(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	var input bootstrapInput
+	if err := decodeJSON(c.Request, &input, 4<<10); err != nil {
+		erase(input.Password)
+		erase(input.BootstrapSecret)
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	defer erase(input.Password)
+	defer erase(input.BootstrapSecret)
+	secret := make([]byte, base64.RawURLEncoding.DecodedLen(len(input.BootstrapSecret)))
+	n, err := base64.RawURLEncoding.Strict().Decode(secret, input.BootstrapSecret)
+	if err != nil || n != 32 {
+		erase(secret)
+		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+		return
+	}
+	secret = secret[:n]
+	defer erase(secret)
+	canonical := make([]byte, base64.RawURLEncoding.EncodedLen(len(secret)))
+	base64.RawURLEncoding.Encode(canonical, secret)
+	if !bytes.Equal(canonical, input.BootstrapSecret) {
+		erase(canonical)
+		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+		return
+	}
+	erase(canonical)
+	user, err := a.auth.BootstrapNetwork(c.Request.Context(), authn.BootstrapNetworkRequest{
+		BootstrapRequest: authn.BootstrapRequest{
+			Username: input.Username, Password: []byte(input.Password),
+			Audit: auditMetadata(c.Request, authn.SourceAPI),
+		},
+		Secret: secret,
+	})
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusCreated, struct {
+		User userOutput `json:"user"`
+	}{User: userOutput{ID: user.ID, Username: user.Username, Role: user.Role, Status: user.Status, ResetRequired: user.ResetRequired, CreatedAt: &user.CreatedAt}})
+}
+
+func (a *app) beginLogin(c *gin.Context) {
+	if err := a.origin.Validate(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := a.allow(c.Request, RateLimitBeginLogin); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	state, inspectErr := inspectCredentials(c.Request)
+	if inspectErr != nil || state.authorization || state.sessionCount > 1 {
+		writeMappedError(c.Writer, c.Request, authn.ErrUnauthenticated, false)
+		return
+	}
+	replaceStaleCookie := false
+	if state.sessionCount == 1 {
+		if _, err := a.auth.AuthenticateSession(c.Request.Context(), state.sessionValue, auditMetadata(c.Request, authn.SourceWeb)); err == nil {
+			writeMappedError(c.Writer, c.Request, authn.ErrUnauthenticated, false)
+			return
+		} else if !errors.Is(err, authn.ErrUnauthenticated) {
+			writeMappedError(c.Writer, c.Request, err, false)
+			return
+		}
+		replaceStaleCookie = true
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	credentials, err := a.auth.BeginLogin(c.Request.Context(), auditMetadata(c.Request, authn.SourceWeb))
+	if err != nil {
+		if replaceStaleCookie {
+			clearSessionCookie(c.Writer)
+		}
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if !setCoreSessionCookie(c.Writer, credentials.Cookie) {
+		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusCreated, struct {
+		CSRFToken string    `json:"csrf_token"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}{CSRFToken: credentials.CSRFToken, ExpiresAt: credentials.Session.AbsoluteExpiresAt})
+}
+
+func (a *app) login(c *gin.Context) {
+	if err := a.origin.Validate(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := a.allow(c.Request, RateLimitPasswordLogin); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	state, inspectErr := inspectCredentials(c.Request)
+	clearable := inspectErr == nil && !state.authorization && state.sessionCount == 1 && state.sessionValue != ""
+	cookie, err := requiredSessionCookieState(state, inspectErr, true)
+	if err != nil {
+		if clearable {
+			clearSessionCookie(c.Writer)
+		}
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	csrf, present, err := strictHeader(c.Request, "X-CSRF-Token")
+	if err != nil || !present {
+		if clearable {
+			clearSessionCookie(c.Writer)
+		}
+		writeMappedError(c.Writer, c.Request, authn.ErrCSRF, false)
+		return
+	}
+	var input loginInput
+	if err := decodeJSON(c.Request, &input, 8<<10); err != nil {
+		erase(input.Password)
+		if clearable {
+			clearSessionCookie(c.Writer)
+		}
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	defer erase(input.Password)
+	redirect := ""
+	if input.Redirect != nil && *input.Redirect != "" {
+		redirect, err = httpsecurity.CanonicalLocalRedirect(*input.Redirect)
+		if err != nil {
+			if clearable {
+				clearSessionCookie(c.Writer)
+			}
+			writeMappedError(c.Writer, c.Request, err, false)
+			return
+		}
+	}
+	credentials, err := a.auth.Login(c.Request.Context(), authn.LoginRequest{
+		Username: input.Username, Password: []byte(input.Password), PreAuthCookie: cookie,
+		PreAuthCSRF: csrf, Audit: auditMetadata(c.Request, authn.SourceWeb),
+	})
+	if err != nil {
+		if clearable {
+			clearSessionCookie(c.Writer)
+		}
+		writeLoginError(c.Writer, c.Request, err)
+		return
+	}
+	if !setCoreSessionCookie(c.Writer, credentials.Cookie) {
+		clearSessionCookie(c.Writer)
+		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusOK, struct {
+		User      userOutput `json:"user"`
+		CSRFToken string     `json:"csrf_token"`
+		Redirect  string     `json:"redirect"`
+	}{
+		User:      userOutput{ID: credentials.Session.UserID, Username: credentials.Session.Username, Role: credentials.Session.Role},
+		CSRFToken: credentials.CSRFToken, Redirect: redirect,
+	})
+}
+
+func (a *app) logout(c *gin.Context) {
+	authenticated, err := a.authenticate(c.Request, nil, true, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := a.auth.Logout(c.Request.Context(), authenticated.actor, auditMetadata(c.Request, authn.SourceWeb)); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	clearSessionCookie(c.Writer)
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) createToken(c *gin.Context) {
+	authenticated, err := a.authenticate(c.Request, nil, true, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, bearerAttempt(c.Request))
+		return
+	}
+	var input createTokenInput
+	if err := decodeJSON(c.Request, &input, 8<<10); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := validateScopes(input.Scopes); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	var expires *time.Time
+	if input.ExpiresAt.present {
+		value := input.ExpiresAt.value
+		expires = &value
+	}
+	credentials, err := a.auth.CreateToken(c.Request.Context(), authenticated.actor, authn.CreateTokenRequest{
+		Name: input.Name, Scopes: input.Scopes, ExpiresAt: expires,
+		Audit: auditMetadata(c.Request, authn.SourceWeb),
+	})
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, authenticated.bearer)
+		return
+	}
+	metadata := credentials.Metadata
+	writeJSON(c.Writer, http.StatusCreated, struct {
+		Token    string              `json:"token"`
+		Metadata tokenMetadataOutput `json:"metadata"`
+	}{Token: credentials.Token, Metadata: tokenMetadataOutput{
+		ID: metadata.ID, Name: metadata.Name, Scopes: metadata.Scopes, ExpiresAt: metadata.ExpiresAt,
+		RevokedAt: metadata.RevokedAt, LastUsedAt: metadata.LastUsedAt, CreatedAt: metadata.CreatedAt,
+	}})
+}
+
+func (a *app) revokeToken(c *gin.Context) {
+	authenticated, err := a.authenticate(c.Request, nil, true, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, bearerAttempt(c.Request))
+		return
+	}
+	tokenID, err := canonicalPositiveDecimal(c.Param("tokenID"))
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	err = a.auth.RevokeToken(c.Request.Context(), authenticated.actor, tokenID, auditMetadata(c.Request, authn.SourceWeb))
+	if errors.Is(err, authn.ErrPermissionDenied) {
+		writeError(c.Writer, c.Request, http.StatusNotFound, "not_found", "resource was not found", false)
+		return
+	}
+	if errors.Is(err, authn.ErrRevoked) {
+		writeError(c.Writer, c.Request, http.StatusConflict, "conflict", "request conflicts with current state", false)
+		return
+	}
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, authenticated.bearer)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) upload(c *gin.Context) {
+	authenticated, err := a.authenticate(c.Request, []authn.Scope{authn.ScopeUpload}, false, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, bearerAttempt(c.Request))
+		return
+	}
+	expected, err := exactContentLength(c.Request, a.maxUpload)
+	if err != nil {
+		auditReason := err
+		if errors.Is(err, errLengthRequired) {
+			auditReason = intake.ErrExpectedSize
+		}
+		writeMappedError(c.Writer, c.Request, a.recordUploadRejection(c.Request.Context(), authenticated.actor, err, auditReason), false)
+		return
+	}
+	contentType, present, err := strictHeader(c.Request, "Content-Type")
+	if err != nil || !present || contentType != "text/plain" {
+		auditReason := error(intake.ErrTypeMismatch)
+		if err != nil {
+			auditReason = intake.ErrInvalidRequest
+		}
+		rejection := a.recordUploadRejection(c.Request.Context(), authenticated.actor, intake.ErrTypeMismatch, auditReason)
+		if errors.Is(rejection, intake.ErrTypeMismatch) {
+			writeError(c.Writer, c.Request, http.StatusUnsupportedMediaType, "unsupported_media_type", "content type is not supported", false)
+		} else {
+			writeMappedError(c.Writer, c.Request, rejection, false)
+		}
+		return
+	}
+	filename, err := attachmentFilename(c.Request)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, a.recordUploadRejection(c.Request.Context(), authenticated.actor, err, intake.ErrInvalidRequest), false)
+		return
+	}
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, a.maxUpload+1)
+	result, err := a.intake.Upload(c.Request.Context(), intake.Request{
+		Principal: authenticated.actor, OriginalFilename: filename, DeclaredMIME: contentType,
+		ExpectedSize: &expected, Payload: body,
+	})
+	if err != nil {
+		if errors.Is(err, intake.ErrCommitUnknown) {
+			storageKey := result.StorageKey
+			var unknown *intake.CommitUnknownError
+			if errors.As(err, &unknown) && unknown.Result.StorageKey != "" {
+				storageKey = unknown.Result.StorageKey
+			}
+			writeCommitUnknown(c.Writer, c.Request, storageKey)
+			return
+		}
+		writeMappedError(c.Writer, c.Request, err, authenticated.bearer)
+		return
+	}
+	writeJSON(c.Writer, http.StatusCreated, struct {
+		StorageKey       string            `json:"storage_key"`
+		OriginalFilename string            `json:"original_filename"`
+		ContentType      string            `json:"content_type"`
+		Size             int64             `json:"size"`
+		SHA256           string            `json:"sha256"`
+		Durability       intake.Durability `json:"durability"`
+	}{
+		StorageKey: result.StorageKey, OriginalFilename: result.OriginalFilename, ContentType: result.MIME,
+		Size: result.Size, SHA256: result.SHA256, Durability: result.Durability,
+	})
+}
+
+func (a *app) recordUploadRejection(ctx context.Context, principal intake.Principal, responseErr, auditReason error) error {
+	if err := a.intake.RecordRejection(ctx, principal, auditReason); err != nil {
+		return err
+	}
+	return responseErr
+}
+
+func requireNoCredentials(r *http.Request) error {
+	state, err := inspectCredentials(r)
+	if err != nil || state.authorization || state.sessionCount != 0 {
+		return authn.ErrUnauthenticated
+	}
+	return nil
+}
+
+type credentialState struct {
+	authorization bool
+	cookieHeader  bool
+	sessionCount  int
+	sessionValue  string
+}
+
+func inspectCredentials(r *http.Request) (credentialState, error) {
+	var state credentialState
+	_, state.authorization = headerValues(r.Header, "Authorization")
+	_, state.cookieHeader = headerValues(r.Header, "Cookie")
+	for _, cookie := range r.Cookies() {
+		if cookie.Name == authn.SessionCookieName {
+			state.sessionCount++
+			state.sessionValue = cookie.Value
+		}
+	}
+	if state.sessionCount > 1 || (state.authorization && state.cookieHeader) {
+		return state, authn.ErrUnauthenticated
+	}
+	return state, nil
+}
+
+func requiredSessionCookie(r *http.Request, rejectAuthorization bool) (string, error) {
+	state, err := inspectCredentials(r)
+	return requiredSessionCookieState(state, err, rejectAuthorization)
+}
+
+func requiredSessionCookieState(state credentialState, inspectErr error, rejectAuthorization bool) (string, error) {
+	if inspectErr != nil || state.sessionCount != 1 || state.sessionValue == "" || (rejectAuthorization && state.authorization) {
+		return "", authn.ErrUnauthenticated
+	}
+	return state.sessionValue, nil
+}
+
+func bearerAttempt(r *http.Request) bool {
+	_, present := headerValues(r.Header, "Authorization")
+	return present
+}
+
+func (a *app) authenticate(r *http.Request, scopes []authn.Scope, sessionOnly, csrf bool) (authenticated, error) {
+	state, err := inspectCredentials(r)
+	operation := RateLimitSessionAuthentication
+	if state.authorization {
+		operation = RateLimitTokenAuthentication
+	}
+	if limitErr := a.allow(r, operation); limitErr != nil {
+		return authenticated{}, limitErr
+	}
+	if err != nil {
+		return authenticated{}, err
+	}
+	if state.authorization {
+		if sessionOnly {
+			return authenticated{}, authn.ErrUnauthenticated
+		}
+		raw, err := httpsecurity.ParseBearerAuthorization(r)
+		if err != nil {
+			return authenticated{}, authn.ErrUnauthenticated
+		}
+		principal, err := a.auth.AuthenticateToken(r.Context(), raw, auditMetadata(r, authn.SourceAPI), scopes...)
+		if err != nil {
+			return authenticated{}, err
+		}
+		return authenticated{actor: principal.Actor, bearer: true}, nil
+	}
+	if state.sessionCount != 1 || state.sessionValue == "" {
+		return authenticated{}, authn.ErrUnauthenticated
+	}
+	if csrf {
+		if err := a.origin.Validate(r); err != nil {
+			return authenticated{}, err
+		}
+	}
+	principal, err := a.auth.AuthenticateSession(r.Context(), state.sessionValue, auditMetadata(r, authn.SourceWeb))
+	if err != nil {
+		return authenticated{}, err
+	}
+	if csrf {
+		token, present, err := strictHeader(r, "X-CSRF-Token")
+		if err != nil || !present {
+			return authenticated{}, authn.ErrCSRF
+		}
+		if err := a.auth.VerifyCSRF(r.Context(), principal.Actor, token); err != nil {
+			return authenticated{}, err
+		}
+	}
+	return authenticated{actor: principal.Actor, session: true}, nil
+}
+
+func (a *app) allow(r *http.Request, operation RateLimitOperation) error {
+	client, ok := trustedClientInfo(r)
+	if !ok {
+		return rateLimitError{retryAfter: rateLimitPeriod}
+	}
+	allowed, retryAfter := a.limiter.Allow(client.ClientIP, operation)
+	if allowed {
+		return nil
+	}
+	if retryAfter <= 0 {
+		retryAfter = time.Second
+	}
+	return rateLimitError{retryAfter: retryAfter}
+}
+
+func setCoreSessionCookie(w http.ResponseWriter, cookie http.Cookie) bool {
+	if cookie.Name != authn.SessionCookieName || cookie.Value == "" || cookie.Path != "/" || cookie.Domain != "" ||
+		!cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+		return false
+	}
+	http.SetCookie(w, &cookie)
+	return true
+}
+
+func clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: authn.SessionCookieName, Value: "", Path: "/", Expires: time.Unix(1, 0).UTC(),
+		MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func validateScopes(scopes []authn.Scope) error {
+	if len(scopes) == 0 {
+		return errInvalidRequest
+	}
+	seen := make(map[authn.Scope]bool, len(scopes))
+	for _, scope := range scopes {
+		if scope != authn.ScopeUpload || seen[scope] {
+			return errInvalidRequest
+		}
+		seen[scope] = true
+	}
+	return nil
+}
+
+func decodeJSON(r *http.Request, destination interface{}, maximum int64) error {
+	err := httpsecurity.DecodeJSONBody(r, destination, maximum)
+	if err == nil || errors.Is(err, httpsecurity.ErrJSONContentType) || errors.Is(err, httpsecurity.ErrJSONBodyTooLarge) {
+		return err
+	}
+	return errInvalidRequest
+}
+
+func exactContentLength(r *http.Request, maximum int64) (int64, error) {
+	_, transferHeader := headerValues(r.Header, "Transfer-Encoding")
+	values, found := headerValues(r.Header, "Content-Length")
+	if len(r.TransferEncoding) != 0 || transferHeader {
+		if found {
+			return 0, intake.ErrExpectedSize
+		}
+		return 0, errLengthRequired
+	}
+	if !found {
+		return 0, errLengthRequired
+	}
+	if r.ContentLength < 0 || r.ContentLength > maximum {
+		if r.ContentLength > maximum {
+			return 0, intake.ErrFileTooLarge
+		}
+		return 0, intake.ErrExpectedSize
+	}
+	if len(values) != 1 || values[0] == "" || (len(values[0]) > 1 && values[0][0] == '0') {
+		return 0, intake.ErrExpectedSize
+	}
+	value, err := strconv.ParseInt(values[0], 10, 64)
+	if err != nil || value < 0 || value != r.ContentLength || strconv.FormatInt(value, 10) != values[0] {
+		return 0, intake.ErrExpectedSize
+	}
+	return r.ContentLength, nil
+}
+
+func attachmentFilename(r *http.Request) (string, error) {
+	value, present, err := strictHeader(r, "Content-Disposition")
+	if err != nil || !present || strings.Contains(strings.ToLower(value), "filename*") {
+		return "", errInvalidRequest
+	}
+	disposition, params, err := mime.ParseMediaType(value)
+	if err != nil || disposition != "attachment" || len(params) != 1 {
+		return "", errInvalidRequest
+	}
+	filename, ok := params["filename"]
+	if !ok || filename == "" || len(filename) > 1024 || strings.TrimSpace(filename) != filename || !utf8.ValidString(filename) ||
+		strings.ContainsAny(filename, "/\\\x00") {
+		return "", errInvalidRequest
+	}
+	for _, r := range filename {
+		if unicode.IsControl(r) {
+			return "", errInvalidRequest
+		}
+	}
+	return filename, nil
+}
+
+type errorEnvelope struct {
+	Error struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		RequestID string `json:"request_id"`
+	} `json:"error"`
+}
+
+func writeErrorPayload(w io.Writer, code, message, requestID string) {
+	var response errorEnvelope
+	response.Error.Code = code
+	response.Error.Message = message
+	response.Error.RequestID = requestID
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func writeJSON(w http.ResponseWriter, status int, response interface{}) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func writeError(w http.ResponseWriter, r *http.Request, status int, code, message string, bearer bool) {
+	if status == http.StatusUnauthorized && r.URL.Path == "/intakes" {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	requestID, _ := httpsecurity.RequestIDFromContext(r.Context())
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	writeErrorPayload(w, code, message, requestID)
+}
+
+func writeLoginError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, authn.ErrInvalidCredentials), errors.Is(err, authn.ErrPasswordResetRequired):
+		writeError(w, r, http.StatusUnauthorized, "login_failed", "login failed", false)
+	case errors.Is(err, authn.ErrAuthenticationCapacity), errors.Is(err, authn.ErrCSRF), errors.Is(err, authn.ErrInternal), errors.Is(err, authn.ErrAudit), errors.Is(err, authn.ErrAuditIntegrity):
+		writeMappedError(w, r, err, false)
+	default:
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
+	}
+}
+
+func writeCommitUnknown(w http.ResponseWriter, r *http.Request, storageKey string) {
+	requestID, _ := httpsecurity.RequestIDFromContext(r.Context())
+	writeJSON(w, http.StatusServiceUnavailable, struct {
+		Error struct {
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			RequestID string `json:"request_id"`
+		} `json:"error"`
+		Reconciliation struct {
+			StorageKey string `json:"storage_key"`
+		} `json:"reconciliation"`
+	}{
+		Error: struct {
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			RequestID string `json:"request_id"`
+		}{Code: "commit_unknown", Message: "upload outcome requires reconciliation", RequestID: requestID},
+		Reconciliation: struct {
+			StorageKey string `json:"storage_key"`
+		}{StorageKey: storageKey},
+	})
+}
+
+func writeMappedError(w http.ResponseWriter, r *http.Request, err error, bearer bool) {
+	var limited rateLimitError
+	switch {
+	case errors.As(err, &limited):
+		w.Header().Set("Retry-After", canonicalRetryAfter(limited.retryAfter))
+		writeError(w, r, http.StatusTooManyRequests, "too_many_requests", "too many requests", false)
+	case errors.Is(err, authn.ErrPreAuthCapacity), errors.Is(err, authn.ErrAuthenticationCapacity):
+		w.Header().Set("Retry-After", canonicalRetryAfter(authn.PreAuthLifetime))
+		writeError(w, r, http.StatusTooManyRequests, "too_many_requests", "too many requests", false)
+	case errors.Is(err, httpsecurity.ErrJSONContentType):
+		writeError(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "content type is not supported", false)
+	case errors.Is(err, httpsecurity.ErrJSONBodyTooLarge), errors.Is(err, intake.ErrFileTooLarge):
+		writeError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "request payload is too large", false)
+	case errors.Is(err, httpsecurity.ErrOrigin), errors.Is(err, httpsecurity.ErrFetchSite):
+		writeError(w, r, http.StatusForbidden, "origin_rejected", "browser request was rejected", false)
+	case errors.Is(err, authn.ErrCSRF):
+		writeError(w, r, http.StatusForbidden, "csrf_rejected", "browser request was rejected", false)
+	case errors.Is(err, authn.ErrUnauthenticated), errors.Is(err, intake.ErrUnauthenticated), errors.Is(err, authn.ErrInvalidCredentials), errors.Is(err, authn.ErrRevoked):
+		writeError(w, r, http.StatusUnauthorized, "authentication_failed", "authentication failed", bearer)
+	case errors.Is(err, authn.ErrInsufficientScope), errors.Is(err, authn.ErrPermissionDenied):
+		writeError(w, r, http.StatusForbidden, "permission_denied", "permission was denied", bearer)
+	case errors.Is(err, authn.ErrBootstrapDenied):
+		writeError(w, r, http.StatusForbidden, "bootstrap_denied", "bootstrap was denied", false)
+	case errors.Is(err, authn.ErrAlreadyInstalled), errors.Is(err, authn.ErrNoChange):
+		writeError(w, r, http.StatusConflict, "conflict", "request conflicts with current state", false)
+	case errors.Is(err, authn.ErrNotFound):
+		writeError(w, r, http.StatusNotFound, "not_found", "resource was not found", false)
+	case errors.Is(err, intake.ErrTooManyConcurrent):
+		w.Header().Set("Retry-After", "1")
+		writeError(w, r, http.StatusTooManyRequests, "too_many_requests", "too many requests", false)
+	case errors.Is(err, errLengthRequired):
+		writeError(w, r, http.StatusLengthRequired, "length_required", "content length is required", false)
+	case errors.Is(err, intake.ErrActiveContent), errors.Is(err, intake.ErrTypeMismatch):
+		writeError(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "content type is not supported", false)
+	case errors.Is(err, intake.ErrCapacity):
+		writeError(w, r, http.StatusInsufficientStorage, "insufficient_storage", "storage capacity is insufficient", false)
+	case errors.Is(err, intake.ErrCommitUnknown):
+		writeCommitUnknown(w, r, "")
+	case errors.Is(err, errInvalidRequest), errors.Is(err, authn.ErrInvalidInput),
+		errors.Is(err, httpsecurity.ErrJSONBodyEmpty), errors.Is(err, httpsecurity.ErrJSONMultipleValues),
+		errors.Is(err, httpsecurity.ErrInvalidRedirect), errors.Is(err, intake.ErrExpectedSize),
+		errors.Is(err, intake.ErrInvalidRequest), errors.Is(err, intake.ErrSizeMismatch):
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
+	default:
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
+	}
+}
+
+func canonicalRetryAfter(retryAfter time.Duration) string {
+	seconds := int64(math.Ceil(retryAfter.Seconds()))
+	if seconds < 1 {
+		seconds = 1
+	}
+	return strconv.FormatInt(seconds, 10)
+}

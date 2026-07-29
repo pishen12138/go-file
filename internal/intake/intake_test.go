@@ -1,0 +1,1935 @@
+package intake
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestUploadStreamsAfterReservation(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	payload := bytes.Repeat([]byte("streaming payload line\n"), 200000)
+	reader := &boundedReader{
+		reader:  bytes.NewReader(payload),
+		maximum: streamBuffer,
+		store:   store,
+	}
+
+	result, err := service.Upload(context.Background(), textRequest("owner-1", "large.txt", payload, reader))
+	if err != nil {
+		t.Fatalf("Upload() error = %v", err)
+	}
+	if reader.readBeforeReserve {
+		t.Fatal("payload was read before Store.Reserve")
+	}
+	if reader.maximumSeen > streamBuffer {
+		t.Fatalf("largest payload Read buffer = %d; want <= %d", reader.maximumSeen, streamBuffer)
+	}
+	if reader.calls < 3 {
+		t.Fatalf("payload Read calls = %d; want streaming reads", reader.calls)
+	}
+	staged, err := os.ReadFile(filepath.Join(root, StagedDirectoryName, result.StorageKey))
+	if err != nil {
+		t.Fatalf("read staged payload: %v", err)
+	}
+	if !bytes.Equal(staged, payload) {
+		t.Fatal("staged payload differs from source")
+	}
+}
+
+func TestExpectedSizeMismatchCompensates(t *testing.T) {
+	tests := []struct {
+		name     string
+		expected int64
+	}{
+		{name: "under expected", expected: 6},
+		{name: "over expected", expected: 4},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			request := Request{
+				Principal:        principal("owner-1"),
+				OriginalFilename: "note.txt",
+				DeclaredMIME:     "text/plain",
+				ExpectedSize:     sizePointer(test.expected),
+				Payload:          strings.NewReader("hello"),
+			}
+
+			_, err := service.Upload(context.Background(), request)
+			if !errors.Is(err, ErrSizeMismatch) {
+				t.Fatalf("Upload() error = %v; want ErrSizeMismatch", err)
+			}
+			assertFailedAndClean(t, store, root)
+		})
+	}
+}
+
+func TestMaximumSizePolicy(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{MaxFileSize: 4})
+
+	tooLargeExpected := int64(5)
+	_, err := service.Upload(context.Background(), Request{
+		Principal:        principal("owner-1"),
+		OriginalFilename: "note.txt",
+		DeclaredMIME:     "text/plain",
+		ExpectedSize:     &tooLargeExpected,
+		Payload:          panicReader{},
+	})
+	if !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("Upload(expected over limit) error = %v; want ErrFileTooLarge", err)
+	}
+	if store.reserveCalls != 0 {
+		t.Fatalf("Reserve calls = %d; oversized declaration was reserved", store.reserveCalls)
+	}
+
+	expected := int64(4)
+	_, err = service.Upload(context.Background(), Request{
+		Principal:        principal("owner-1"),
+		OriginalFilename: "note.txt",
+		DeclaredMIME:     "text/plain",
+		ExpectedSize:     &expected,
+		Payload:          strings.NewReader("hello"),
+	})
+	if !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("Upload(actual over limit) error = %v; want ErrFileTooLarge", err)
+	}
+	assertFailedAndClean(t, store, root)
+
+	if _, err := New(t.TempDir(), newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{MaxFileSize: HardMaxFileSize + 1}); !errors.Is(err, ErrInvalidOptions) {
+		t.Fatalf("New(over hard max) error = %v; want ErrInvalidOptions", err)
+	}
+	defaultService, _, _ := newTestService(t, newFakeStore(), goodCapacity(), Options{})
+	if defaultService.maxFileSize != HardMaxFileSize {
+		t.Fatalf("default max = %d; want %d", defaultService.maxFileSize, HardMaxFileSize)
+	}
+	if RequestMetadataAllowance != 1<<20 {
+		t.Fatalf("RequestMetadataAllowance = %d; want 1 MiB", RequestMetadataAllowance)
+	}
+}
+
+func TestActiveContentIsRejected(t *testing.T) {
+	tests := []struct {
+		name     string
+		filename string
+		mime     string
+		payload  string
+	}{
+		{name: "HTML extension and MIME", filename: "page.html", mime: "text/html", payload: "<!doctype html><title>x</title>"},
+		{name: "SVG extension and MIME", filename: "image.svg", mime: "image/svg+xml", payload: `<svg xmlns="http://www.w3.org/2000/svg"/>`},
+		{name: "JavaScript extension and MIME", filename: "script.js", mime: "text/javascript", payload: `alert("x")`},
+		{name: "disguised HTML", filename: "note.txt", mime: "text/plain", payload: "safe prefix <script>alert(1)</script>"},
+		{name: "disguised JavaScript", filename: "note.txt", mime: "text/plain", payload: `console.log("x")`},
+		{name: "disguised module JavaScript", filename: "note.txt", mime: "text/plain", payload: `module.exports = require("child_process")`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			expected := int64(len(test.payload))
+			_, err := service.Upload(context.Background(), Request{
+				Principal:        principal("owner-1"),
+				OriginalFilename: test.filename,
+				DeclaredMIME:     test.mime,
+				ExpectedSize:     &expected,
+				Payload:          strings.NewReader(test.payload),
+			})
+			if !errors.Is(err, ErrActiveContent) {
+				t.Fatalf("Upload() error = %v; want ErrActiveContent", err)
+			}
+			assertFailedAndClean(t, store, root)
+		})
+	}
+}
+
+func TestActiveContentIsScannedAcrossTheCompleteStream(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload []byte
+		reader  func([]byte) io.Reader
+	}{
+		{
+			name:    "marker starts at byte 513",
+			payload: append(bytes.Repeat([]byte("a"), 512), []byte("<script>alert(1)</script>")...),
+			reader: func(payload []byte) io.Reader {
+				return bytes.NewReader(payload)
+			},
+		},
+		{
+			name:    "marker split across small reads",
+			payload: append(bytes.Repeat([]byte("b"), 700), []byte("<script>alert(1)</script>")...),
+			reader: func(payload []byte) io.Reader {
+				return &smallChunkReader{reader: bytes.NewReader(payload), maximum: 3}
+			},
+		},
+		{
+			name:    "passive header with active trailer",
+			payload: append([]byte("ordinary text header\n"), append(bytes.Repeat([]byte("c"), 2048), []byte("<svg onload=alert(1)>")...)...),
+			reader: func(payload []byte) io.Reader {
+				return bytes.NewReader(payload)
+			},
+		},
+		{
+			name:    "generic HTML tag after sniff window",
+			payload: append(bytes.Repeat([]byte("d"), 600), []byte("<img src=x onerror=prompt(1)>")...),
+			reader: func(payload []byte) io.Reader {
+				return &smallChunkReader{reader: bytes.NewReader(payload), maximum: 1}
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			_, err := service.Upload(context.Background(), textRequest(
+				"owner-1", "note.txt", test.payload, test.reader(test.payload),
+			))
+			if !errors.Is(err, ErrActiveContent) {
+				t.Fatalf("Upload() error = %v; want ErrActiveContent", err)
+			}
+			assertFailedAndClean(t, store, root)
+		})
+	}
+}
+
+func TestFormatsWithoutCompleteValidatorsAreDisabled(t *testing.T) {
+	tests := []struct {
+		name     string
+		filename string
+		mime     string
+		payload  []byte
+	}{
+		{
+			name:     "ZIP",
+			filename: "archive.zip", mime: "application/zip",
+			payload: []byte("PK\x03\x04not-a-complete-archive"),
+		},
+		{
+			name:     "ZIP polyglot with active trailer",
+			filename: "archive.zip", mime: "application/zip",
+			payload: append([]byte("PK\x03\x04archive-prefix"), []byte("<script>alert(1)</script>")...),
+		},
+		{
+			name:     "PDF with active trailer",
+			filename: "file.pdf", mime: "application/pdf",
+			payload: append([]byte("%PDF-1.7\n"), []byte("<script>alert(1)</script>")...),
+		},
+		{
+			name:     "malformed PNG",
+			filename: "image.png", mime: "image/png",
+			payload: []byte("\x89PNG\r\n\x1a\ntruncated"),
+		},
+		{
+			name:     "opaque binary",
+			filename: "payload.bin", mime: "application/octet-stream",
+			payload: []byte{0, 1, 2, 3},
+		},
+		{
+			name:     "malformed UTF-8 text",
+			filename: "note.txt", mime: "text/plain",
+			payload: []byte("valid prefix \xff"),
+		},
+		{
+			name:     "NUL in text",
+			filename: "note.txt", mime: "text/plain",
+			payload: []byte("valid\x00suffix"),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			expected := int64(len(test.payload))
+			_, err := service.Upload(context.Background(), Request{
+				Principal: principal("owner-1"), OriginalFilename: test.filename,
+				DeclaredMIME: test.mime, ExpectedSize: &expected,
+				Payload: bytes.NewReader(test.payload),
+			})
+			if !errors.Is(err, ErrTypeMismatch) {
+				t.Fatalf("Upload() error = %v; want ErrTypeMismatch", err)
+			}
+			assertFailedAndClean(t, store, root)
+		})
+	}
+}
+
+func TestExtensionMIMEAndMagicMismatchIsRejected(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n")
+	tests := []struct {
+		name     string
+		filename string
+		mime     string
+		payload  []byte
+	}{
+		{name: "magic mismatch", filename: "image.jpg", mime: "image/jpeg", payload: png},
+		{name: "extension MIME mismatch", filename: "image.png", mime: "text/plain", payload: png},
+		{name: "declared image with text magic", filename: "image.png", mime: "image/png", payload: []byte("plain text")},
+		{name: "unknown extension", filename: "program.exe", mime: "application/octet-stream", payload: []byte{0, 1, 2, 3}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			expected := int64(len(test.payload))
+			_, err := service.Upload(context.Background(), Request{
+				Principal:        principal("owner-1"),
+				OriginalFilename: test.filename,
+				DeclaredMIME:     test.mime,
+				ExpectedSize:     &expected,
+				Payload:          bytes.NewReader(test.payload),
+			})
+			if !errors.Is(err, ErrTypeMismatch) {
+				t.Fatalf("Upload() error = %v; want ErrTypeMismatch", err)
+			}
+			assertFailedAndClean(t, store, root)
+		})
+	}
+}
+
+func TestOriginalFilenameCannotAffectStoragePath(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("safe text")
+	original := `../../temp/..\staged/attacker.txt`
+	result, err := service.Upload(context.Background(), textRequest("owner-1", original, payload, bytes.NewReader(payload)))
+	if err != nil {
+		t.Fatalf("Upload() error = %v", err)
+	}
+	if result.OriginalFilename != original {
+		t.Fatalf("OriginalFilename = %q; want metadata unchanged", result.OriginalFilename)
+	}
+	if len(result.StorageKey) != keyBytes*2 || strings.ContainsAny(result.StorageKey, `/\.`) {
+		t.Fatalf("StorageKey = %q; want generated hex key", result.StorageKey)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(root, StagedDirectoryName))
+	if err != nil {
+		t.Fatalf("ReadDir(staged): %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != result.StorageKey {
+		t.Fatalf("staged entries = %v; want only generated key", entryNames(entries))
+	}
+	reservation := store.reservation(result.StorageKey)
+	if reservation.OriginalFilename != original {
+		t.Fatalf("reserved filename = %q; want %q", reservation.OriginalFilename, original)
+	}
+}
+
+func TestSymlinkRootsAndParentsAreRejected(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatalf("Mkdir(target): %v", err)
+	}
+	rootLink := filepath.Join(base, "root-link")
+	if err := os.Symlink(target, rootLink); err != nil {
+		t.Skipf("OS disallows symlink creation: %v", err)
+	}
+
+	newAt := func(path string) error {
+		_, err := New(path, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+		return err
+	}
+	if err := newAt(rootLink); !errors.Is(err, ErrUnsafeStorage) {
+		t.Fatalf("New(symlink root) error = %v; want ErrUnsafeStorage", err)
+	}
+
+	realParent := filepath.Join(base, "real-parent")
+	rootThroughParent := filepath.Join(realParent, "root")
+	if err := os.MkdirAll(rootThroughParent, 0700); err != nil {
+		t.Fatalf("MkdirAll(parent root): %v", err)
+	}
+	parentLink := filepath.Join(base, "parent-link")
+	if err := os.Symlink(realParent, parentLink); err != nil {
+		t.Fatalf("second symlink after successful first symlink: %v", err)
+	}
+	if err := newAt(filepath.Join(parentLink, "root")); !errors.Is(err, ErrUnsafeStorage) {
+		t.Fatalf("New(symlink parent) error = %v; want ErrUnsafeStorage", err)
+	}
+}
+
+func TestPerOwnerConcurrencyLimitRejectsFifthUpload(t *testing.T) {
+	store := newFakeStore()
+	service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+	entered := make(chan struct{}, DefaultMaxConcurrentPerOwner)
+	release := make(chan struct{})
+	results := make(chan error, DefaultMaxConcurrentPerOwner)
+	payload := []byte("hello")
+
+	for i := 0; i < DefaultMaxConcurrentPerOwner; i++ {
+		reader := &gatedReader{
+			reader:  bytes.NewReader(payload),
+			entered: entered,
+			release: release,
+		}
+		go func() {
+			_, err := service.Upload(context.Background(), textRequest("same-owner", "note.txt", payload, reader))
+			results <- err
+		}()
+	}
+	for i := 0; i < DefaultMaxConcurrentPerOwner; i++ {
+		waitForSignal(t, entered, "upload did not enter payload reader")
+	}
+
+	_, err := service.Upload(context.Background(), textRequest("same-owner", "fifth.txt", payload, panicReader{}))
+	if !errors.Is(err, ErrTooManyConcurrent) {
+		t.Fatalf("fifth Upload() error = %v; want ErrTooManyConcurrent", err)
+	}
+
+	close(release)
+	for i := 0; i < DefaultMaxConcurrentPerOwner; i++ {
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Fatalf("blocked Upload() error = %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("blocked upload did not complete")
+		}
+	}
+
+	result, err := service.Upload(context.Background(), textRequest("same-owner", "after.txt", payload, bytes.NewReader(payload)))
+	if err != nil || result.StorageKey == "" {
+		t.Fatalf("Upload(after release) result = %+v, error = %v", result, err)
+	}
+}
+
+func TestGlobalConcurrencyLimitRejectsDifferentOwner(t *testing.T) {
+	store := newFakeStore()
+	service, _, _ := newTestService(t, store, goodCapacity(), Options{MaxConcurrentPerOwner: 1, MaxConcurrentUploads: 2})
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	results := make(chan error, 2)
+	payload := []byte("hello")
+
+	for _, owner := range []string{"owner-1", "owner-2"} {
+		owner := owner
+		go func() {
+			reader := &gatedReader{reader: bytes.NewReader(payload), entered: entered, release: release}
+			_, err := service.Upload(context.Background(), textRequest(owner, "note.txt", payload, reader))
+			results <- err
+		}()
+	}
+	waitForSignal(t, entered, "first upload did not enter payload reader")
+	waitForSignal(t, entered, "second upload did not enter payload reader")
+
+	_, err := service.Upload(context.Background(), textRequest("owner-3", "third.txt", payload, panicReader{}))
+	if !errors.Is(err, ErrTooManyConcurrent) {
+		t.Fatalf("third Upload() error = %v; want ErrTooManyConcurrent", err)
+	}
+	close(release)
+	for i := 0; i < 2; i++ {
+		if err := <-results; err != nil {
+			t.Fatalf("blocked Upload() error = %v", err)
+		}
+	}
+	if _, err := service.Upload(context.Background(), textRequest("owner-3", "after.txt", payload, bytes.NewReader(payload))); err != nil {
+		t.Fatalf("Upload(after release) error = %v", err)
+	}
+}
+
+func TestCapacityWatermarksRejectBeforeReservation(t *testing.T) {
+	gib := uint64(1 << 30)
+	tests := []struct {
+		name     string
+		capacity CapacityChecker
+	}{
+		{
+			name: "remaining ten percent",
+			capacity: fixedCapacity(Capacity{
+				TotalBytes: 100 * gib, AvailableBytes: 10 * gib,
+			}),
+		},
+		{
+			name: "remaining two GiB",
+			capacity: fixedCapacity(Capacity{
+				TotalBytes: 10 * gib, AvailableBytes: 2 * gib,
+			}),
+		},
+		{
+			name: "temp ten percent",
+			capacity: fixedCapacity(Capacity{
+				TotalBytes: 100 * gib, AvailableBytes: 80 * gib, TempBytes: 10 * gib,
+			}),
+		},
+		{
+			name: "inode five percent",
+			capacity: fixedCapacity(Capacity{
+				TotalBytes: 100 * gib, AvailableBytes: 80 * gib,
+				TotalInodes: 100, AvailableInodes: 5, InodesAvailable: true,
+			}),
+		},
+		{
+			name: "checker error",
+			capacity: CapacityCheckerFunc(func(context.Context, string, string) (Capacity, error) {
+				return Capacity{}, errors.New("statfs failed")
+			}),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			service, _, _ := newTestService(t, store, test.capacity, Options{})
+			expected := int64(1)
+			_, err := service.Upload(context.Background(), Request{
+				Principal:        principal("owner-1"),
+				OriginalFilename: "a.txt",
+				DeclaredMIME:     "text/plain",
+				ExpectedSize:     &expected,
+				Payload:          panicReader{},
+			})
+			if !errors.Is(err, ErrCapacity) {
+				t.Fatalf("Upload() error = %v; want ErrCapacity", err)
+			}
+			if store.reserveCalls != 0 {
+				t.Fatalf("Reserve calls = %d; want zero", store.reserveCalls)
+			}
+		})
+	}
+}
+
+func TestGeneratedKeysAreUnique(t *testing.T) {
+	store := newFakeStore()
+	service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+	keys := make(map[string]bool)
+	for i := 0; i < 8; i++ {
+		payload := []byte("x")
+		result, err := service.Upload(context.Background(), textRequest("owner-1", fmt.Sprintf("%d.txt", i), payload, bytes.NewReader(payload)))
+		if err != nil {
+			t.Fatalf("Upload(%d) error = %v", i, err)
+		}
+		if keys[result.StorageKey] {
+			t.Fatalf("duplicate storage key %q", result.StorageKey)
+		}
+		keys[result.StorageKey] = true
+	}
+}
+
+func TestUncertainCommitLeavesPrivateBlobAndReservation(t *testing.T) {
+	commitFailure := errors.New("database unavailable")
+	store := newFakeStore()
+	store.commitErr = commitFailure
+	store.recoverErr = commitFailure
+	service, root, audit := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("commit failure content")
+
+	result, err := service.Upload(context.Background(), textRequest("owner-1", "note.txt", payload, bytes.NewReader(payload)))
+	if !errors.Is(err, ErrCommitUnknown) || !errors.Is(err, commitFailure) {
+		t.Fatalf("Upload() error = %v; want ErrCommitUnknown wrapping commit failure", err)
+	}
+	var unknown *CommitUnknownError
+	if !errors.As(err, &unknown) || unknown.Result != result || unknown.Result.StorageKey == "" {
+		t.Fatalf("CommitUnknownError = %#v, result = %+v; want exact reconciler result", unknown, result)
+	}
+	if store.failCalls != 0 {
+		t.Fatalf("Fail calls = %d; uncertain commit must not fail reservation", store.failCalls)
+	}
+	if store.reservedCount() != 1 {
+		t.Fatalf("reserved states = %d; want one recoverable reservation", store.reservedCount())
+	}
+	if len(audit.actions()) != 0 {
+		t.Fatalf("external audit actions = %v; reservation audit belongs to Store transaction", audit.actions())
+	}
+	entries, readErr := os.ReadDir(filepath.Join(root, StagedDirectoryName))
+	if readErr != nil || len(entries) != 1 {
+		t.Fatalf("staged entries = %v, error = %v; want preserved blob", entryNames(entries), readErr)
+	}
+	info, statErr := entries[0].Info()
+	if statErr != nil {
+		t.Fatalf("inspect preserved staged entry: %v", statErr)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("preserved staged entry mode = %v; want private regular file", info.Mode())
+	}
+}
+
+func TestUncertainResponseAfterCommitIsConfirmed(t *testing.T) {
+	store := newFakeStore()
+	store.commitErr = errors.New("connection lost after commit")
+	store.commitThenErr = true
+	service, root, externalAudit := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("committed before response loss")
+
+	result, err := service.Upload(context.Background(), textRequest("owner-1", "note.txt", payload, bytes.NewReader(payload)))
+	if err != nil {
+		t.Fatalf("Upload() error = %v; want reconciled success", err)
+	}
+	if store.failCalls != 0 || store.committedCount() != 1 || !store.hasCommitAudit(result.StorageKey) {
+		t.Fatalf("Fail calls = %d, committed = %d, atomic audit = %v", store.failCalls, store.committedCount(), store.hasCommitAudit(result.StorageKey))
+	}
+	if externalAudit.hasAction(AuditCommitted) || externalAudit.hasAction(AuditFailed) {
+		t.Fatalf("external audit actions = %v; unknown commit triggered a separate terminal event", externalAudit.actions())
+	}
+	staged, readErr := os.ReadFile(filepath.Join(root, StagedDirectoryName, result.StorageKey))
+	if readErr != nil || !bytes.Equal(staged, payload) {
+		t.Fatalf("preserved staged payload bytes = %d, error = %v", len(staged), readErr)
+	}
+}
+
+func TestAtomicCommitAuditFailureRollsBackAndCompensates(t *testing.T) {
+	auditFailure := errors.New("audit insert rejected")
+	store := newFakeStore()
+	store.commitAuditErr = auditFailure
+	service, root, externalAudit := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("transactional audit content")
+
+	_, err := service.Upload(context.Background(), textRequest("owner-1", "note.txt", payload, bytes.NewReader(payload)))
+	if !errors.Is(err, ErrStore) || !errors.Is(err, ErrCommitAborted) {
+		t.Fatalf("Upload() error = %v; want known rolled-back commit", err)
+	}
+	if store.committedCount() != 0 || store.atomicAuditCount() != 0 {
+		t.Fatalf("committed = %d, atomic audits = %d; audit failure did not roll back", store.committedCount(), store.atomicAuditCount())
+	}
+	assertFailedAndClean(t, store, root)
+	if externalAudit.hasAction(AuditCommitted) {
+		t.Fatal("committed event was sent through non-transactional Audit")
+	}
+}
+
+func TestFailFailureIsSurfacedAndReservationRemainsRecoverable(t *testing.T) {
+	failFailure := errors.New("release transaction unavailable")
+	store := newFakeStore()
+	store.failErr = failFailure
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+
+	payload := []byte("short")
+	expected := int64(len(payload) + 1)
+	_, err := service.Upload(context.Background(), Request{
+		Principal: principal("owner-1"), OriginalFilename: "note.txt",
+		DeclaredMIME: "text/plain", ExpectedSize: &expected,
+		Payload: bytes.NewReader(payload),
+	})
+	if !errors.Is(err, ErrSizeMismatch) || !errors.Is(err, failFailure) {
+		t.Fatalf("Upload() error = %v; want size mismatch and surfaced Fail error", err)
+	}
+	if store.failCalls != 1 || store.reservedCount() != 1 {
+		t.Fatalf("Fail calls = %d, reservations = %d; want failed release left recoverable reservation", store.failCalls, store.reservedCount())
+	}
+	assertDirectoryEmpty(t, filepath.Join(root, TempDirectoryName))
+	assertDirectoryEmpty(t, filepath.Join(root, StagedDirectoryName))
+}
+
+func TestCrashAfterRenameLeavesReconcilerInputs(t *testing.T) {
+	store := newFakeStore()
+	store.panicMethod = "CommitWithAudit"
+	store.panicValue = "simulated process death"
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("crash recovery content")
+
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != store.panicValue {
+				t.Fatalf("recovered panic = %v; want simulated process death", recovered)
+			}
+		}()
+		_, _ = service.Upload(context.Background(), textRequest("owner-1", "note.txt", payload, bytes.NewReader(payload)))
+	}()
+
+	if store.failCalls != 0 || store.reservedCount() != 1 {
+		t.Fatalf("Fail calls = %d, reservations = %d; crash state was altered", store.failCalls, store.reservedCount())
+	}
+	reservations := store.reservations()
+	if len(reservations) != 1 {
+		t.Fatalf("reservations = %d; want one", len(reservations))
+	}
+	reservation := reservations[0]
+	path := filepath.Join(root, StagedDirectoryName, reservation.StorageKey)
+	staged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read crash-staged blob: %v", err)
+	}
+	digest := sha256.Sum256(staged)
+	wantDigest := sha256.Sum256(payload)
+	if !bytes.Equal(staged, payload) || reservation.ExpectedSize != int64(len(staged)) || digest != wantDigest {
+		t.Fatalf("reconciler inputs = reservation %+v, staged bytes %d", reservation, len(staged))
+	}
+
+	nextDone := make(chan error, 1)
+	go func() {
+		_, err := service.Upload(context.Background(), textRequest("owner-1", "next.txt", payload, bytes.NewReader(payload)))
+		nextDone <- err
+	}()
+	select {
+	case err := <-nextDone:
+		if !errors.Is(err, ErrUnsafeStorage) {
+			t.Fatalf("Upload() after recovered store panic error = %v, want ErrUnsafeStorage", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Upload() after recovered store panic remained blocked on transition lock")
+	}
+}
+
+func TestStorePanicsReleaseTransitionAndStopIntake(t *testing.T) {
+	for _, panicValue := range []interface{}{"store panic", nil} {
+		panicName := "non-nil"
+		if panicValue == nil {
+			panicName = "nil"
+		}
+		for _, test := range []struct {
+			name      string
+			method    string
+			operation func(*testing.T, *Service, *fakeStore)
+		}{
+			{
+				name: "reserve", method: "Reserve",
+				operation: func(t *testing.T, service *Service, _ *fakeStore) {
+					payload := []byte("reserve panic")
+					_, _ = service.Upload(context.Background(), textRequest("owner-1", "reserve.txt", payload, bytes.NewReader(payload)))
+				},
+			},
+			{
+				name: "commit", method: "CommitWithAudit",
+				operation: func(t *testing.T, service *Service, _ *fakeStore) {
+					payload := []byte("commit panic")
+					_, _ = service.Upload(context.Background(), textRequest("owner-1", "commit.txt", payload, bytes.NewReader(payload)))
+				},
+			},
+			{
+				name: "confirm commit", method: "ConfirmCommit",
+				operation: func(t *testing.T, service *Service, store *fakeStore) {
+					store.commitErr = errors.New("commit outcome unknown")
+					store.commitThenErr = true
+					payload := []byte("confirm panic")
+					_, _ = service.Upload(context.Background(), textRequest("owner-1", "confirm.txt", payload, bytes.NewReader(payload)))
+				},
+			},
+			{
+				name: "compensating fail", method: "Fail",
+				operation: func(t *testing.T, service *Service, _ *fakeStore) {
+					payload := []byte("short")
+					expected := int64(len(payload) + 1)
+					_, _ = service.Upload(context.Background(), Request{
+						Principal: principal("owner-1"), OriginalFilename: "short.txt", DeclaredMIME: "text/plain",
+						ExpectedSize: &expected, Payload: bytes.NewReader(payload),
+					})
+				},
+			},
+			{
+				name: "fail without cleanup", method: "Fail",
+				operation: func(t *testing.T, service *Service, _ *fakeStore) {
+					reservation := Reservation{StorageKey: strings.Repeat("a", keyBytes*2), OwnerID: "owner-1", Principal: principal("owner-1")}
+					_ = service.failWithoutCleanup(reservation, ErrPayloadIO)
+				},
+			},
+		} {
+			t.Run(test.name+"/"+panicName, func(t *testing.T) {
+				store := newFakeStore()
+				service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+				store.panicMethod = test.method
+				store.panicValue = panicValue
+				assertPanickingStoreStopsService(t, service, panicValue, func() { test.operation(t, service, store) })
+			})
+		}
+	}
+}
+
+func TestPayloadPanicsAfterReservationStopIntake(t *testing.T) {
+	for _, panicValue := range []interface{}{"payload panic", nil} {
+		name := "non-nil"
+		if panicValue == nil {
+			name = "nil"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := newFakeStore()
+			service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+			payload := []byte("payload panic")
+			assertPanickingStoreStopsService(t, service, panicValue, func() {
+				_, _ = service.Upload(context.Background(), textRequest("owner-1", "panic.txt", payload, valuePanicReader{value: panicValue}))
+			})
+			if store.reservedCount() != 1 || store.failCalls != 0 {
+				t.Fatalf("panic recovery state reservations=%d fail_calls=%d, want 1/0", store.reservedCount(), store.failCalls)
+			}
+		})
+	}
+}
+
+func TestRecoveryStorePanicsReleaseLocksAndStopIntake(t *testing.T) {
+	for _, panicValue := range []interface{}{"store panic", nil} {
+		panicName := "non-nil"
+		if panicValue == nil {
+			panicName = "nil"
+		}
+		for _, test := range []struct {
+			name, method string
+			prepare      func(*testing.T, *fakeStore, string)
+		}{
+			{name: "list", method: "ListRecovery"},
+			{
+				name: "rollback", method: "RollbackRecovery",
+				prepare: func(t *testing.T, store *fakeStore, _ string) {
+					key := strings.Repeat("b", keyBytes*2)
+					reservation := Reservation{StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"), OriginalFilename: "rollback.txt", DeclaredMIME: "text/plain", ExpectedSize: 1}
+					if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "lookup", method: "LookupRecovery",
+				prepare: func(t *testing.T, _ *fakeStore, root string) {
+					path := filepath.Join(root, StagedDirectoryName, strings.Repeat("c", keyBytes*2))
+					if err := os.WriteFile(path, []byte("orphan"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		} {
+			t.Run(test.name+"/"+panicName, func(t *testing.T) {
+				store := newFakeStore()
+				service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+				if test.prepare != nil {
+					test.prepare(t, store, root)
+				}
+				store.panicMethod = test.method
+				store.panicValue = panicValue
+				assertPanickingStoreStopsService(t, service, panicValue, func() { _ = service.ReconcileStartup(context.Background()) })
+			})
+		}
+	}
+}
+
+func TestStartupReconciliationRollsBackValidStagedUpload(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("recovered private content\n")
+	key := strings.Repeat("a", keyBytes*2)
+	reservation := Reservation{
+		StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"),
+		OriginalFilename: "recovered.txt", DeclaredMIME: "text/plain", ExpectedSize: int64(len(payload)),
+	}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, StagedDirectoryName, key)
+	writeBoundArtifact(t, path, payload, reservation.ArtifactID)
+	if err := service.ReconcileStartup(context.Background()); err != nil {
+		t.Fatalf("ReconcileStartup() error = %v", err)
+	}
+	if store.committedCount() != 0 || store.failedCount() != 1 || store.reservedCount() != 0 {
+		t.Fatalf("reconciled states committed=%d failed=%d reserved=%d", store.committedCount(), store.failedCount(), store.reservedCount())
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("interrupted staged blob remains after rollback: %v", err)
+	}
+}
+
+func TestCrashAfterReservationAndTempCreationBeforeBindingIsRecovered(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	key := strings.Repeat("1", keyBytes*2)
+	reservation := Reservation{
+		StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"),
+		OriginalFilename: "interrupted.txt", DeclaredMIME: "text/plain", ExpectedSize: 12,
+	}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	tempPath := filepath.Join(root, TempDirectoryName, key+".upload")
+	file, err := openExclusivePrivate(tempPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syncStagedDirectory(filepath.Join(root, TempDirectoryName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted, err := New(root, store, goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+	if err != nil {
+		t.Fatalf("New(restart) error = %v", err)
+	}
+	t.Cleanup(func() { _ = restarted.Close() })
+	if err := restarted.ReconcileStartup(context.Background()); err != nil {
+		t.Fatalf("ReconcileStartup() error = %v", err)
+	}
+	if _, err := os.Lstat(tempPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unbound crash temp remains: %v", err)
+	}
+	if store.reservedCount() != 0 || store.failedCount() != 1 {
+		t.Fatalf("recovery states reserved=%d failed=%d", store.reservedCount(), store.failedCount())
+	}
+}
+
+func TestStartupRecoveryDoesNotBroadenUnboundTempCleanup(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		payload    []byte
+		artifactID string
+		orphan     bool
+	}{
+		{name: "nonempty missing identity", payload: []byte("attacker data")},
+		{name: "wrong identity", artifactID: strings.Repeat("9", keyBytes*2)},
+		{name: "unexplained empty temp", orphan: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			key := strings.Repeat("2", keyBytes*2)
+			reservation := Reservation{
+				StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"),
+				OriginalFilename: "collision.txt", DeclaredMIME: "text/plain", ExpectedSize: int64(len(test.payload)),
+			}
+			if !test.orphan {
+				if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(root, TempDirectoryName, key+".upload")
+			if test.artifactID != "" {
+				writeBoundArtifact(t, path, test.payload, test.artifactID)
+			} else if err := os.WriteFile(path, test.payload, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.ReconcileStartup(context.Background()); !errors.Is(err, ErrUnsafeStorage) {
+				t.Fatalf("ReconcileStartup() error = %v; want identity fail-close", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(got, test.payload) {
+				t.Fatalf("ambiguous temp = %q, %v; want preserved", got, err)
+			}
+			if !test.orphan && (store.reservedCount() != 1 || store.failedCount() != 0) {
+				t.Fatalf("ambiguous states reserved=%d failed=%d", store.reservedCount(), store.failedCount())
+			}
+		})
+	}
+}
+
+func TestStartupReconciliationFailsMissingReservationAndRejectsOrphans(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	key := strings.Repeat("b", keyBytes*2)
+	reservation := Reservation{
+		StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"),
+		OriginalFilename: "missing.txt", DeclaredMIME: "text/plain", ExpectedSize: 7,
+	}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ReconcileStartup(context.Background()); err != nil {
+		t.Fatalf("ReconcileStartup(missing) error = %v", err)
+	}
+	if store.failedCount() != 1 || store.reservedCount() != 0 {
+		t.Fatalf("reconciled states failed=%d reserved=%d", store.failedCount(), store.reservedCount())
+	}
+
+	orphan := filepath.Join(root, StagedDirectoryName, strings.Repeat("c", keyBytes*2))
+	if err := os.WriteFile(orphan, []byte("orphan\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ReconcileStartup(context.Background()); !errors.Is(err, ErrUnsafeStorage) {
+		t.Fatalf("ReconcileStartup(orphan) error = %v; want ErrUnsafeStorage", err)
+	}
+}
+
+func TestStartupRecoveryPreservesArtifactWithWrongIdentity(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	key := strings.Repeat("7", keyBytes*2)
+	reservation := Reservation{
+		StorageKey: key, ArtifactID: strings.Repeat("8", keyBytes*2), OwnerID: "owner-1", Principal: principal("owner-1"),
+		OriginalFilename: "collision.txt", DeclaredMIME: "text/plain", ExpectedSize: 9,
+	}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, StagedDirectoryName, key)
+	want := []byte("collision")
+	writeBoundArtifact(t, path, want, strings.Repeat("9", keyBytes*2))
+
+	if err := service.ReconcileStartup(context.Background()); !errors.Is(err, ErrUnsafeStorage) {
+		t.Fatalf("ReconcileStartup() error = %v; want identity failure", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("ambiguous staged file = %q, %v; want preserved", got, err)
+	}
+	if store.reservedCount() != 1 || store.failedCount() != 0 {
+		t.Fatalf("ambiguous recovery state reserved=%d failed=%d", store.reservedCount(), store.failedCount())
+	}
+}
+
+func TestStartupCleanupFailureLeavesReservationOutstanding(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	key := strings.Repeat("e", keyBytes*2)
+	reservation := Reservation{StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"), OriginalFilename: "blocked.txt", DeclaredMIME: "text/plain", ExpectedSize: 3}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, StagedDirectoryName, key), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := service.ReconcileStartup(context.Background()); !errors.Is(err, ErrPlacement) {
+		t.Fatalf("ReconcileStartup() error = %v; want ErrPlacement", err)
+	}
+	if store.reservedCount() != 1 || store.failedCount() != 0 {
+		t.Fatalf("cleanup failure states reserved=%d failed=%d", store.reservedCount(), store.failedCount())
+	}
+}
+
+func TestCompensationCleanupFailureDoesNotReleaseReservation(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	key := strings.Repeat("f", keyBytes*2)
+	reservation := Reservation{StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"), OriginalFilename: "blocked.txt", DeclaredMIME: "text/plain", ExpectedSize: 3}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(root, TempDirectoryName, key+".upload")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	err := service.compensate(reservation, blocked, "", ErrPayloadIO)
+	if !errors.Is(err, ErrUnsafeStorage) || store.failCalls != 0 || store.reservedCount() != 1 {
+		t.Fatalf("compensate() error=%v failCalls=%d reserved=%d", err, store.failCalls, store.reservedCount())
+	}
+}
+
+func TestTempCreationFailureStopsFurtherIntakeUntilRestart(t *testing.T) {
+	store := newFakeStore()
+	root := t.TempDir()
+	audit := newFakeAudit()
+	keyMaterial := append(bytes.Repeat([]byte{0x42}, keyBytes), bytes.Repeat([]byte{0x52}, keyBytes)...)
+	service, err := New(root, store, goodCapacity(), audit, bytes.NewReader(keyMaterial), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	key := hex.EncodeToString(keyMaterial[:keyBytes])
+	blocked := filepath.Join(root, TempDirectoryName, key+".upload")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("blocked")
+
+	_, err = service.Upload(context.Background(), textRequest("owner-1", "blocked.txt", payload, panicReader{}))
+	if !errors.Is(err, ErrPayloadIO) || store.reservedCount() != 0 || store.failedCount() != 1 || store.failCalls != 1 {
+		t.Fatalf("first Upload() error=%v reserved=%d failCalls=%d", err, store.reservedCount(), store.failCalls)
+	}
+	reserveCalls := store.reserveCalls
+	_, err = service.Upload(context.Background(), textRequest("owner-2", "after.txt", payload, panicReader{}))
+	if !errors.Is(err, ErrUnsafeStorage) || store.reserveCalls != reserveCalls {
+		t.Fatalf("second Upload() error=%v reserveCalls=%d, want fail-stop without reservation", err, store.reserveCalls)
+	}
+	if info, err := os.Lstat(blocked); err != nil {
+		t.Fatalf("colliding entry was altered: %v", err)
+	} else if !info.IsDir() {
+		t.Fatalf("colliding entry mode = %v; want directory", info.Mode())
+	}
+}
+
+func TestTempCreationConflictDoesNotDeleteRegularFile(t *testing.T) {
+	store := newFakeStore()
+	root := t.TempDir()
+	keyMaterial := append(bytes.Repeat([]byte{0x43}, keyBytes), bytes.Repeat([]byte{0x53}, keyBytes)...)
+	service, err := New(root, store, goodCapacity(), newFakeAudit(), bytes.NewReader(keyMaterial), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	path := filepath.Join(root, TempDirectoryName, hex.EncodeToString(keyMaterial[:keyBytes])+".upload")
+	want := []byte("preexisting private file")
+	if err := os.WriteFile(path, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("blocked")
+	if _, err := service.Upload(context.Background(), textRequest("owner-1", "blocked.txt", payload, panicReader{})); !errors.Is(err, ErrPayloadIO) {
+		t.Fatalf("Upload() error = %v; want ErrPayloadIO", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("colliding regular file = %q, %v; want unchanged", got, err)
+	}
+	if store.failedCount() != 1 || store.reservedCount() != 0 {
+		t.Fatalf("collision state failed=%d reserved=%d", store.failedCount(), store.reservedCount())
+	}
+}
+
+func TestStreamingFailureDoesNotDeleteUnownedStagedFile(t *testing.T) {
+	store := newFakeStore()
+	root := t.TempDir()
+	keyMaterial := append(bytes.Repeat([]byte{0x44}, keyBytes), bytes.Repeat([]byte{0x54}, keyBytes)...)
+	service, err := New(root, store, goodCapacity(), newFakeAudit(), bytes.NewReader(keyMaterial), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	path := filepath.Join(root, StagedDirectoryName, hex.EncodeToString(keyMaterial[:keyBytes]))
+	want := []byte("preexisting staged file")
+	if err := os.WriteFile(path, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("short")
+	expected := int64(len(payload) + 1)
+	_, err = service.Upload(context.Background(), textRequest("owner-1", "short.txt", make([]byte, expected), bytes.NewReader(payload)))
+	if !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("Upload() error = %v; want ErrSizeMismatch", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("unowned staged file = %q, %v; want unchanged", got, err)
+	}
+}
+
+func TestFailStopPreventsAdmittedUploadFromCommitting(t *testing.T) {
+	store := newFakeStore()
+	root := t.TempDir()
+	random := &sequenceReader{}
+	service, err := New(root, store, goodCapacity(), newFakeAudit(), random, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	secondKey := make([]byte, keyBytes)
+	for i := range secondKey {
+		secondKey[i] = 2
+	}
+	conflictPath := filepath.Join(root, TempDirectoryName, hex.EncodeToString(secondKey)+".upload")
+	conflict := []byte("preexisting conflict")
+	if err := os.WriteFile(conflictPath, conflict, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	firstPayload := []byte("first upload")
+	firstDone := make(chan error, 1)
+	go func() {
+		_, uploadErr := service.Upload(context.Background(), textRequest("owner-1", "first.txt", firstPayload, &gatedReader{
+			reader: bytes.NewReader(firstPayload), entered: entered, release: release,
+		}))
+		firstDone <- uploadErr
+	}()
+	waitForSignal(t, entered, "first upload did not enter payload reader")
+
+	secondPayload := []byte("second upload")
+	if _, err := service.Upload(context.Background(), textRequest("owner-2", "second.txt", secondPayload, panicReader{})); !errors.Is(err, ErrPayloadIO) {
+		t.Fatalf("second Upload() error = %v; want ErrPayloadIO", err)
+	}
+	close(release)
+	if err := <-firstDone; !errors.Is(err, ErrUnsafeStorage) {
+		t.Fatalf("first Upload() error = %v; want fail-stop ErrUnsafeStorage", err)
+	}
+	if store.commitCalls != 0 || store.reservedCount() != 0 || store.failedCount() != 2 {
+		t.Fatalf("transition state commits=%d reserved=%d failed=%d", store.commitCalls, store.reservedCount(), store.failedCount())
+	}
+	got, err := os.ReadFile(conflictPath)
+	if err != nil || !bytes.Equal(got, conflict) {
+		t.Fatalf("conflicting temp file = %q, %v; want unchanged", got, err)
+	}
+}
+
+func TestExclusiveRootLeaseIsReleasedByClose(t *testing.T) {
+	root := t.TempDir()
+	first, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{}); second != nil || !errors.Is(err, ErrUnsafeStorage) {
+		if second != nil {
+			_ = second.Close()
+		}
+		t.Fatalf("second New() = %v, %v; want exclusive lease failure", second, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	third, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+	if err != nil {
+		t.Fatalf("New() after Close error = %v", err)
+	}
+	if err := third.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewCapabilityProbeCleansArtifactsAndPreservesConflicts(t *testing.T) {
+	root := t.TempDir()
+	first, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(root, TempDirectoryName, probeSourceName),
+		filepath.Join(root, StagedDirectoryName, probeConflictName),
+		filepath.Join(root, StagedDirectoryName, probeTargetName),
+	} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("successful New left probe %q: %v", path, err)
+		}
+	}
+
+	conflictPath := filepath.Join(root, StagedDirectoryName, probeConflictName)
+	want := []byte("preexisting conflict")
+	if err := os.WriteFile(conflictPath, want, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if service, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{}); service != nil || !errors.Is(err, ErrUnsafeStorage) {
+		if service != nil {
+			_ = service.Close()
+		}
+		t.Fatalf("New(probe conflict) = %v, %v; want fail-close", service, err)
+	}
+	got, err := os.ReadFile(conflictPath)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("preexisting probe conflict = %q, %v; want preserved", got, err)
+	}
+	for _, path := range []string{
+		filepath.Join(root, TempDirectoryName, probeSourceName),
+		filepath.Join(root, StagedDirectoryName, probeTargetName),
+	} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed New left generated probe %q: %v", path, err)
+		}
+	}
+}
+
+func TestStartupReconciliationIsRejectedAfterUploadActivity(t *testing.T) {
+	service, _, _ := newTestService(t, newFakeStore(), goodCapacity(), Options{})
+	payload := []byte("activity")
+	if _, err := service.Upload(context.Background(), textRequest("owner-1", "activity.txt", payload, bytes.NewReader(payload))); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ReconcileStartup(context.Background()); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("ReconcileStartup() error = %v; want ErrInvalidRequest", err)
+	}
+}
+
+func TestNewRejectsNonDedicatedRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "unrelated.txt"), []byte("do not mutate"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{}); !errors.Is(err, ErrUnsafeStorage) {
+		t.Fatalf("New(non-dedicated root) error = %v; want ErrUnsafeStorage", err)
+	}
+	for _, name := range []string{rootMarkerName, rootLeaseName, TempDirectoryName, StagedDirectoryName} {
+		if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("non-dedicated root was mutated with %q: %v", name, err)
+		}
+	}
+}
+
+func TestPrincipalContextReachesReservationResultAndAtomicAudit(t *testing.T) {
+	store := newFakeStore()
+	service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+	trusted := testPrincipal{owner: "owner-42", method: "bearer", source: "api-v1/request-7"}
+	payload := []byte("principal context")
+	request := textRequest(trusted.owner, "note.txt", payload, bytes.NewReader(payload))
+	request.Principal = trusted
+
+	result, err := service.Upload(context.Background(), request)
+	if err != nil {
+		t.Fatalf("Upload() error = %v", err)
+	}
+	reservation := store.reservation(result.StorageKey)
+	event := store.commitAudit(result.StorageKey)
+	for name, got := range map[string]Principal{
+		"reservation": reservation.Principal,
+		"result":      result.Principal,
+		"audit":       event.Principal,
+	} {
+		if got == nil || got.OwnerID() != trusted.owner || got.AuthMethod() != trusted.method || got.RequestSource() != trusted.source {
+			t.Errorf("%s principal = %#v; want trusted context", name, got)
+		}
+	}
+}
+
+func TestChecksumModeAndPrivatePlacement(t *testing.T) {
+	store := newFakeStore()
+	service, root, audit := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("checksum content\n")
+	result, err := service.Upload(context.Background(), textRequest("owner-1", "note.txt", payload, bytes.NewReader(payload)))
+	if err != nil {
+		t.Fatalf("Upload() error = %v", err)
+	}
+
+	digest := sha256.Sum256(payload)
+	if result.SHA256 != hex.EncodeToString(digest[:]) {
+		t.Fatalf("SHA256 = %q; want %x", result.SHA256, digest)
+	}
+	if result.Size != int64(len(payload)) {
+		t.Fatalf("Size = %d; want %d", result.Size, len(payload))
+	}
+	wantDurability := DurabilityFileAndDirectorySynced
+	if runtime.GOOS == "windows" {
+		wantDurability = DurabilityFileSyncedDirectoryUnsupported
+	}
+	if result.Durability != wantDurability {
+		t.Fatalf("Durability = %q; want %q", result.Durability, wantDurability)
+	}
+	path := filepath.Join(root, StagedDirectoryName, result.StorageKey)
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("Lstat(staged): %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("staged mode = %v; want regular non-symlink", info.Mode())
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("staged permissions = %04o; want 0600", info.Mode().Perm())
+	}
+	for _, directory := range []string{root, filepath.Join(root, TempDirectoryName), filepath.Join(root, StagedDirectoryName)} {
+		info, err := os.Lstat(directory)
+		if err != nil {
+			t.Fatalf("Lstat(%s): %v", directory, err)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("private path %s mode = %v", directory, info.Mode())
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
+			t.Fatalf("private directory %s permissions = %04o; want 0700", directory, info.Mode().Perm())
+		}
+	}
+	assertDirectoryEmpty(t, filepath.Join(root, TempDirectoryName))
+	if len(audit.actions()) != 0 {
+		t.Fatalf("external audit actions = %v; reservation and commit audits belong to Store transactions", audit.actions())
+	}
+	if !store.hasCommitAudit(result.StorageKey) {
+		t.Fatal("atomic committed audit event was not persisted")
+	}
+	committed := store.committed(result.StorageKey)
+	if committed != result {
+		t.Fatalf("committed result = %+v; want %+v", committed, result)
+	}
+}
+
+func TestAuthenticationAndExpectedSizeAreRequired(t *testing.T) {
+	service, _, _ := newTestService(t, newFakeStore(), goodCapacity(), Options{})
+	size := int64(1)
+	_, err := service.Upload(context.Background(), Request{
+		OriginalFilename: "a.txt", DeclaredMIME: "text/plain",
+		ExpectedSize: &size, Payload: panicReader{},
+	})
+	if !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("anonymous Upload() error = %v; want ErrUnauthenticated", err)
+	}
+	_, err = service.Upload(context.Background(), Request{
+		Principal: principal("owner-1"), OriginalFilename: "a.txt",
+		DeclaredMIME: "text/plain", Payload: panicReader{},
+	})
+	if !errors.Is(err, ErrExpectedSize) {
+		t.Fatalf("missing size Upload() error = %v; want ErrExpectedSize", err)
+	}
+}
+
+func TestFilesystemCapacityCheckerReportsRealFilesystemAndTempUse(t *testing.T) {
+	root := t.TempDir()
+	tempDir := filepath.Join(root, "temp-usage")
+	if err := os.Mkdir(tempDir, 0700); err != nil {
+		t.Fatalf("Mkdir(temp): %v", err)
+	}
+	payload := bytes.Repeat([]byte("x"), 8193)
+	if err := os.WriteFile(filepath.Join(tempDir, "one"), payload[:4096], 0600); err != nil {
+		t.Fatalf("WriteFile(one): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tempDir, "two"), payload[4096:], 0600); err != nil {
+		t.Fatalf("WriteFile(two): %v", err)
+	}
+
+	capacity, err := (FilesystemCapacityChecker{}).Capacity(context.Background(), root, tempDir)
+	if err != nil {
+		t.Fatalf("FilesystemCapacityChecker.Capacity() error = %v", err)
+	}
+	if capacity.TotalBytes == 0 || capacity.AvailableBytes == 0 || capacity.AvailableBytes > capacity.TotalBytes {
+		t.Fatalf("capacity bytes = %+v; want a valid real snapshot", capacity)
+	}
+	if capacity.TempBytes != uint64(len(payload)) {
+		t.Fatalf("TempBytes = %d; want %d", capacity.TempBytes, len(payload))
+	}
+	if runtime.GOOS == "linux" && (!capacity.InodesAvailable || capacity.TotalInodes == 0 || capacity.AvailableInodes == 0) {
+		t.Fatalf("Linux inode capacity = %+v; want available inode data", capacity)
+	}
+	if runtime.GOOS == "windows" && capacity.InodesAvailable {
+		t.Fatal("Windows checker overclaimed inode availability")
+	}
+}
+
+func textRequest(owner, filename string, payload []byte, reader io.Reader) Request {
+	size := int64(len(payload))
+	return Request{
+		Principal:        principal(owner),
+		OriginalFilename: filename,
+		DeclaredMIME:     "text/plain; charset=utf-8",
+		ExpectedSize:     &size,
+		Payload:          reader,
+	}
+}
+
+func sizePointer(value int64) *int64 {
+	return &value
+}
+
+func newTestService(t *testing.T, store *fakeStore, capacity CapacityChecker, options Options) (*Service, string, *fakeAudit) {
+	t.Helper()
+	root := t.TempDir()
+	audit := newFakeAudit()
+	service, err := New(root, store, capacity, audit, &sequenceReader{}, options)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	return service, root, audit
+}
+
+func reservedEvent(reservation Reservation) AuditEvent {
+	return AuditEvent{Action: AuditReserved, OwnerID: reservation.OwnerID, Principal: reservation.Principal, StorageKey: reservation.StorageKey, Size: reservation.ExpectedSize}
+}
+
+func testArtifactID(storageKey string) string {
+	digest := sha256.Sum256([]byte("artifact:" + storageKey))
+	return hex.EncodeToString(digest[:])
+}
+
+func writeBoundArtifact(t *testing.T, path string, payload []byte, artifactID string) {
+	t.Helper()
+	file, err := openExclusivePrivate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindPrivateArtifact(file, artifactID); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if _, err := file.Write(payload); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func goodCapacity() CapacityChecker {
+	return fixedCapacity(Capacity{
+		TotalBytes:      100 << 30,
+		AvailableBytes:  80 << 30,
+		TotalInodes:     100000,
+		AvailableInodes: 90000,
+		InodesAvailable: true,
+	})
+}
+
+func fixedCapacity(capacity Capacity) CapacityChecker {
+	return CapacityCheckerFunc(func(context.Context, string, string) (Capacity, error) {
+		return capacity, nil
+	})
+}
+
+func assertFailedAndClean(t *testing.T, store *fakeStore, root string) {
+	t.Helper()
+	if store.failCalls != 1 {
+		t.Fatalf("Fail calls = %d; want 1", store.failCalls)
+	}
+	if store.failedCount() != 1 {
+		t.Fatalf("failed states = %d; want 1", store.failedCount())
+	}
+	assertDirectoryEmpty(t, filepath.Join(root, TempDirectoryName))
+	assertDirectoryEmpty(t, filepath.Join(root, StagedDirectoryName))
+}
+
+func assertDirectoryEmpty(t *testing.T, directory string) {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", directory, err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("directory %s contains %v; want empty", directory, entryNames(entries))
+	}
+}
+
+func entryNames(entries []os.DirEntry) []string {
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func waitForSignal(t *testing.T, signal <-chan struct{}, failure string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(3 * time.Second):
+		t.Fatal(failure)
+	}
+}
+
+func assertPanickingStoreStopsService(t *testing.T, service *Service, panicValue interface{}, operation func()) {
+	t.Helper()
+	recovered, panicked := capturePanic(operation)
+	if !panicked {
+		t.Fatal("store panic was swallowed")
+	}
+	if panicValue != nil && recovered != panicValue {
+		t.Fatalf("recovered panic = %v; want %v", recovered, panicValue)
+	}
+	if !service.transitionMu.TryLock() {
+		t.Fatal("store panic left transition lock held")
+	}
+	unavailable := service.unavailable.Load()
+	service.transitionMu.Unlock()
+	if !unavailable {
+		t.Fatal("store panic did not mark intake unavailable")
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		payload := []byte("after panic")
+		_, err := service.Upload(context.Background(), textRequest("owner-2", "after.txt", payload, bytes.NewReader(payload)))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrUnsafeStorage) {
+			t.Fatalf("Upload() after store panic error = %v; want ErrUnsafeStorage", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Upload() after store panic remained blocked")
+	}
+}
+
+func capturePanic(operation func()) (value interface{}, panicked bool) {
+	completed := false
+	defer func() {
+		value = recover()
+		panicked = !completed
+	}()
+	operation()
+	completed = true
+	return nil, false
+}
+
+type fakeState struct {
+	reservation Reservation
+	result      Result
+	audit       AuditEvent
+	status      string
+}
+
+type fakeStore struct {
+	mu             sync.Mutex
+	states         map[string]*fakeState
+	reserveCalls   int
+	commitCalls    int
+	failCalls      int
+	reserveErr     error
+	commitErr      error
+	commitAuditErr error
+	commitThenErr  bool
+	panicMethod    string
+	panicValue     interface{}
+	failErr        error
+	recoverErr     error
+}
+
+func newFakeStore() *fakeStore {
+	return &fakeStore{states: make(map[string]*fakeState)}
+}
+
+func (s *fakeStore) Reserve(_ context.Context, reservation Reservation, audit AuditEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reserveCalls++
+	s.panicIf("Reserve")
+	if s.reserveErr != nil {
+		return s.reserveErr
+	}
+	if _, exists := s.states[reservation.StorageKey]; exists {
+		return ErrKeyConflict
+	}
+	s.states[reservation.StorageKey] = &fakeState{reservation: reservation, audit: audit, status: "reserved"}
+	return nil
+}
+
+func (s *fakeStore) CommitWithAudit(_ context.Context, result Result, audit AuditEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commitCalls++
+	s.panicIf("CommitWithAudit")
+	state, exists := s.states[result.StorageKey]
+	if !exists || state.status != "reserved" {
+		return errors.New("not reserved")
+	}
+	if s.commitAuditErr != nil {
+		return fmt.Errorf("%w: audit insert: %v", ErrCommitAborted, s.commitAuditErr)
+	}
+	if s.commitErr != nil {
+		if s.commitThenErr {
+			state.result = result
+			state.audit = audit
+			state.status = "committed"
+		}
+		return s.commitErr
+	}
+	state.result = result
+	state.audit = audit
+	state.status = "committed"
+	return nil
+}
+
+func (s *fakeStore) Fail(_ context.Context, failure Failure, audit AuditEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failCalls++
+	s.panicIf("Fail")
+	if s.failErr != nil {
+		return s.failErr
+	}
+	state, exists := s.states[failure.StorageKey]
+	if !exists {
+		state = &fakeState{reservation: Reservation{StorageKey: failure.StorageKey, OwnerID: failure.OwnerID}}
+		s.states[failure.StorageKey] = state
+	}
+	state.status = "failed"
+	state.result = Result{}
+	state.audit = audit
+	return nil
+}
+
+func (s *fakeStore) ListRecovery(_ context.Context, query RecoveryQuery) ([]RecoveryRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.panicIf("ListRecovery")
+	keys := make([]string, 0, len(s.states))
+	for key := range s.states {
+		if key > query.AfterStorageKey {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	records := make([]RecoveryRecord, 0, len(keys))
+	for _, key := range keys {
+		state := s.states[key]
+		if state.status != "reserved" && !(query.IncludeStaged && state.status == "committed") {
+			continue
+		}
+		record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved"}
+		if state.status == "committed" {
+			record.Status = "staged"
+			record.ReceivedSize = state.result.Size
+			record.SHA256 = state.result.SHA256
+		}
+		records = append(records, record)
+		if len(records) == RecoveryBatchSize {
+			break
+		}
+	}
+	return records, nil
+}
+
+func (s *fakeStore) LookupRecovery(_ context.Context, key string) (RecoveryRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.panicIf("LookupRecovery")
+	state := s.states[key]
+	if state == nil || (state.status != "reserved" && state.status != "committed") {
+		return RecoveryRecord{}, false, nil
+	}
+	record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved"}
+	if state.status == "committed" {
+		record.Status = "staged"
+		record.ReceivedSize = state.result.Size
+		record.SHA256 = state.result.SHA256
+	}
+	return record, true, nil
+}
+
+func (s *fakeStore) ConfirmCommit(_ context.Context, result Result) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.panicIf("ConfirmCommit")
+	if s.recoverErr != nil {
+		return s.recoverErr
+	}
+	state := s.states[result.StorageKey]
+	if state != nil && state.status == "committed" && state.result == result && state.audit.Action == AuditCommitted {
+		return nil
+	}
+	return errors.New("commit not confirmed")
+}
+
+func (s *fakeStore) RollbackRecovery(_ context.Context, record RecoveryRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.panicIf("RollbackRecovery")
+	if s.recoverErr != nil {
+		return s.recoverErr
+	}
+	state := s.states[record.StorageKey]
+	if state == nil {
+		return nil
+	}
+	state.status = "failed"
+	state.result = Result{}
+	state.audit = AuditEvent{Action: AuditFailed, OwnerID: record.OwnerID, StorageKey: record.StorageKey}
+	return nil
+}
+
+func (s *fakeStore) panicIf(method string) {
+	if s.panicMethod == method {
+		panic(s.panicValue)
+	}
+}
+
+func (s *fakeStore) reservedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, state := range s.states {
+		if state.status == "reserved" {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *fakeStore) failedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, state := range s.states {
+		if state.status == "failed" {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *fakeStore) reservation(key string) Reservation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.states[key].reservation
+}
+
+func (s *fakeStore) committed(key string) Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.states[key].result
+}
+
+func (s *fakeStore) committedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, state := range s.states {
+		if state.status == "committed" {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *fakeStore) atomicAuditCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, state := range s.states {
+		if state.audit.Action == AuditCommitted {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *fakeStore) commitAudit(key string) AuditEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.states[key].audit
+}
+
+func (s *fakeStore) reservations() []Reservation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reservations := make([]Reservation, 0)
+	for _, state := range s.states {
+		if state.status == "reserved" {
+			reservations = append(reservations, state.reservation)
+		}
+	}
+	return reservations
+}
+
+func (s *fakeStore) hasCommitAudit(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.states[key]
+	return state != nil && state.status == "committed" && state.audit.Action == AuditCommitted && state.audit.StorageKey == key
+}
+
+type fakeAudit struct {
+	mu     sync.Mutex
+	events []AuditEvent
+	err    error
+}
+
+func newFakeAudit() *fakeAudit {
+	return &fakeAudit{}
+}
+
+func (a *fakeAudit) Record(_ context.Context, event AuditEvent) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.err != nil {
+		return a.err
+	}
+	a.events = append(a.events, event)
+	return nil
+}
+
+func (a *fakeAudit) hasAction(action AuditAction) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, event := range a.events {
+		if event.Action == action {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *fakeAudit) actions() []AuditAction {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	actions := make([]AuditAction, len(a.events))
+	for i, event := range a.events {
+		actions[i] = event.Action
+	}
+	return actions
+}
+
+type sequenceReader struct {
+	next byte
+}
+
+func (r *sequenceReader) Read(buffer []byte) (int, error) {
+	for i := range buffer {
+		buffer[i] = r.next
+	}
+	r.next++
+	return len(buffer), nil
+}
+
+type boundedReader struct {
+	reader            io.Reader
+	maximum           int
+	store             *fakeStore
+	maximumSeen       int
+	calls             int
+	readBeforeReserve bool
+}
+
+func (r *boundedReader) Read(buffer []byte) (int, error) {
+	if r.store.reservedCount() == 0 {
+		r.readBeforeReserve = true
+	}
+	if len(buffer) > r.maximum {
+		return 0, fmt.Errorf("read buffer %d exceeds %d", len(buffer), r.maximum)
+	}
+	if len(buffer) > r.maximumSeen {
+		r.maximumSeen = len(buffer)
+	}
+	r.calls++
+	return r.reader.Read(buffer)
+}
+
+type gatedReader struct {
+	reader    io.Reader
+	entered   chan<- struct{}
+	release   <-chan struct{}
+	announced bool
+}
+
+type smallChunkReader struct {
+	reader  io.Reader
+	maximum int
+}
+
+func (r *smallChunkReader) Read(buffer []byte) (int, error) {
+	if len(buffer) > r.maximum {
+		buffer = buffer[:r.maximum]
+	}
+	return r.reader.Read(buffer)
+}
+
+func (r *gatedReader) Read(buffer []byte) (int, error) {
+	if !r.announced {
+		r.announced = true
+		r.entered <- struct{}{}
+		<-r.release
+	}
+	return r.reader.Read(buffer)
+}
+
+type panicReader struct{}
+
+func (panicReader) Read([]byte) (int, error) {
+	panic("payload reader must not be called")
+}
+
+type valuePanicReader struct{ value interface{} }
+
+func (r valuePanicReader) Read([]byte) (int, error) {
+	panic(r.value)
+}
+
+type testPrincipal struct {
+	owner  string
+	method string
+	source string
+}
+
+func principal(owner string) Principal {
+	return testPrincipal{owner: owner, method: "session", source: "test-request"}
+}
+
+func (p testPrincipal) OwnerID() string       { return p.owner }
+func (p testPrincipal) AuthMethod() string    { return p.method }
+func (p testPrincipal) RequestSource() string { return p.source }
+
+var (
+	_ Store           = (*fakeStore)(nil)
+	_ Audit           = (*fakeAudit)(nil)
+	_ io.Reader       = (*sequenceReader)(nil)
+	_ CapacityChecker = CapacityCheckerFunc(nil)
+)

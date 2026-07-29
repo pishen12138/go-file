@@ -1,0 +1,362 @@
+package startup
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"go-file/internal/migrate"
+
+	"github.com/go-sql-driver/mysql"
+)
+
+func TestOpenDatabaseSQLiteSettingsAndFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "database #1.db")
+	db, err := OpenDatabase(context.Background(), migrate.SQLite, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	if stats := db.Stats(); stats.MaxOpenConnections != sqlitePoolSize {
+		t.Fatalf("max open connections = %d, want %d", stats.MaxOpenConnections, sqlitePoolSize)
+	}
+	connections := make([]*sql.Conn, 0, sqlitePoolSize)
+	defer func() {
+		for _, conn := range connections {
+			_ = conn.Close()
+		}
+	}()
+	for i := 0; i < sqlitePoolSize; i++ {
+		conn, err := db.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		connections = append(connections, conn)
+	}
+	for i, conn := range connections {
+		if err := verifySQLiteConnectionSettings(context.Background(), conn); err != nil {
+			t.Fatalf("connection %d: %v", i, err)
+		}
+	}
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("SQLite mode = %v, want regular", info.Mode())
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("SQLite permissions = %o, want 600", info.Mode().Perm())
+	}
+}
+
+func TestSQLiteDSNUsesURLPathAndRequiredOptions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a # percent %.db")
+	dsn := sqliteDSN(path)
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Scheme != "file" || !strings.Contains(parsed.EscapedPath(), "%23") {
+		t.Fatalf("SQLite DSN path was not URL encoded: %q", dsn)
+	}
+	values := parsed.Query()
+	want := map[string]string{
+		"mode": "rwc", "_busy_timeout": "30000", "_foreign_keys": "on",
+		"_journal_mode": "WAL", "_synchronous": "FULL",
+	}
+	for key, value := range want {
+		if values.Get(key) != value {
+			t.Errorf("DSN %s = %q, want %q", key, values.Get(key), value)
+		}
+	}
+}
+
+func TestOpenDatabaseSQLiteRejectsNonPathsAndUnsafeFiles(t *testing.T) {
+	for _, source := range []string{"", ":memory:", "file:test.db?mode=memory"} {
+		if _, err := OpenDatabase(context.Background(), migrate.SQLite, source); !errors.Is(err, ErrInvalidDatabaseConfig) {
+			t.Errorf("OpenDatabase(%q) error = %v, want ErrInvalidDatabaseConfig", source, err)
+		}
+	}
+
+	missingParent := filepath.Join(t.TempDir(), "missing", "database.db")
+	if _, err := OpenDatabase(context.Background(), migrate.SQLite, missingParent); err == nil {
+		t.Fatal("missing parent was accepted")
+	}
+
+	directory := filepath.Join(t.TempDir(), "database.db")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenDatabase(context.Background(), migrate.SQLite, directory); !errors.Is(err, ErrInvalidDatabaseConfig) {
+		t.Fatalf("directory error = %v, want ErrInvalidDatabaseConfig", err)
+	}
+}
+
+func TestOpenDatabaseSQLiteRejectsSymlinkComponents(t *testing.T) {
+	target := t.TempDir()
+	root := t.TempDir()
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create directory symlink: %v", err)
+	}
+	if _, err := OpenDatabase(context.Background(), migrate.SQLite, filepath.Join(link, "database.db")); !errors.Is(err, ErrInvalidDatabaseConfig) {
+		t.Fatalf("symlink parent error = %v, want ErrInvalidDatabaseConfig", err)
+	}
+
+	targetFile := filepath.Join(target, "target.db")
+	if err := os.WriteFile(targetFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fileLink := filepath.Join(root, "database.db")
+	if err := os.Symlink(targetFile, fileLink); err != nil {
+		t.Skipf("cannot create file symlink: %v", err)
+	}
+	if _, err := OpenDatabase(context.Background(), migrate.SQLite, fileLink); !errors.Is(err, ErrInvalidDatabaseConfig) {
+		t.Fatalf("symlink file error = %v, want ErrInvalidDatabaseConfig", err)
+	}
+}
+
+func TestOpenDatabaseSQLiteCleansOnlyNewEmptyFailureFile(t *testing.T) {
+	dir := t.TempDir()
+	newPath := filepath.Join(dir, "new.db")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := OpenDatabase(ctx, migrate.SQLite, newPath); err == nil {
+		t.Fatal("canceled open succeeded")
+	}
+	if _, err := os.Lstat(newPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("new empty failure file remains: %v", err)
+	}
+
+	existingPath := filepath.Join(dir, "existing.db")
+	if err := os.WriteFile(existingPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenDatabase(ctx, migrate.SQLite, existingPath); err == nil {
+		t.Fatal("canceled existing-file open succeeded")
+	}
+	if _, err := os.Lstat(existingPath); err != nil {
+		t.Fatalf("existing empty file was removed: %v", err)
+	}
+}
+
+func TestCanonicalMySQLConfig(t *testing.T) {
+	raw := "app:secret@tcp(db.example:3307)/files?tls=true&parseTime=false&timeout=1s&readTimeout=1s&writeTimeout=1s"
+	cfg, err := canonicalMySQLConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.User != "app" || cfg.Passwd != "secret" || cfg.Net != "tcp" || cfg.Addr != "db.example:3307" || cfg.DBName != "files" {
+		t.Fatalf("canonical identity/address changed: %#v", cfg)
+	}
+	if cfg.TLSConfig != "true" || !cfg.ParseTime || cfg.Loc != time.UTC {
+		t.Fatalf("canonical TLS/time settings = tls %q parse %v loc %v", cfg.TLSConfig, cfg.ParseTime, cfg.Loc)
+	}
+	if cfg.Timeout != 5*time.Second || cfg.ReadTimeout != 30*time.Second || cfg.WriteTimeout != 30*time.Second {
+		t.Fatalf("canonical timeouts = %v/%v/%v", cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout)
+	}
+	if cfg.MultiStatements || cfg.AllowAllFiles || cfg.InterpolateParams || !cfg.RejectReadOnly {
+		t.Fatalf("unsafe canonical flags: %#v", cfg)
+	}
+	wantParams := map[string]string{
+		"autocommit": "1", "foreign_key_checks": "1",
+		"sql_mode": "'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'", "time_zone": "'+00:00'",
+	}
+	for key, value := range wantParams {
+		if cfg.Params[key] != value {
+			t.Errorf("canonical param %s = %q, want %q", key, cfg.Params[key], value)
+		}
+
+	}
+	reparsed, err := mysql.ParseDSN(cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reparsed.Passwd != "secret" || reparsed.TLSConfig != "true" || !reparsed.ParseTime || reparsed.Params["sql_mode"] != wantParams["sql_mode"] {
+		t.Fatalf("canonical DSN did not round trip safely: %#v", reparsed)
+	}
+}
+
+func TestCanonicalMySQLConfigRejectsUnsafeDSNsWithoutLeakingSecrets(t *testing.T) {
+	tests := []struct {
+		name string
+		dsn  string
+	}{
+		{name: "missing tls", dsn: "app:top-secret@tcp(db.example:3306)/files"},
+		{name: "tls false", dsn: "app:top-secret@tcp(db.example:3306)/files?tls=false"},
+		{name: "tls skip", dsn: "app:top-secret@tcp(db.example:3306)/files?tls=skip-verify"},
+		{name: "tls preferred", dsn: "app:top-secret@tcp(db.example:3306)/files?tls=preferred"},
+		{name: "unix", dsn: "app:top-secret@unix(/tmp/mysql.sock)/files?tls=true"},
+		{name: "implicit port", dsn: "app:top-secret@tcp(db.example)/files?tls=true"},
+		{name: "empty host", dsn: "app:top-secret@tcp(:3306)/files?tls=true"},
+		{name: "missing database", dsn: "app:top-secret@tcp(db.example:3306)/?tls=true"},
+		{name: "missing user", dsn: ":top-secret@tcp(db.example:3306)/files?tls=true"},
+		{name: "missing password", dsn: "app@tcp(db.example:3306)/files?tls=true"},
+		{name: "multi statements", dsn: "app:top-secret@tcp(db.example:3306)/files?tls=true&multiStatements=true"},
+		{name: "all files", dsn: "app:top-secret@tcp(db.example:3306)/files?tls=true&allowAllFiles=true"},
+		{name: "interpolation", dsn: "app:top-secret@tcp(db.example:3306)/files?tls=true&interpolateParams=true"},
+		{name: "plaintext fallback", dsn: "app:top-secret@tcp(db.example:3306)/files?tls=true&allowFallbackToPlaintext=true"},
+		{name: "session param", dsn: "app:top-secret@tcp(db.example:3306)/files?tls=true&sql_mode=ANSI"},
+		{name: "strict panic param", dsn: "app:top-secret@tcp(db.example:3306)/files?tls=true&strict=true"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := canonicalMySQLConfig(test.dsn)
+			if !errors.Is(err, ErrInvalidDatabaseConfig) {
+				t.Fatalf("error = %v, want ErrInvalidDatabaseConfig", err)
+			}
+			if strings.Contains(err.Error(), "top-secret") || strings.Contains(err.Error(), test.dsn) {
+				t.Fatalf("error leaked DSN or password: %q", err)
+			}
+		})
+	}
+}
+
+func TestOpenDatabaseMySQLErrorDoesNotLeakDSN(t *testing.T) {
+	dsn := "app:top-secret@tcp(127.0.0.1:1)/files?tls=true"
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	_, err := OpenDatabase(ctx, migrate.MySQL, dsn)
+	if err == nil {
+		t.Fatal("unreachable MySQL endpoint succeeded")
+	}
+	if strings.Contains(err.Error(), "top-secret") || strings.Contains(err.Error(), dsn) || strings.Contains(err.Error(), "127.0.0.1") {
+		t.Fatalf("error leaked DSN, password, or driver cause: %q", err)
+	}
+}
+
+func TestLeasedMySQLConnectorRequiresRuntimeLock(t *testing.T) {
+	for _, test := range []struct {
+		name, version, comment string
+		value                  driver.Value
+		wantError              bool
+	}{
+		{name: "legacy acquired", version: "5.7.44", comment: "MySQL Community Server (GPL)", value: int64(1)},
+		{name: "recommended acquired", version: "8.4.11", comment: "MySQL Community Server (GPL)", value: []byte("1")},
+		{name: "held elsewhere", version: "8.4.11", comment: "MySQL Community Server (GPL)", value: int64(0), wantError: true},
+		{name: "null result", version: "5.7.44", comment: "MySQL Community Server (GPL)", value: nil, wantError: true},
+		{name: "unsupported fork", version: "8.0.36-28", comment: "Percona Server (GPL)", value: int64(1), wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := &fakeLeaseConnector{version: test.version, comment: test.comment, value: test.value}
+			connector := &leasedMySQLConnector{Connector: base}
+			connection, err := connector.Connect(context.Background())
+			if (err != nil) != test.wantError {
+				t.Fatalf("Connect() connection/error = %v/%v, wantError %v", connection, err, test.wantError)
+			}
+			if test.comment != "Percona Server (GPL)" && !containsString(base.queries, mysqlRuntimeLockSQL) {
+				t.Fatalf("queries = %q, want fixed runtime lock query", base.queries)
+			}
+			if test.comment != "Percona Server (GPL)" && !containsString(base.execs, mysqlSetNamesSQL) {
+				t.Fatalf("execs = %q, want fixed SET NAMES", base.execs)
+			}
+			if test.wantError && !base.closed {
+				t.Fatal("failed lease connection was not closed")
+			}
+			if connection != nil {
+				_ = connection.Close()
+			}
+		})
+	}
+}
+
+type fakeLeaseConnector struct {
+	version, comment string
+	value            driver.Value
+	queries, execs   []string
+	closed           bool
+}
+
+func (connector *fakeLeaseConnector) Connect(context.Context) (driver.Conn, error) {
+	return &fakeLeaseConn{connector: connector}, nil
+}
+
+func (*fakeLeaseConnector) Driver() driver.Driver { return fakeLeaseDriver{} }
+
+type fakeLeaseDriver struct{}
+
+func (fakeLeaseDriver) Open(string) (driver.Conn, error) { return nil, errors.New("not used") }
+
+type fakeLeaseConn struct{ connector *fakeLeaseConnector }
+
+func (*fakeLeaseConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not used") }
+func (connection *fakeLeaseConn) Close() error {
+	connection.connector.closed = true
+	return nil
+}
+func (*fakeLeaseConn) Begin() (driver.Tx, error) { return nil, errors.New("not used") }
+func (connection *fakeLeaseConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	connection.connector.queries = append(connection.connector.queries, query)
+	var values []driver.Value
+	switch query {
+	case mysqlVersionSQL:
+		values = []driver.Value{[]byte(connection.connector.version), []byte(connection.connector.comment)}
+	case mysqlSessionSQL:
+		values = []driver.Value{[]byte("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"), int64(1), int64(1), []byte("+00:00"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4_bin"), int64(1), int64(1), int64(1), []byte("ON"), []byte("fsync"), []byte("Linux")}
+	case mysqlRuntimeLockSQL:
+		values = []driver.Value{connection.connector.value}
+	default:
+		return nil, errors.New("unexpected query")
+	}
+	return &fakeLeaseRows{values: values}, nil
+}
+
+func (connection *fakeLeaseConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	connection.connector.execs = append(connection.connector.execs, query)
+	return driver.RowsAffected(0), nil
+}
+
+type fakeLeaseRows struct {
+	values []driver.Value
+	read   bool
+}
+
+func (rows *fakeLeaseRows) Columns() []string {
+	columns := make([]string, len(rows.values))
+	for index := range columns {
+		columns[index] = fmt.Sprintf("column_%d", index)
+	}
+	return columns
+}
+func (*fakeLeaseRows) Close() error { return nil }
+func (rows *fakeLeaseRows) Next(values []driver.Value) error {
+	if rows.read {
+		return io.EOF
+	}
+	rows.read = true
+	copy(values, rows.values)
+	return nil
+}
+
+func containsString(values []string, expected string) bool {
+	for _, value := range values {
+		if value == expected {
+			return true
+		}
+	}
+	return false
+}
+
+var _ driver.Connector = (*fakeLeaseConnector)(nil)
+var _ driver.QueryerContext = (*fakeLeaseConn)(nil)
+var _ driver.ExecerContext = (*fakeLeaseConn)(nil)
+
+func TestOpenDatabaseRejectsUnsupportedDialect(t *testing.T) {
+	_, err := OpenDatabase(context.Background(), migrate.Dialect("postgres"), "unused")
+	if !errors.Is(err, migrate.ErrUnsupportedDialect) {
+		t.Fatalf("error = %v, want ErrUnsupportedDialect", err)
+	}
+}
