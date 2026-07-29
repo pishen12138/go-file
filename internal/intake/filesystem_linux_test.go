@@ -3,10 +3,30 @@
 package intake
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestLinuxIntakeRejectsNonPrivateRootMode(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "intake")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	service, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+	if service != nil {
+		_ = service.Close()
+	}
+	if service != nil || !errors.Is(err, ErrUnsafeStorage) {
+		t.Fatalf("New(0755 root) = %v, %v; want ErrUnsafeStorage", service, err)
+	}
+}
 
 func TestSafeLinuxStorageAncestorOwnershipChain(t *testing.T) {
 	const serviceUID = uint32(1000)

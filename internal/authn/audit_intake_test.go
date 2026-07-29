@@ -280,7 +280,10 @@ func TestIntakeStartupRecoveryRollsBackWithSystemAudit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "intake")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	capacity := intake.CapacityCheckerFunc(func(context.Context, string, string) (intake.Capacity, error) {
 		return intake.Capacity{TotalBytes: 100 << 30, AvailableBytes: 90 << 30}, nil
 	})

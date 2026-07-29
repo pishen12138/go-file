@@ -1019,7 +1019,7 @@ func TestCompensationCleanupFailureDoesNotReleaseReservation(t *testing.T) {
 
 func TestTempCreationFailureStopsFurtherIntakeUntilRestart(t *testing.T) {
 	store := newFakeStore()
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	audit := newFakeAudit()
 	keyMaterial := append(bytes.Repeat([]byte{0x42}, keyBytes), bytes.Repeat([]byte{0x52}, keyBytes)...)
 	service, err := New(root, store, goodCapacity(), audit, bytes.NewReader(keyMaterial), Options{})
@@ -1052,7 +1052,7 @@ func TestTempCreationFailureStopsFurtherIntakeUntilRestart(t *testing.T) {
 
 func TestTempCreationConflictDoesNotDeleteRegularFile(t *testing.T) {
 	store := newFakeStore()
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	keyMaterial := append(bytes.Repeat([]byte{0x43}, keyBytes), bytes.Repeat([]byte{0x53}, keyBytes)...)
 	service, err := New(root, store, goodCapacity(), newFakeAudit(), bytes.NewReader(keyMaterial), Options{})
 	if err != nil {
@@ -1079,7 +1079,7 @@ func TestTempCreationConflictDoesNotDeleteRegularFile(t *testing.T) {
 
 func TestStreamingFailureDoesNotDeleteUnownedStagedFile(t *testing.T) {
 	store := newFakeStore()
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	keyMaterial := append(bytes.Repeat([]byte{0x44}, keyBytes), bytes.Repeat([]byte{0x54}, keyBytes)...)
 	service, err := New(root, store, goodCapacity(), newFakeAudit(), bytes.NewReader(keyMaterial), Options{})
 	if err != nil {
@@ -1105,7 +1105,7 @@ func TestStreamingFailureDoesNotDeleteUnownedStagedFile(t *testing.T) {
 
 func TestFailStopPreventsAdmittedUploadFromCommitting(t *testing.T) {
 	store := newFakeStore()
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	random := &sequenceReader{}
 	service, err := New(root, store, goodCapacity(), newFakeAudit(), random, Options{})
 	if err != nil {
@@ -1152,7 +1152,7 @@ func TestFailStopPreventsAdmittedUploadFromCommitting(t *testing.T) {
 }
 
 func TestExclusiveRootLeaseIsReleasedByClose(t *testing.T) {
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	first, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -1176,7 +1176,7 @@ func TestExclusiveRootLeaseIsReleasedByClose(t *testing.T) {
 }
 
 func TestNewCapabilityProbeCleansArtifactsAndPreservesConflicts(t *testing.T) {
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	first, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -1231,7 +1231,7 @@ func TestStartupReconciliationIsRejectedAfterUploadActivity(t *testing.T) {
 }
 
 func TestNewRejectsNonDedicatedRoot(t *testing.T) {
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	if err := os.WriteFile(filepath.Join(root, "unrelated.txt"), []byte("do not mutate"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1397,7 +1397,7 @@ func sizePointer(value int64) *int64 {
 
 func newTestService(t *testing.T, store *fakeStore, capacity CapacityChecker, options Options) (*Service, string, *fakeAudit) {
 	t.Helper()
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	audit := newFakeAudit()
 	service, err := New(root, store, capacity, audit, &sequenceReader{}, options)
 	if err != nil {
@@ -1405,6 +1405,15 @@ func newTestService(t *testing.T, store *fakeStore, capacity CapacityChecker, op
 	}
 	t.Cleanup(func() { _ = service.Close() })
 	return service, root, audit
+}
+
+func privateTestRoot(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "intake")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatalf("Mkdir(private root): %v", err)
+	}
+	return root
 }
 
 func reservedEvent(reservation Reservation) AuditEvent {

@@ -259,7 +259,10 @@ func newSQLiteIntegrationStack(t *testing.T) sqliteIntegrationStack {
 		t.Fatalf("second authn.New() error = %v", err)
 	}
 
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "intake")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatalf("Mkdir(private root): %v", err)
+	}
 	capacity := sqliteIntegrationCapacity(t, root)
 	intakeService, err := intake.New(
 		root,
