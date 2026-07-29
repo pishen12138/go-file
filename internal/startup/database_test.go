@@ -273,6 +273,12 @@ func TestLeasedMySQLConnectorRequiresRuntimeLock(t *testing.T) {
 	}
 }
 
+func TestMySQLDriverIntegerRejectsUint64Overflow(t *testing.T) {
+	if value, ok := mysqlDriverInteger(uint64(1 << 63)); ok || value != 0 {
+		t.Fatalf("mysqlDriverInteger(uint64 overflow) = %d, %v; want 0, false", value, ok)
+	}
+}
+
 type fakeLeaseConnector struct {
 	version, comment string
 	value            driver.Value
@@ -305,7 +311,7 @@ func (connection *fakeLeaseConn) QueryContext(_ context.Context, query string, _
 	case mysqlVersionSQL:
 		values = []driver.Value{[]byte(connection.connector.version), []byte(connection.connector.comment)}
 	case mysqlSessionSQL:
-		values = []driver.Value{[]byte("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"), int64(1), int64(1), []byte("+00:00"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4_bin"), int64(1), int64(1), int64(1), []byte("ON"), []byte("fsync"), []byte("Linux")}
+		values = []driver.Value{[]byte("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"), int64(1), int64(1), []byte("+00:00"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4_bin"), uint64(1), int64(1), uint64(1), int64(1), []byte("fsync"), []byte("Linux")}
 	case mysqlRuntimeLockSQL:
 		values = []driver.Value{connection.connector.value}
 	default:

@@ -401,7 +401,7 @@ func validMySQLDriverSession(values []driver.Value) bool {
 	collation, collationOK := mysqlDriverString(values[7])
 	logBin, logBinOK := mysqlDriverInteger(values[9])
 	syncBinlog, syncBinlogOK := mysqlDriverInteger(values[10])
-	doublewrite, doublewriteOK := mysqlDriverString(values[11])
+	doublewrite, doublewriteOK := mysqlDriverSetting(values[11])
 	flushMethod, flushMethodOK := mysqlDriverString(values[12])
 	compileOS, compileOSOK := mysqlDriverString(values[13])
 	return sqlModeOK && exactMySQLModes(sqlMode, "STRICT_TRANS_TABLES", "NO_ENGINE_SUBSTITUTION") &&
@@ -445,6 +445,11 @@ func mysqlDriverInteger(value driver.Value) (int64, bool) {
 	switch typed := value.(type) {
 	case int64:
 		return typed, true
+	case uint64:
+		if typed > uint64(1<<63-1) {
+			return 0, false
+		}
+		return int64(typed), true
 	case []byte:
 		value, err := strconv.ParseInt(string(typed), 10, 64)
 		return value, err == nil
@@ -454,6 +459,17 @@ func mysqlDriverInteger(value driver.Value) (int64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func mysqlDriverSetting(value driver.Value) (string, bool) {
+	if text, ok := mysqlDriverString(value); ok {
+		return text, true
+	}
+	integer, ok := mysqlDriverInteger(value)
+	if !ok {
+		return "", false
+	}
+	return strconv.FormatInt(integer, 10), true
 }
 
 func mysqlLockAcquired(value driver.Value) bool {
