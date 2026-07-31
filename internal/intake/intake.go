@@ -48,29 +48,34 @@ const (
 )
 
 var (
-	ErrNilContext              = errors.New("intake: nil context")
-	ErrUnauthenticated         = errors.New("intake: authenticated owner is required")
-	ErrInvalidRequest          = errors.New("intake: invalid request")
-	ErrExpectedSize            = errors.New("intake: expected size is required")
-	ErrSizeMismatch            = errors.New("intake: payload size does not match expected size")
-	ErrFileTooLarge            = errors.New("intake: file exceeds maximum size")
-	ErrTooManyConcurrent       = errors.New("intake: upload concurrency limit reached")
-	ErrCapacity                = errors.New("intake: insufficient storage capacity")
-	ErrActiveContent           = errors.New("intake: active content is not allowed")
-	ErrTypeMismatch            = errors.New("intake: filename extension, MIME, and content do not match")
-	ErrUnsafeStorage           = errors.New("intake: unsafe storage path")
-	ErrInvalidOptions          = errors.New("intake: invalid options")
-	ErrKeyGeneration           = errors.New("intake: storage key generation failed")
-	ErrKeyConflict             = errors.New("intake: storage key is already reserved")
-	ErrReserveUnknown          = errors.New("intake: reservation outcome is unknown")
-	ErrStore                   = errors.New("intake: store operation failed")
-	ErrCommitAborted           = errors.New("intake: commit transaction was rolled back")
-	ErrCommitUnknown           = errors.New("intake: commit outcome is unknown")
-	ErrAudit                   = errors.New("intake: audit operation failed")
-	ErrPayloadIO               = errors.New("intake: payload I/O failed")
-	ErrPlacement               = errors.New("intake: file placement failed")
-	ErrVerification            = errors.New("intake: staged file verification failed")
-	errArtifactIdentityMissing = errors.New("intake: artifact identity is missing")
+	ErrNilContext               = errors.New("intake: nil context")
+	ErrUnauthenticated          = errors.New("intake: authenticated owner is required")
+	ErrInvalidRequest           = errors.New("intake: invalid request")
+	ErrExpectedSize             = errors.New("intake: expected size is required")
+	ErrSizeMismatch             = errors.New("intake: payload size does not match expected size")
+	ErrFileTooLarge             = errors.New("intake: file exceeds maximum size")
+	ErrTooManyConcurrent        = errors.New("intake: upload concurrency limit reached")
+	ErrCapacity                 = errors.New("intake: insufficient storage capacity")
+	ErrActiveContent            = errors.New("intake: active content is not allowed")
+	ErrTypeMismatch             = errors.New("intake: filename extension, MIME, and content do not match")
+	ErrParserLimit              = errors.New("intake: parser resource limit exceeded")
+	ErrUnsafeStorage            = errors.New("intake: unsafe storage path")
+	ErrInvalidOptions           = errors.New("intake: invalid options")
+	ErrKeyGeneration            = errors.New("intake: storage key generation failed")
+	ErrKeyConflict              = errors.New("intake: storage key is already reserved")
+	ErrReserveUnknown           = errors.New("intake: reservation outcome is unknown")
+	ErrExpectArtifactUnknown    = errors.New("intake: artifact expectation outcome is unknown")
+	ErrBindArtifactUnknown      = errors.New("intake: artifact binding outcome is unknown")
+	ErrStore                    = errors.New("intake: store operation failed")
+	ErrCommitAborted            = errors.New("intake: commit transaction was rolled back")
+	ErrCommitUnknown            = errors.New("intake: commit outcome is unknown")
+	ErrAudit                    = errors.New("intake: audit operation failed")
+	ErrPayloadIO                = errors.New("intake: payload I/O failed")
+	ErrPlacement                = errors.New("intake: file placement failed")
+	ErrVerification             = errors.New("intake: staged file verification failed")
+	errArtifactIdentityMissing  = errors.New("intake: artifact identity is missing")
+	errArtifactIdentityInvalid  = errors.New("intake: artifact identity is invalid")
+	errCleanupDurabilityPending = errors.New("intake: cleanup durability requires restart confirmation")
 )
 
 // Principal is trusted authentication context supplied by the caller. Intake
@@ -108,6 +113,7 @@ type Request struct {
 type Reservation struct {
 	StorageKey       string
 	ArtifactID       string
+	ArtifactIdentity string
 	OwnerID          string
 	Principal        Principal
 	OriginalFilename string
@@ -119,6 +125,7 @@ type Reservation struct {
 // SHA256 is lowercase hexadecimal over the actual payload bytes.
 type Result struct {
 	StorageKey       string
+	ArtifactIdentity string
 	OwnerID          string
 	Principal        Principal
 	OriginalFilename string
@@ -130,10 +137,13 @@ type Result struct {
 
 // Failure describes an idempotent failed-state transition.
 type Failure struct {
-	StorageKey string
-	OwnerID    string
-	Principal  Principal
-	Reason     string
+	StorageKey       string
+	OwnerID          string
+	Principal        Principal
+	Reason           string
+	ArtifactExpected bool
+	ArtifactIdentity string
+	CleanupPending   bool
 }
 
 // RecoveryRecord is durable intake state discovered after a process restart.
@@ -148,6 +158,17 @@ type RecoveryRecord struct {
 	ReceivedSize     int64
 	SHA256           string
 	Status           string
+	ArtifactExpected bool
+	ArtifactIdentity string
+	CleanupPending   bool
+}
+
+// ArtifactBinding durably associates an expected artifact with the native
+// filesystem identity captured from its retained handle.
+type ArtifactBinding struct {
+	StorageKey string
+	ArtifactID string
+	Identity   string
 }
 
 // RecoveryQuery pages startup recovery. IncludeStaged also returns committed
@@ -194,12 +215,17 @@ func (e *CommitUnknownError) Is(target error) bool {
 // are treated as unknown outcomes. Fail atomically marks a reservation failed,
 // releases it, and persists its audit event, and must be idempotent.
 //
-// A Reserve error other than ErrReserveUnknown must have no side effects.
+// ExpectArtifact durably records that file creation may be attempted and must
+// complete before the first creating filesystem operation. A Reserve error
+// other than ErrReserveUnknown, and an ExpectArtifact error other than
+// ErrExpectArtifactUnknown, must have no side effects.
 // ErrKeyConflict asks the service to generate another key. ConfirmCommit is
 // read-only and may only confirm a commit performed by CommitWithAudit.
 // RollbackRecovery resolves process-death artifacts without committing them.
 type Store interface {
 	Reserve(context.Context, Reservation, AuditEvent) error
+	ExpectArtifact(context.Context, Reservation) error
+	BindArtifact(context.Context, ArtifactBinding) error
 	CommitWithAudit(context.Context, Result, AuditEvent) error
 	Fail(context.Context, Failure, AuditEvent) error
 	ListRecovery(context.Context, RecoveryQuery) ([]RecoveryRecord, error)
@@ -281,28 +307,38 @@ type Service struct {
 	ownerMax    int
 	globalSlots chan struct{}
 
-	activityMu    sync.RWMutex
-	lifecycleMu   sync.Mutex
-	transitionMu  sync.Mutex
-	uploadStarted bool
-	unavailable   atomic.Bool
-	keyMu         sync.Mutex
-	ownersMu      sync.Mutex
-	owners        map[string]int
-	capacityMu    sync.Mutex
-	pending       uint64
-	pendingFiles  uint64
-	lease         *os.File
-	closeOnce     sync.Once
-	closeErr      error
+	activityMu            sync.RWMutex
+	lifecycleMu           sync.Mutex
+	transitionMu          sync.Mutex
+	uploadStarted         bool
+	unavailable           atomic.Bool
+	keyMu                 sync.Mutex
+	ownersMu              sync.Mutex
+	owners                map[string]int
+	capacityMu            sync.Mutex
+	pending               uint64
+	pendingFiles          uint64
+	lease                 *os.File
+	rootStorage           *privateDirectory
+	tempStorage           *privateDirectory
+	stagedStorage         *privateDirectory
+	parserNow             func() time.Time
+	parserCPU             func() (time.Duration, error)
+	payloadWriter         func(io.Writer) io.Writer
+	syncArtifact          func(*os.File) error
+	syncPayload           func(*os.File) error
+	beforePlacement       func()
+	beforeCommit          func()
+	beforeRecoveryRemoval func()
+	closeOnce             sync.Once
+	closeErr              error
 }
 
 // New creates a private intake rooted at root. Root must already be an empty
 // private directory or contain this package's marker and allowlisted layout;
 // neither it nor any parent may be a symlink. Private temp and staged
-// directories are created with mode 0700 on POSIX and a rename probe verifies
-// same-filesystem placement. Windows reparse points are rejected, but Go mode
-// bits are not represented as a Windows ACL guarantee.
+// directories are created with mode 0700 on POSIX and a protected service-only
+// DACL on Windows. A rename probe verifies same-filesystem placement.
 func New(root string, store Store, capacity CapacityChecker, audit Audit, keyReader io.Reader, options Options) (_ *Service, err error) {
 	if store == nil || capacity == nil || audit == nil || keyReader == nil {
 		return nil, fmt.Errorf("%w: store, capacity checker, audit, and key reader are required", ErrInvalidOptions)
@@ -346,8 +382,21 @@ func New(root string, store Store, capacity CapacityChecker, audit Audit, keyRea
 	if runtime.GOOS != "windows" && rootInfo.Mode().Perm() != 0700 {
 		return nil, fmt.Errorf("%w: private root mode is %04o, want 0700", ErrUnsafeStorage, rootInfo.Mode().Perm())
 	}
-	if err := validatePrivatePathOwner(absRoot, true); err != nil {
+	rootStorage, err := openPrivateRoot(absRoot)
+	if err != nil {
+		return nil, classified(ErrUnsafeStorage, "retain intake root before protection", err)
+	}
+	keepRoot := false
+	defer func() {
+		if !keepRoot {
+			_ = rootStorage.Close()
+		}
+	}()
+	if err := securePrivateDirectory(rootStorage.file); err != nil {
 		return nil, err
+	}
+	if err := rootStorage.VerifyPath(); err != nil {
+		return nil, classified(ErrUnsafeStorage, "verify protected intake root", err)
 	}
 	initialEntries, err := readBoundedRootEntries(absRoot)
 	if err != nil {
@@ -359,6 +408,7 @@ func New(root string, store Store, capacity CapacityChecker, audit Audit, keyRea
 		if !rollbackFreshRoot {
 			return
 		}
+		_ = rootStorage.Close()
 		if cleanupErr := cleanupFreshIntakeRoot(absRoot); cleanupErr != nil {
 			err = secondary(err, "remove failed intake initialization", cleanupErr)
 		}
@@ -403,25 +453,58 @@ func New(root string, store Store, capacity CapacityChecker, audit Audit, keyRea
 			return nil, classified(ErrUnsafeStorage, "sync intake layout", err)
 		}
 	}
-	if err := probeStorageCapabilities(tempDir, stagedDir); err != nil {
+	tempStorage, err := openPrivateDirectory(rootStorage.file, tempDir, TempDirectoryName)
+	if err != nil {
+		return nil, classified(ErrUnsafeStorage, "retain temp directory", err)
+	}
+	defer func() {
+		if !keepLease {
+			_ = tempStorage.Close()
+		}
+	}()
+	stagedStorage, err := openPrivateDirectory(rootStorage.file, stagedDir, StagedDirectoryName)
+	if err != nil {
+		return nil, classified(ErrUnsafeStorage, "retain staged directory", err)
+	}
+	defer func() {
+		if !keepLease {
+			_ = stagedStorage.Close()
+		}
+	}()
+	if err := validatePlacementDirectoryHandles(tempStorage, stagedStorage); err != nil {
+		return nil, err
+	}
+	if err := probeStorageCapabilities(tempStorage, stagedStorage); err != nil {
 		return nil, classified(ErrUnsafeStorage, "probe storage capabilities", err)
 	}
 
 	service := &Service{
-		root:        absRoot,
-		tempDir:     tempDir,
-		stagedDir:   stagedDir,
-		store:       store,
-		capacity:    capacity,
-		audit:       audit,
-		keyReader:   keyReader,
-		maxFileSize: options.MaxFileSize,
-		ownerMax:    options.MaxConcurrentPerOwner,
-		globalSlots: make(chan struct{}, options.MaxConcurrentUploads),
-		owners:      make(map[string]int),
-		lease:       lease,
+		root:                  absRoot,
+		tempDir:               tempDir,
+		stagedDir:             stagedDir,
+		store:                 store,
+		capacity:              capacity,
+		audit:                 audit,
+		keyReader:             keyReader,
+		maxFileSize:           options.MaxFileSize,
+		ownerMax:              options.MaxConcurrentPerOwner,
+		globalSlots:           make(chan struct{}, options.MaxConcurrentUploads),
+		owners:                make(map[string]int),
+		lease:                 lease,
+		rootStorage:           rootStorage,
+		tempStorage:           tempStorage,
+		stagedStorage:         stagedStorage,
+		parserNow:             time.Now,
+		parserCPU:             parserCPUTime,
+		payloadWriter:         func(writer io.Writer) io.Writer { return writer },
+		syncArtifact:          syncVerifiedPrivateFile,
+		syncPayload:           func(file *os.File) error { return file.Sync() },
+		beforePlacement:       func() {},
+		beforeCommit:          func() {},
+		beforeRecoveryRemoval: func() {},
 	}
 	keepLease = true
+	keepRoot = true
 	rollbackFreshRoot = false
 	return service, nil
 }
@@ -518,39 +601,84 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 		panic(recovered)
 	}()
 	result, err = func() (Result, error) {
-		tempPath := filepath.Join(s.tempDir, reservation.StorageKey+".upload")
-		stagedPath := filepath.Join(s.stagedDir, reservation.StorageKey)
+		tempName := reservation.StorageKey + ".upload"
+		stagedName := reservation.StorageKey
 
-		s.transitionMu.Lock()
-		if s.unavailable.Load() {
-			s.transitionMu.Unlock()
-			return Result{}, s.failWithoutCleanup(reservation, s.unavailableError())
+		var tempFile *os.File
+		var preparationErr error
+		artifactExpected := false
+		func() {
+			s.transitionMu.Lock()
+			defer s.transitionMu.Unlock()
+			if s.unavailable.Load() {
+				preparationErr = s.unavailableError()
+				return
+			}
+			if err := s.validateStorage(); err != nil {
+				s.unavailable.Store(true)
+				preparationErr = err
+				return
+			}
+			if err := s.callStoreLocked(func() error { return s.store.ExpectArtifact(ctx, reservation) }); err != nil {
+				preparationErr = classified(ErrStore, "persist artifact expectation", err)
+				if errors.Is(err, ErrExpectArtifactUnknown) {
+					s.unavailable.Store(true)
+					artifactExpected = true
+				}
+				return
+			}
+			artifactExpected = true
+			tempFile, preparationErr = s.tempStorage.OpenExclusive(tempName)
+			if preparationErr != nil {
+				s.unavailable.Store(true)
+				preparationErr = classified(ErrPayloadIO, "create exclusive temp file", preparationErr)
+			}
+		}()
+		if preparationErr != nil {
+			if artifactExpected {
+				return Result{}, preparationErr
+			}
+			return Result{}, s.failWithoutCleanup(reservation, preparationErr)
 		}
-		tempFile, err := openExclusivePrivate(tempPath)
-		if err != nil {
-			s.unavailable.Store(true)
-			s.transitionMu.Unlock()
-			return Result{}, s.failWithoutCleanup(reservation, classified(ErrPayloadIO, "create exclusive temp file", err))
-		}
-		s.transitionMu.Unlock()
 		closed := false
+		var tempGuard *privateArtifactGuard
 		closeTemp := func() error {
 			if closed {
 				return nil
 			}
 			closed = true
-			return tempFile.Close()
+			return closeVerifiedPrivateFile(tempFile, tempGuard)
 		}
 		defer closeTemp()
 
-		if err := bindPrivateArtifact(tempFile, reservation.ArtifactID); err != nil {
-			return Result{}, s.compensateUnboundAfterClose(reservation, tempPath, closeTemp, classified(ErrUnsafeStorage, "bind temp artifact ownership", err))
+		tempGuard, err = bindAndRetainPrivateArtifact(tempFile, reservation.ArtifactID)
+		if err != nil {
+			return Result{}, s.compensateCreatedUnbound(reservation, tempName, tempFile, closeTemp, classified(ErrUnsafeStorage, "bind temp artifact ownership", err))
 		}
 		if err := tempFile.Chmod(0600); err != nil {
-			return Result{}, s.compensateAfterClose(reservation, tempPath, "", closeTemp, classified(ErrPayloadIO, "set temp mode", err))
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, classified(ErrPayloadIO, "set temp mode", err))
 		}
 		if err := verifyPrivateRegularFile(tempFile); err != nil {
-			return Result{}, s.compensateAfterClose(reservation, tempPath, "", closeTemp, err)
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, err)
+		}
+		identity, err := capturePrivateFileIdentity(tempFile)
+		if err != nil {
+			s.unavailable.Store(true)
+			return Result{}, classified(ErrUnsafeStorage, "capture temp artifact identity", err)
+		}
+		reservation.ArtifactIdentity = identity.String()
+		if err := s.syncArtifact(tempFile); err != nil {
+			return Result{}, s.compensateUnpersistedBindingAfterClose(reservation, tempName, closeTemp, classified(ErrPayloadIO, "sync artifact binding", err))
+		}
+		bindErr := s.withTransition(func() error {
+			return s.store.BindArtifact(ctx, ArtifactBinding{StorageKey: reservation.StorageKey, ArtifactID: reservation.ArtifactID, Identity: reservation.ArtifactIdentity})
+		})
+		if bindErr != nil {
+			s.unavailable.Store(true)
+			return Result{}, classified(ErrStore, "persist artifact identity", bindErr)
+		}
+		if err := lockPrivatePayload(tempFile); err != nil {
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, classified(ErrUnsafeStorage, "lock temp artifact", err))
 		}
 
 		input := io.LimitReader(contextReader{ctx: ctx, reader: request.Payload}, expected+1)
@@ -561,85 +689,121 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 		}
 		prefix, peekErr := buffered.Peek(int(peekSize))
 		if peekErr != nil && !errors.Is(peekErr, io.EOF) {
-			return Result{}, s.compensateAfterClose(reservation, tempPath, "", closeTemp, classified(ErrPayloadIO, "read sniff prefix", peekErr))
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, classified(ErrPayloadIO, "read sniff prefix", peekErr))
 		}
-		validator, err := validateType(request.OriginalFilename, declaredMIME, prefix)
-		if err != nil {
-			return Result{}, s.compensateAfterClose(reservation, tempPath, "", closeTemp, err)
-		}
-
 		hasher := sha256.New()
 		limited := &io.LimitedReader{R: buffered, N: expected + 1}
-		written, copyErr := io.CopyBuffer(io.MultiWriter(tempFile, hasher, validator), limited, make([]byte, streamBuffer))
-		if copyErr != nil {
-			if errors.Is(copyErr, ErrActiveContent) || errors.Is(copyErr, ErrTypeMismatch) {
-				return Result{}, s.compensateAfterClose(reservation, tempPath, "", closeTemp, copyErr)
+		var written int64
+		copyErr := func() error {
+			budget := newParserBudget(s.parserNow, s.parserCPU)
+			var validator streamValidator
+			if err := budget.run(func() error {
+				var validateErr error
+				validator, validateErr = validateType(request.OriginalFilename, declaredMIME, prefix)
+				return validateErr
+			}); err != nil {
+				return err
 			}
-			return Result{}, s.compensateAfterClose(reservation, tempPath, "", closeTemp, classified(ErrPayloadIO, "stream payload", copyErr))
-		}
-		if err := validator.Finalize(); err != nil {
-			return Result{}, s.compensateAfterClose(reservation, tempPath, "", closeTemp, err)
+			validator = budgetedValidator{validator: validator, budget: budget}
+			var err error
+			written, err = io.CopyBuffer(io.MultiWriter(s.payloadWriter(tempFile), hasher, validator), limited, make([]byte, streamBuffer))
+			if err != nil {
+				return err
+			}
+			return validator.Finalize()
+		}()
+		if copyErr != nil {
+			if errors.Is(copyErr, ErrActiveContent) || errors.Is(copyErr, ErrTypeMismatch) || errors.Is(copyErr, ErrParserLimit) || errors.Is(copyErr, ErrInvalidRequest) || errors.Is(copyErr, ErrSizeMismatch) || errors.Is(copyErr, ErrFileTooLarge) {
+				return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, copyErr)
+			}
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, classified(ErrPayloadIO, "stream payload", copyErr))
 		}
 		if written != expected {
 			sizeErr := ErrSizeMismatch
 			if written > s.maxFileSize {
 				sizeErr = ErrFileTooLarge
 			}
-			return Result{}, s.compensateAfterClose(reservation, tempPath, "", closeTemp, sizeErr)
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, sizeErr)
 		}
-		if err := tempFile.Sync(); err != nil {
-			return Result{}, s.compensateAfterClose(reservation, tempPath, "", closeTemp, classified(ErrPayloadIO, "sync temp file", err))
+		if err := s.syncPayload(tempFile); err != nil {
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, classified(ErrPayloadIO, "sync temp file", err))
 		}
-		if err := closeTemp(); err != nil {
-			return Result{}, s.compensate(reservation, tempPath, "", classified(ErrPayloadIO, "close temp file", err))
-		}
-
 		checksum := hex.EncodeToString(hasher.Sum(nil))
 		s.transitionMu.Lock()
 		if s.unavailable.Load() {
 			s.transitionMu.Unlock()
-			return Result{}, s.compensate(reservation, tempPath, "", s.unavailableError())
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, s.unavailableError())
 		}
 		if err := s.validateStorage(); err != nil {
 			s.unavailable.Store(true)
 			s.transitionMu.Unlock()
-			return Result{}, s.compensate(reservation, tempPath, "", err)
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, err)
 		}
-		if _, err := os.Lstat(stagedPath); err == nil {
+		s.beforePlacement()
+		if err := renameRetainedExclusive(tempFile, s.tempStorage, tempName, s.stagedStorage, stagedName); err != nil {
 			s.unavailable.Store(true)
 			s.transitionMu.Unlock()
-			return Result{}, s.preservePlacementConflict(reservation, tempPath, fmt.Errorf("%w: generated staged path already exists", ErrPlacement))
-		} else if !errors.Is(err, os.ErrNotExist) {
-			s.unavailable.Store(true)
-			s.transitionMu.Unlock()
-			return Result{}, s.preservePlacementConflict(reservation, tempPath, classified(ErrPlacement, "inspect staged path", err))
-		}
-		if err := renameExclusive(tempPath, stagedPath); err != nil {
-			s.unavailable.Store(true)
-			s.transitionMu.Unlock()
-			return Result{}, s.preservePlacementConflict(reservation, tempPath, classified(ErrPlacement, "atomic rename", err))
+			primary := classified(ErrPlacement, "atomic rename", err)
+			if closeErr := closeTemp(); closeErr != nil {
+				primary = secondary(primary, "close temp file after placement conflict", closeErr)
+			}
+			return Result{}, s.preservePlacementConflict(reservation, tempName, primary)
 		}
 
-		if err := verifyPlacedFile(stagedPath, reservation.ArtifactID, expected, checksum); err != nil {
+		stagedFile, stagedGuard := tempFile, tempGuard
+		closed = true
+		if err := verifyOpenedPlacedFile(stagedFile, stagedGuard, reservation.ArtifactID, reservation.ArtifactIdentity, expected, checksum); err != nil {
 			s.unavailable.Store(true)
 			s.transitionMu.Unlock()
-			return Result{}, s.compensate(reservation, tempPath, stagedPath, err)
+			_ = closeVerifiedPrivateFile(stagedFile, stagedGuard)
+			return Result{}, s.compensate(reservation, tempName, stagedName, err)
 		}
-		durability, err := syncStagedDirectory(s.stagedDir)
+		if err := verifyPrivateEntryIdentity(s.stagedStorage, stagedName, stagedFile); err != nil {
+			s.unavailable.Store(true)
+			s.transitionMu.Unlock()
+			_ = closeVerifiedPrivateFile(stagedFile, stagedGuard)
+			return Result{}, s.compensate(reservation, tempName, stagedName, err)
+		}
+		stagedState, err := capturePrivateFileState(stagedFile)
 		if err != nil {
+			_ = closeVerifiedPrivateFile(stagedFile, stagedGuard)
 			s.unavailable.Store(true)
 			s.transitionMu.Unlock()
-			return Result{}, s.compensate(reservation, tempPath, stagedPath, classified(ErrPlacement, "sync staged directory", err))
+			return Result{}, s.compensate(reservation, tempName, stagedName, classified(ErrVerification, "capture staged file state", err))
 		}
-		if _, err := syncStagedDirectory(s.tempDir); err != nil {
+		stagedClosed := false
+		closeStaged := func() error {
+			if stagedClosed {
+				return nil
+			}
+			stagedClosed = true
+			return closeVerifiedPrivateFile(stagedFile, stagedGuard)
+		}
+		defer closeStaged()
+		durability, err := s.stagedStorage.Sync()
+		if err != nil {
+			_ = closeStaged()
 			s.unavailable.Store(true)
 			s.transitionMu.Unlock()
-			return Result{}, s.compensate(reservation, tempPath, stagedPath, classified(ErrPlacement, "sync temp directory after placement", err))
+			return Result{}, s.compensate(reservation, tempName, stagedName, classified(ErrPlacement, "sync staged directory", err))
+		}
+		if _, err := s.tempStorage.Sync(); err != nil {
+			_ = closeStaged()
+			s.unavailable.Store(true)
+			s.transitionMu.Unlock()
+			return Result{}, s.compensate(reservation, tempName, stagedName, classified(ErrPlacement, "sync temp directory after placement", err))
+		}
+		if err := s.validateStorage(); err != nil {
+			_ = closeStaged()
+			s.unavailable.Store(true)
+			s.transitionMu.Unlock()
+			return Result{}, s.compensate(reservation, tempName, stagedName, err)
 		}
 		s.transitionMu.Unlock()
 
 		result := Result{
 			StorageKey:       reservation.StorageKey,
+			ArtifactIdentity: reservation.ArtifactIdentity,
 			OwnerID:          ownerID,
 			Principal:        request.Principal,
 			OriginalFilename: request.OriginalFilename,
@@ -653,31 +817,112 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 			Principal: result.Principal, StorageKey: result.StorageKey,
 			Size: result.Size, SHA256: result.SHA256,
 		}
+		var postCommitErr error
+		storeCalled := false
 		commitErr := s.withTransition(func() error {
 			if s.unavailable.Load() {
 				return s.unavailableError()
 			}
-			return s.store.CommitWithAudit(ctx, result, commitEvent)
+			s.beforeCommit()
+			if err := s.validateStorage(); err != nil {
+				s.unavailable.Store(true)
+				return err
+			}
+			if err := verifyPrivateEntryIdentity(s.stagedStorage, stagedName, stagedFile); err != nil {
+				s.unavailable.Store(true)
+				return classified(ErrUnsafeStorage, "verify staged identity before commit", err)
+			}
+			if err := verifyRetainedPrivateArtifact(stagedFile, stagedGuard, reservation.ArtifactID); err != nil {
+				s.unavailable.Store(true)
+				return classified(ErrUnsafeStorage, "verify staged artifact before commit", err)
+			}
+			if err := verifyPrivateFileState(stagedFile, stagedState); err != nil {
+				s.unavailable.Store(true)
+				return err
+			}
+			storeCalled = true
+			storeErr := s.store.CommitWithAudit(ctx, result, commitEvent)
+			if errors.Is(storeErr, ErrCommitAborted) {
+				return storeErr
+			}
+			if err := s.validateStorage(); err != nil {
+				postCommitErr = err
+			} else if err := verifyPrivateEntryIdentity(s.stagedStorage, stagedName, stagedFile); err != nil {
+				postCommitErr = classified(ErrUnsafeStorage, "verify staged identity after commit", err)
+			} else if err := verifyRetainedPrivateArtifact(stagedFile, stagedGuard, reservation.ArtifactID); err != nil {
+				postCommitErr = classified(ErrUnsafeStorage, "verify staged artifact after commit", err)
+			} else if err := verifyPrivateFileState(stagedFile, stagedState); err != nil {
+				postCommitErr = err
+			}
+			if postCommitErr != nil {
+				s.unavailable.Store(true)
+			}
+			return storeErr
 		})
 		if commitErr != nil {
 			err := commitErr
-			if errors.Is(err, ErrCommitAborted) {
-				primary := classified(ErrStore, "commit transaction rolled back", err)
-				return Result{}, s.compensate(reservation, tempPath, stagedPath, primary)
+			if !storeCalled {
+				if closeErr := closeStaged(); closeErr != nil {
+					err = secondary(err, "close verified staged file", closeErr)
+				}
+				return Result{}, s.compensate(reservation, tempName, stagedName, err)
 			}
-			if errors.Is(err, ErrUnsafeStorage) {
-				return Result{}, s.compensate(reservation, tempPath, stagedPath, err)
+			if errors.Is(err, ErrCommitAborted) {
+				if closeErr := closeStaged(); closeErr != nil {
+					err = secondary(err, "close verified staged file", closeErr)
+				}
+				primary := classified(ErrStore, "commit transaction rolled back", err)
+				return Result{}, s.compensate(reservation, tempName, stagedName, primary)
 			}
 			recoveryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			recoveryErr := s.withTransition(func() error { return s.store.ConfirmCommit(recoveryCtx, result) })
+			recoveryErr := s.withTransition(func() error {
+				if err := s.store.ConfirmCommit(recoveryCtx, result); err != nil {
+					return err
+				}
+				if err := s.validateStorage(); err != nil {
+					return err
+				}
+				if err := verifyPrivateEntryIdentity(s.stagedStorage, stagedName, stagedFile); err != nil {
+					return classified(ErrUnsafeStorage, "verify staged identity after commit confirmation", err)
+				}
+				if err := verifyRetainedPrivateArtifact(stagedFile, stagedGuard, reservation.ArtifactID); err != nil {
+					return classified(ErrUnsafeStorage, "verify staged artifact after commit confirmation", err)
+				}
+				return verifyPrivateFileState(stagedFile, stagedState)
+			})
 			if recoveryErr == nil {
+				if closeErr := closeStaged(); closeErr != nil {
+					return result, &CommitUnknownError{Result: result, Cause: classified(ErrVerification, "close confirmed staged file", closeErr)}
+				}
+				if postCommitErr != nil {
+					return result, &CommitUnknownError{Result: result, Cause: postCommitErr}
+				}
 				return result, nil
+			}
+			if postCommitErr != nil {
+				err = secondary(err, "verify staged file after uncertain commit", postCommitErr)
+			}
+			if recoveryErr != nil {
+				err = secondary(err, "confirm commit and staged integrity", recoveryErr)
+			}
+			if closeErr := closeStaged(); closeErr != nil {
+				err = secondary(err, "close uncertain staged file", closeErr)
 			}
 			s.transitionMu.Lock()
 			s.unavailable.Store(true)
 			s.transitionMu.Unlock()
 			return result, &CommitUnknownError{Result: result, Cause: err}
+		}
+		if postCommitErr != nil {
+			if closeErr := closeStaged(); closeErr != nil {
+				postCommitErr = secondary(postCommitErr, "close changed staged file", closeErr)
+			}
+			return result, &CommitUnknownError{Result: result, Cause: postCommitErr}
+		}
+		if err := closeStaged(); err != nil {
+			s.unavailable.Store(true)
+			return result, &CommitUnknownError{Result: result, Cause: classified(ErrVerification, "close verified staged file after commit", err)}
 		}
 
 		return result, nil
@@ -719,6 +964,7 @@ func (s *Service) reconcile(ctx context.Context, query RecoveryQuery) error {
 	if err := s.validateStorage(); err != nil {
 		return err
 	}
+	cleaned := make(map[string]struct{})
 	for {
 		records, err := s.store.ListRecovery(ctx, query)
 		if err != nil {
@@ -728,23 +974,67 @@ func (s *Service) reconcile(ctx context.Context, query RecoveryQuery) error {
 			if err := validateRecoveryRecord(record); err != nil {
 				return err
 			}
-			stagedPath := filepath.Join(s.stagedDir, record.StorageKey)
 			if record.Status == "staged" {
-				if err := verifyPlacedFile(stagedPath, record.ArtifactID, record.ExpectedSize, record.SHA256); err != nil {
+				file, guard, err := s.openVerifiedRecoveryFile(ctx, s.stagedStorage, record.StorageKey, &record)
+				if err != nil {
 					return err
+				}
+				if err := closeVerifiedPrivateFile(file, guard); err != nil {
+					return classified(ErrVerification, "close recovered staged file", err)
 				}
 				continue
 			}
+			if !record.ArtifactExpected {
+				continue
+			}
 
-			tempPath := filepath.Join(s.tempDir, record.StorageKey+".upload")
-			if err := removePrivateEntry(tempPath, s.tempDir, record.ArtifactID, true); err != nil {
-				return classified(ErrPlacement, "durably remove interrupted temp upload", err)
+			tempName := record.StorageKey + ".upload"
+			candidates := []struct {
+				directory         *privateDirectory
+				name              string
+				allowUnboundEmpty bool
+				operation         string
+			}{
+				{s.tempStorage, tempName, true, "temp upload"},
+				{s.tempStorage, privateRemovalName(tempName), true, "temp removal"},
+				{s.stagedStorage, record.StorageKey, false, "staged upload"},
+				{s.stagedStorage, privateRemovalName(record.StorageKey), false, "staged removal"},
 			}
-			if err := removePrivateEntry(stagedPath, s.stagedDir, record.ArtifactID, false); err != nil {
-				return classified(ErrPlacement, "durably remove interrupted staged upload", err)
+			present := make([]int, 0, 1)
+			for index, candidate := range candidates {
+				entryPresent, err := privateEntryPresent(candidate.directory, candidate.name)
+				if err != nil {
+					return classified(ErrPlacement, "inspect interrupted "+candidate.operation, err)
+				}
+				if entryPresent {
+					present = append(present, index)
+				}
 			}
-			if err := s.store.RollbackRecovery(ctx, record); err != nil {
-				return classified(ErrStore, "roll back interrupted upload", err)
+			if len(present) > 1 {
+				return fmt.Errorf("%w: interrupted upload has multiple private entries", ErrUnsafeStorage)
+			}
+			cleanupProven := len(present) == 0
+			if len(present) == 1 {
+				candidate := candidates[present[0]]
+				s.beforeRecoveryRemoval()
+				removed, err := s.removeRecoveryEntry(ctx, candidate.directory, candidate.name, &record, candidate.allowUnboundEmpty)
+				if err != nil {
+					if errors.Is(err, errCleanupDurabilityPending) {
+						s.unavailable.Store(true)
+						if record.Status == "reserved" {
+							pending := record
+							pending.CleanupPending = true
+							if rollbackErr := s.store.RollbackRecovery(ctx, pending); rollbackErr != nil {
+								return classified(ErrStore, "record interrupted cleanup", rollbackErr)
+							}
+						}
+					}
+					return classified(ErrPlacement, "durably remove interrupted "+candidate.operation, err)
+				}
+				cleanupProven = removed
+			}
+			if cleanupProven {
+				cleaned[record.StorageKey] = struct{}{}
 			}
 		}
 		if len(records) < RecoveryBatchSize {
@@ -755,14 +1045,62 @@ func (s *Service) reconcile(ctx context.Context, query RecoveryQuery) error {
 	if err := s.inspectStagedEntries(ctx); err != nil {
 		return err
 	}
-	return cleanTempEntries(s.tempDir)
+	if err := cleanTempEntries(s.tempStorage); err != nil {
+		return err
+	}
+	if err := s.validateStorage(); err != nil {
+		return err
+	}
+
+	query = RecoveryQuery{}
+	for {
+		records, err := s.store.ListRecovery(ctx, query)
+		if err != nil {
+			return classified(ErrStore, "list recovery state for rollback", err)
+		}
+		for _, record := range records {
+			if err := validateRecoveryRecord(record); err != nil {
+				return err
+			}
+			if record.Status != "reserved" && record.Status != "failed" {
+				return fmt.Errorf("%w: rollback query returned unexpected state", ErrStore)
+			}
+			if record.ArtifactExpected {
+				if _, ok := cleaned[record.StorageKey]; !ok {
+					return fmt.Errorf("%w: expected artifact cleanup was not proven", ErrUnsafeStorage)
+				}
+			}
+			if err := s.validateStorage(); err != nil {
+				return err
+			}
+			if err := s.store.RollbackRecovery(ctx, record); err != nil {
+				return classified(ErrStore, "roll back interrupted upload", err)
+			}
+		}
+		if len(records) < RecoveryBatchSize {
+			return nil
+		}
+		query.AfterStorageKey = records[len(records)-1].StorageKey
+	}
 }
 
 func (s *Service) validateStorage() error {
 	if err := verifyRootLease(s.root, s.lease); err != nil {
 		return classified(ErrUnsafeStorage, "verify intake lease identity", err)
 	}
-	return validateStorageDirectories(s.root, s.tempDir, s.stagedDir)
+	if err := validateStorageDirectories(s.root, s.tempDir, s.stagedDir); err != nil {
+		return err
+	}
+	if err := s.rootStorage.VerifyPath(); err != nil {
+		return classified(ErrUnsafeStorage, "verify retained intake root", err)
+	}
+	if err := s.tempStorage.VerifyPath(); err != nil {
+		return classified(ErrUnsafeStorage, "verify retained temp directory", err)
+	}
+	if err := s.stagedStorage.VerifyPath(); err != nil {
+		return classified(ErrUnsafeStorage, "verify retained staged directory", err)
+	}
+	return nil
 }
 
 func validateRecoveryRecord(record RecoveryRecord) error {
@@ -778,20 +1116,131 @@ func validateRecoveryRecord(record RecoveryRecord) error {
 	if decoded, err := hex.DecodeString(record.ArtifactID); err != nil || len(decoded) != keyBytes {
 		return fmt.Errorf("%w: invalid durable artifact identity", ErrStore)
 	}
-	if record.ExpectedSize < 0 || record.OriginalFilename == "" || record.DeclaredMIME == "" || (record.Status != "reserved" && record.Status != "staged") {
+	if record.ExpectedSize < 0 || record.OriginalFilename == "" || record.DeclaredMIME == "" || (record.Status != "reserved" && record.Status != "staged" && record.Status != "failed") {
 		return fmt.Errorf("%w: invalid durable recovery record", ErrStore)
 	}
+	if record.CleanupPending != (record.Status == "failed" && record.ArtifactExpected) {
+		return fmt.Errorf("%w: invalid durable cleanup state", ErrStore)
+	}
 	if record.Status == "staged" {
+		if !record.ArtifactExpected {
+			return fmt.Errorf("%w: staged artifact was not durably expected", ErrStore)
+		}
 		checksum, err := hex.DecodeString(record.SHA256)
 		if record.ReceivedSize != record.ExpectedSize || err != nil || len(checksum) != sha256.Size || strings.ToLower(record.SHA256) != record.SHA256 {
 			return fmt.Errorf("%w: invalid durable staged metadata", ErrStore)
 		}
 	}
+	if record.ArtifactIdentity != "" {
+		if err := validatePrivateFileIdentity(record.ArtifactIdentity); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
+func (s *Service) openVerifiedRecoveryFile(ctx context.Context, directory *privateDirectory, name string, record *RecoveryRecord) (*os.File, *privateArtifactGuard, error) {
+	file, err := directory.OpenForVerification(name)
+	if err != nil {
+		return nil, nil, classified(ErrVerification, "open recovered staged file", err)
+	}
+	guard, err := retainPrivateArtifact(file, record.ArtifactID)
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	identity := record.ArtifactIdentity
+	if identity == "" {
+		captured, err := capturePrivateFileIdentity(file)
+		if err != nil {
+			_ = closeVerifiedPrivateFile(file, guard)
+			return nil, nil, classified(ErrVerification, "capture recovered staged identity", err)
+		}
+		identity = captured.String()
+	}
+	if err := verifyOpenedPlacedFile(file, guard, record.ArtifactID, identity, record.ExpectedSize, record.SHA256); err != nil {
+		_ = closeVerifiedPrivateFile(file, guard)
+		return nil, nil, err
+	}
+	if err := verifyPrivateEntryIdentity(directory, name, file); err != nil {
+		_ = closeVerifiedPrivateFile(file, guard)
+		return nil, nil, err
+	}
+	if record.ArtifactIdentity == "" {
+		record.ArtifactIdentity = identity
+		if err := s.store.BindArtifact(ctx, ArtifactBinding{StorageKey: record.StorageKey, ArtifactID: record.ArtifactID, Identity: record.ArtifactIdentity}); err != nil {
+			_ = closeVerifiedPrivateFile(file, guard)
+			return nil, nil, classified(ErrStore, "persist recovered staged identity", err)
+		}
+	}
+	return file, guard, nil
+}
+
+func (s *Service) removeRecoveryEntry(ctx context.Context, directory *privateDirectory, name string, record *RecoveryRecord, allowUnboundEmpty bool) (bool, error) {
+	file, err := directory.OpenForVerification(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := verifyPrivateRegularFile(file); err != nil {
+		_ = file.Close()
+		return false, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return false, err
+	}
+	markerErr := verifyPrivateArtifact(file, record.ArtifactID)
+	if markerErr != nil {
+		if !allowUnboundEmpty || record.ArtifactIdentity != "" || !recoverableUnboundArtifactError(markerErr) || info.Size() != 0 {
+			_ = file.Close()
+			return false, markerErr
+		}
+	} else {
+		identity, err := capturePrivateFileIdentity(file)
+		if err != nil {
+			_ = file.Close()
+			return false, err
+		}
+		if record.ArtifactIdentity == "" {
+			if err := s.syncArtifact(file); err != nil {
+				_ = file.Close()
+				return false, classified(ErrVerification, "sync recovered artifact binding", err)
+			}
+			if err := verifyPrivateArtifact(file, record.ArtifactID); err != nil {
+				_ = file.Close()
+				return false, err
+			}
+			boundIdentity := identity.String()
+			if err := s.store.BindArtifact(ctx, ArtifactBinding{StorageKey: record.StorageKey, ArtifactID: record.ArtifactID, Identity: boundIdentity}); err != nil {
+				_ = file.Close()
+				return false, classified(ErrStore, "persist recovered artifact identity", err)
+			}
+			record.ArtifactIdentity = boundIdentity
+		} else if identity.String() != record.ArtifactIdentity {
+			_ = file.Close()
+			return false, fmt.Errorf("%w: cleanup target native identity mismatch", ErrUnsafeStorage)
+		}
+	}
+	return removeOpenedPrivateEntry(directory, name, file)
+}
+
+func privateEntryPresent(directory *privateDirectory, name string) (bool, error) {
+	file, err := directory.OpenForInspection(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, file.Close()
+}
+
 func (s *Service) inspectStagedEntries(ctx context.Context) error {
-	directory, err := os.Open(s.stagedDir)
+	directory, err := s.stagedStorage.OpenReader()
 	if err != nil {
 		return classified(ErrUnsafeStorage, "open staged directory", err)
 	}
@@ -815,8 +1264,12 @@ func (s *Service) inspectStagedEntries(ctx context.Context) error {
 			if err := validateRecoveryRecord(record); err != nil {
 				return err
 			}
-			if err := verifyPlacedFile(filepath.Join(s.stagedDir, entry.Name()), record.ArtifactID, record.ExpectedSize, record.SHA256); err != nil {
+			file, guard, err := s.openVerifiedRecoveryFile(ctx, s.stagedStorage, entry.Name(), &record)
+			if err != nil {
 				return err
+			}
+			if err := closeVerifiedPrivateFile(file, guard); err != nil {
+				return classified(ErrVerification, "close inspected staged file", err)
 			}
 		}
 		if errors.Is(err, io.EOF) {
@@ -825,8 +1278,8 @@ func (s *Service) inspectStagedEntries(ctx context.Context) error {
 	}
 }
 
-func cleanTempEntries(directory string) error {
-	handle, err := os.Open(directory)
+func cleanTempEntries(directory *privateDirectory) error {
+	handle, err := directory.OpenReader()
 	if err != nil {
 		return classified(ErrUnsafeStorage, "open temp directory", err)
 	}
@@ -996,36 +1449,96 @@ func ceilFraction(value, divisor uint64) uint64 {
 	return quotient
 }
 
-func (s *Service) compensateAfterClose(reservation Reservation, tempPath, stagedPath string, closeFile func() error, primary error) error {
+func (s *Service) compensateAfterClose(reservation Reservation, tempName, stagedName string, closeFile func() error, primary error) error {
 	if err := closeFile(); err != nil {
 		primary = secondary(primary, "close temp file", err)
 	}
-	return s.compensate(reservation, tempPath, stagedPath, primary)
+	return s.compensate(reservation, tempName, stagedName, primary)
 }
 
-func (s *Service) compensateUnboundAfterClose(reservation Reservation, tempPath string, closeFile func() error, primary error) error {
+func (s *Service) compensateUnpersistedBindingAfterClose(reservation Reservation, tempName string, closeFile func() error, primary error) error {
 	if err := closeFile(); err != nil {
-		primary = secondary(primary, "close unbound temp file", err)
+		primary = secondary(primary, "close temp file", err)
 	}
-	if err := removePrivateEntry(tempPath, s.tempDir, "", true); err != nil {
-		s.transitionMu.Lock()
+	s.transitionMu.Lock()
+	defer s.transitionMu.Unlock()
+	removed, err := removePrivateEntry(s.tempStorage, tempName, reservation.ArtifactID, reservation.ArtifactIdentity, false)
+	cleanupPending := errors.Is(err, errCleanupDurabilityPending)
+	if err != nil && !cleanupPending {
 		s.unavailable.Store(true)
-		s.transitionMu.Unlock()
-		return secondary(primary, "durably remove unbound temp file", err)
+		return secondary(primary, "durably remove unpersisted artifact binding", err)
 	}
-	return s.failWithoutCleanup(reservation, primary)
+	if !removed && !cleanupPending {
+		s.unavailable.Store(true)
+		return secondary(primary, "prove unpersisted artifact cleanup", fmt.Errorf("%w: expected artifact was not removed", ErrUnsafeStorage))
+	}
+	// The native identity was never stored, so the failure transition must still
+	// match the reservation's empty database identity after cleanup is proven.
+	reservation.ArtifactIdentity = ""
+	return s.failLocked(reservation, true, cleanupPending, primary)
 }
 
-func (s *Service) compensate(reservation Reservation, tempPath, stagedPath string, primary error) error {
+func (s *Service) compensateCreatedUnbound(reservation Reservation, tempName string, file *os.File, closeFile func() error, primary error) error {
+	s.transitionMu.Lock()
+	defer s.transitionMu.Unlock()
+	info, inspectErr := file.Stat()
+	if inspectErr != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		if inspectErr != nil {
+			primary = secondary(primary, "inspect created unbound temp file", inspectErr)
+		} else {
+			primary = secondary(primary, "inspect created unbound temp file", fmt.Errorf("%w: created unbound temp file changed", ErrUnsafeStorage))
+		}
+		s.unavailable.Store(true)
+		return primary
+	}
+	if err := removeVerifiedPrivateFile(s.tempStorage, tempName, file); err != nil {
+		s.unavailable.Store(true)
+		return secondary(primary, "durably remove created unbound temp file", err)
+	}
+	if err := closeFile(); err != nil {
+		s.unavailable.Store(true)
+		return secondary(primary, "close removed unbound temp file", err)
+	}
+	durability, err := s.tempStorage.Sync()
+	if err != nil {
+		s.unavailable.Store(true)
+		return secondary(primary, "sync unbound temp cleanup", err)
+	}
+	return s.failLocked(reservation, true, durability != DurabilityFileAndDirectorySynced, primary)
+}
+
+func (s *Service) compensate(reservation Reservation, tempName, stagedName string, primary error) error {
 	s.transitionMu.Lock()
 	defer s.transitionMu.Unlock()
 	cleanupOK := true
-	if err := removePrivateEntry(tempPath, s.tempDir, reservation.ArtifactID, false); err != nil {
-		primary = secondary(primary, "durably remove temp file", err)
-		cleanupOK = false
+	cleanupPending := false
+	removed := 0
+	if didRemove, err := removePrivateEntry(s.tempStorage, tempName, reservation.ArtifactID, reservation.ArtifactIdentity, false); err != nil {
+		if errors.Is(err, errCleanupDurabilityPending) {
+			removed++
+			cleanupPending = true
+		} else {
+			primary = secondary(primary, "durably remove temp file", err)
+			cleanupOK = false
+		}
+	} else if didRemove {
+		removed++
 	}
-	if err := removePrivateEntry(stagedPath, s.stagedDir, reservation.ArtifactID, false); err != nil {
-		primary = secondary(primary, "durably remove staged file", err)
+	if cleanupOK && removed == 0 {
+		if didRemove, err := removePrivateEntry(s.stagedStorage, stagedName, reservation.ArtifactID, reservation.ArtifactIdentity, false); err != nil {
+			if errors.Is(err, errCleanupDurabilityPending) {
+				removed++
+				cleanupPending = true
+			} else {
+				primary = secondary(primary, "durably remove staged file", err)
+				cleanupOK = false
+			}
+		} else if didRemove {
+			removed++
+		}
+	}
+	if cleanupOK && removed != 1 {
+		primary = secondary(primary, "prove artifact cleanup", fmt.Errorf("%w: expected artifact was not removed exactly once", ErrUnsafeStorage))
 		cleanupOK = false
 	}
 	if !cleanupOK {
@@ -1033,36 +1546,43 @@ func (s *Service) compensate(reservation Reservation, tempPath, stagedPath strin
 		return primary
 	}
 
-	ctx := context.Background()
-	failure := Failure{
-		StorageKey: reservation.StorageKey,
-		OwnerID:    reservation.OwnerID,
-		Principal:  reservation.Principal,
-		Reason:     stableFailureReason(primary),
-	}
-	event := AuditEvent{Action: AuditFailed, OwnerID: failure.OwnerID, Principal: failure.Principal, StorageKey: failure.StorageKey, Reason: failure.Reason}
-	if err := s.callStoreLocked(func() error { return s.store.Fail(ctx, failure, event) }); err != nil {
-		s.unavailable.Store(true)
-		primary = secondary(primary, "mark failed and release reservation", err)
-	}
-	return primary
+	return s.failLocked(reservation, true, cleanupPending, primary)
 }
 
-func (s *Service) preservePlacementConflict(reservation Reservation, tempPath string, primary error) error {
-	if err := removePrivateEntry(tempPath, s.tempDir, reservation.ArtifactID, false); err != nil {
+func (s *Service) preservePlacementConflict(reservation Reservation, tempName string, primary error) error {
+	removed, err := removePrivateEntry(s.tempStorage, tempName, reservation.ArtifactID, reservation.ArtifactIdentity, false)
+	if err != nil {
+		if errors.Is(err, errCleanupDurabilityPending) {
+			s.transitionMu.Lock()
+			defer s.transitionMu.Unlock()
+			return s.failLocked(reservation, true, true, primary)
+		}
 		return secondary(primary, "durably remove temp file", err)
 	}
-	return s.failWithoutCleanup(reservation, primary)
+	if !removed {
+		s.unavailable.Store(true)
+		return secondary(primary, "prove artifact cleanup", fmt.Errorf("%w: expected temp artifact is missing", ErrUnsafeStorage))
+	}
+	s.transitionMu.Lock()
+	defer s.transitionMu.Unlock()
+	return s.failLocked(reservation, true, false, primary)
 }
 
 func (s *Service) failWithoutCleanup(reservation Reservation, primary error) error {
-	failure := Failure{StorageKey: reservation.StorageKey, OwnerID: reservation.OwnerID, Principal: reservation.Principal, Reason: stableFailureReason(primary)}
-	event := AuditEvent{Action: AuditFailed, OwnerID: failure.OwnerID, Principal: failure.Principal, StorageKey: failure.StorageKey, Reason: failure.Reason}
 	s.transitionMu.Lock()
 	defer s.transitionMu.Unlock()
+	return s.failLocked(reservation, false, false, primary)
+}
+
+func (s *Service) failLocked(reservation Reservation, artifactExpected, cleanupPending bool, primary error) error {
+	failure := Failure{StorageKey: reservation.StorageKey, OwnerID: reservation.OwnerID, Principal: reservation.Principal, Reason: stableFailureReason(primary), ArtifactExpected: artifactExpected, ArtifactIdentity: reservation.ArtifactIdentity, CleanupPending: cleanupPending}
+	event := AuditEvent{Action: AuditFailed, OwnerID: failure.OwnerID, Principal: failure.Principal, StorageKey: failure.StorageKey, Reason: failure.Reason}
 	if err := s.callStoreLocked(func() error { return s.store.Fail(context.Background(), failure, event) }); err != nil {
 		s.unavailable.Store(true)
 		primary = secondary(primary, "mark failed and release reservation", err)
+	}
+	if cleanupPending {
+		s.unavailable.Store(true)
 	}
 	return primary
 }
@@ -1102,7 +1622,18 @@ func (s *Service) Close() error {
 	s.closeOnce.Do(func() {
 		s.activityMu.Lock()
 		defer s.activityMu.Unlock()
-		s.closeErr = releaseRootLease(s.lease)
+		if err := s.tempStorage.Close(); err != nil {
+			s.closeErr = appendCloseError(s.closeErr, "close retained temp directory", err)
+		}
+		if err := s.stagedStorage.Close(); err != nil {
+			s.closeErr = appendCloseError(s.closeErr, "close retained staged directory", err)
+		}
+		if err := s.rootStorage.Close(); err != nil {
+			s.closeErr = appendCloseError(s.closeErr, "close retained intake root", err)
+		}
+		if err := releaseRootLease(s.lease); err != nil {
+			s.closeErr = appendCloseError(s.closeErr, "release root lease", err)
+		}
 		s.lease = nil
 	})
 	return s.closeErr
@@ -1222,9 +1753,14 @@ func prepareIntakeRoot(root string) error {
 		if len(entries) != 0 {
 			return fmt.Errorf("%w: unmarked intake root is not empty", ErrUnsafeStorage)
 		}
-		marker, err := os.OpenFile(markerPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		marker, err := openExclusivePrivate(markerPath)
 		if err != nil {
 			return classified(ErrUnsafeStorage, "create intake root marker", err)
+		}
+		if err := securePrivatePath(markerPath, false); err != nil {
+			marker.Close()
+			_ = os.Remove(markerPath)
+			return classified(ErrUnsafeStorage, "secure intake root marker", err)
 		}
 		if _, err := io.WriteString(marker, rootMarkerContents); err != nil {
 			marker.Close()
@@ -1243,9 +1779,14 @@ func prepareIntakeRoot(root string) error {
 	}
 	leasePath := filepath.Join(root, rootLeaseName)
 	if _, err := os.Lstat(leasePath); errors.Is(err, os.ErrNotExist) {
-		lease, createErr := os.OpenFile(leasePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		lease, createErr := openExclusivePrivate(leasePath)
 		if createErr != nil {
 			return classified(ErrUnsafeStorage, "create intake root lease file", createErr)
+		}
+		if secureErr := securePrivatePath(leasePath, false); secureErr != nil {
+			_ = lease.Close()
+			_ = os.Remove(leasePath)
+			return classified(ErrUnsafeStorage, "secure intake root lease file", secureErr)
 		}
 		if syncErr := lease.Sync(); syncErr != nil {
 			_ = lease.Close()
@@ -1258,6 +1799,12 @@ func prepareIntakeRoot(root string) error {
 		}
 	} else if err != nil {
 		return classified(ErrUnsafeStorage, "inspect intake root lease file", err)
+	}
+	if err := securePrivatePath(markerPath, false); err != nil {
+		return err
+	}
+	if err := securePrivatePath(leasePath, false); err != nil {
+		return err
 	}
 	return validateIntakeRootMarker(markerPath)
 }
@@ -1367,10 +1914,8 @@ func validateDirectoryAndParents(directory string) error {
 }
 
 func makePrivateDirectory(path string) error {
-	created := false
-	if err := os.Mkdir(path, 0700); err == nil {
-		created = true
-	} else if !errors.Is(err, os.ErrExist) {
+	created, err := makePrivateDirectoryPlatform(path)
+	if err != nil && !errors.Is(err, os.ErrExist) {
 		return classified(ErrUnsafeStorage, "create private directory", err)
 	}
 	info, err := os.Lstat(path)
@@ -1392,81 +1937,133 @@ func makePrivateDirectory(path string) error {
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
 		return fmt.Errorf("%w: private directory mode is %04o, want 0700", ErrUnsafeStorage, info.Mode().Perm())
 	}
-	return nil
+	return securePrivatePath(path, true)
 }
 
-func probeStorageCapabilities(tempDir, stagedDir string) (err error) {
-	sourcePath := filepath.Join(tempDir, probeSourceName)
-	conflictPath := filepath.Join(stagedDir, probeConflictName)
-	targetPath := filepath.Join(stagedDir, probeTargetName)
+func probeStorageCapabilities(tempDir, stagedDir *privateDirectory) (err error) {
+	const sourceID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const conflictID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if err := recoverCapabilityProbes(tempDir, stagedDir, sourceID, conflictID); err != nil {
+		return err
+	}
 	sourceOwned, conflictOwned, targetOwned := false, false, false
 	defer func() {
 		for _, entry := range []struct {
-			path  string
-			owned bool
-		}{{sourcePath, sourceOwned}, {conflictPath, conflictOwned}, {targetPath, targetOwned}} {
+			directory *privateDirectory
+			name      string
+			owned     bool
+		}{{tempDir, probeSourceName, sourceOwned}, {stagedDir, probeConflictName, conflictOwned}, {stagedDir, probeTargetName, targetOwned}} {
 			if !entry.owned {
 				continue
 			}
-			if removeErr := os.Remove(entry.path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			if removeErr := entry.directory.Remove(entry.name); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 				err = secondary(err, "remove capability probe", removeErr)
 			}
 		}
-		for _, directory := range []string{tempDir, stagedDir} {
-			if _, syncErr := syncStagedDirectory(directory); syncErr != nil {
+		for _, directory := range []*privateDirectory{tempDir, stagedDir} {
+			if _, syncErr := directory.Sync(); syncErr != nil {
 				err = secondary(err, "sync capability probe cleanup", syncErr)
 			}
 		}
 	}()
 
-	const sourceID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	const conflictID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	if sourceOwned, err = createCapabilityProbe(sourcePath, sourceID); err != nil {
+	if sourceOwned, err = createCapabilityProbe(tempDir, probeSourceName, sourceID); err != nil {
 		return err
 	}
-	if conflictOwned, err = createCapabilityProbe(conflictPath, conflictID); err != nil {
+	if conflictOwned, err = createCapabilityProbe(stagedDir, probeConflictName, conflictID); err != nil {
 		return err
 	}
-	if renameErr := renameExclusive(sourcePath, conflictPath); renameErr == nil {
+	if renameErr := renameCapabilityProbe(tempDir, probeSourceName, stagedDir, probeConflictName); renameErr == nil {
 		sourceOwned = false
 		return errors.New("exclusive rename replaced an existing target")
 	} else if !isExclusiveRenameConflict(renameErr) {
 		return fmt.Errorf("exclusive rename conflict check: %w", renameErr)
 	}
-	if err = verifyCapabilityProbe(sourcePath, sourceID); err != nil {
+	if err = verifyCapabilityProbe(tempDir, probeSourceName, sourceID); err != nil {
 		return err
 	}
-	if err = verifyCapabilityProbe(conflictPath, conflictID); err != nil {
+	if err = verifyCapabilityProbe(stagedDir, probeConflictName, conflictID); err != nil {
 		return err
 	}
-	if err = os.Remove(conflictPath); err != nil {
+	if err = stagedDir.Remove(probeConflictName); err != nil {
 		return err
 	}
 	conflictOwned = false
-	if _, err = syncStagedDirectory(stagedDir); err != nil {
+	if _, err = stagedDir.Sync(); err != nil {
 		return err
 	}
-	if err = renameExclusive(sourcePath, targetPath); err != nil {
+	if err = renameCapabilityProbe(tempDir, probeSourceName, stagedDir, probeTargetName); err != nil {
 		return fmt.Errorf("exclusive rename placement: %w", err)
 	}
 	sourceOwned, targetOwned = false, true
-	if err = verifyCapabilityProbe(targetPath, sourceID); err != nil {
+	if err = verifyCapabilityProbe(stagedDir, probeTargetName, sourceID); err != nil {
 		return err
 	}
-	for _, directory := range []string{tempDir, stagedDir} {
-		if _, err = syncStagedDirectory(directory); err != nil {
+	for _, directory := range []*privateDirectory{tempDir, stagedDir} {
+		if _, err = directory.Sync(); err != nil {
 			return err
 		}
 	}
-	if err = os.Remove(targetPath); err != nil {
+	if err = stagedDir.Remove(probeTargetName); err != nil {
 		return err
 	}
 	targetOwned = false
 	return nil
 }
 
-func createCapabilityProbe(path, artifactID string) (created bool, err error) {
-	file, err := openExclusivePrivate(path)
+func recoverCapabilityProbes(tempDir, stagedDir *privateDirectory, sourceID, conflictID string) error {
+	for _, probe := range []struct {
+		directory  *privateDirectory
+		name       string
+		artifactID string
+	}{
+		{tempDir, probeSourceName, sourceID},
+		{stagedDir, probeConflictName, conflictID},
+		{stagedDir, probeTargetName, sourceID},
+	} {
+		file, err := probe.directory.OpenForVerification(probe.name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("open stale capability probe %s: %w", probe.name, err)
+		}
+		if err := verifyPrivateRegularFile(file); err != nil {
+			_ = file.Close()
+			return fmt.Errorf("verify stale capability probe %s: %w", probe.name, err)
+		}
+		info, err := file.Stat()
+		if err != nil {
+			_ = file.Close()
+			return err
+		}
+		markerErr := verifyPrivateArtifact(file, probe.artifactID)
+		if markerErr != nil && (!recoverableUnboundArtifactError(markerErr) || info.Size() != 0) {
+			_ = file.Close()
+			return fmt.Errorf("%w: reserved capability probe name contains an unknown artifact", ErrUnsafeStorage)
+		}
+		if _, err := removeOpenedPrivateEntryWithDurability(probe.directory, probe.name, file, true); err != nil {
+			return fmt.Errorf("remove stale capability probe %s: %w", probe.name, err)
+		}
+	}
+	return nil
+}
+
+func renameCapabilityProbe(source *privateDirectory, sourceName string, target *privateDirectory, targetName string) error {
+	file, err := source.OpenForVerification(sourceName)
+	if err != nil {
+		return fmt.Errorf("open retained rename source: %w", err)
+	}
+	renameErr := renameRetainedExclusive(file, source, sourceName, target, targetName)
+	closeErr := file.Close()
+	if renameErr != nil {
+		return fmt.Errorf("rename retained source: %w", renameErr)
+	}
+	return closeErr
+}
+
+func createCapabilityProbe(directory *privateDirectory, name, artifactID string) (created bool, err error) {
+	file, err := directory.OpenExclusive(name)
 	if err != nil {
 		return false, err
 	}
@@ -1491,8 +2088,8 @@ func createCapabilityProbe(path, artifactID string) (created bool, err error) {
 	return true, nil
 }
 
-func verifyCapabilityProbe(path, artifactID string) error {
-	file, err := openPrivateForVerification(path)
+func verifyCapabilityProbe(directory *privateDirectory, name, artifactID string) error {
+	file, err := directory.OpenForVerification(name)
 	if err != nil {
 		return err
 	}
@@ -1508,11 +2105,20 @@ func cleanupFreshIntakeRoot(root string) error {
 	for _, path := range []string{
 		filepath.Join(root, TempDirectoryName),
 		filepath.Join(root, StagedDirectoryName),
+	} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			cleanupErr = secondary(cleanupErr, "remove fresh intake entry", err)
+		}
+	}
+	if cleanupErr != nil {
+		return cleanupErr
+	}
+	for _, path := range []string{
 		filepath.Join(root, rootLeaseName),
 		filepath.Join(root, rootMarkerName),
 	} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			cleanupErr = secondary(cleanupErr, "remove fresh intake entry", err)
+			cleanupErr = secondary(cleanupErr, "remove fresh intake metadata", err)
 		}
 	}
 	if _, err := syncStagedDirectory(root); err != nil {
@@ -1538,61 +2144,72 @@ func verifyPrivateRegularFile(file *os.File) error {
 	return nil
 }
 
-func verifyPlacedFile(path, artifactID string, expectedSize int64, expectedChecksum string) error {
-	info, err := os.Lstat(path)
+func openVerifiedPlacedFile(directory *privateDirectory, name, artifactID, artifactIdentity string, expectedSize int64, expectedChecksum string) (*os.File, *privateArtifactGuard, error) {
+	file, err := directory.OpenForVerification(name)
 	if err != nil {
-		return classified(ErrVerification, "inspect staged file", err)
+		return nil, nil, classified(ErrVerification, "open staged file", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: staged path is not a regular file", ErrVerification)
+	guard, err := retainPrivateArtifact(file, artifactID)
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, err
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
-		return fmt.Errorf("%w: staged mode is %04o, want 0600", ErrVerification, info.Mode().Perm())
+	if err := verifyOpenedPlacedFile(file, guard, artifactID, artifactIdentity, expectedSize, expectedChecksum); err != nil {
+		_ = closeVerifiedPrivateFile(file, guard)
+		return nil, nil, err
 	}
-	if err := validatePrivatePathOwner(path, false); err != nil {
+	if err := verifyPrivateEntryIdentity(directory, name, file); err != nil {
+		_ = closeVerifiedPrivateFile(file, guard)
+		return nil, nil, err
+	}
+	return file, guard, nil
+}
+
+func verifyPrivateFileState(file *os.File, expected privateFileState) error {
+	actual, err := capturePrivateFileState(file)
+	if err != nil {
+		return classified(ErrVerification, "inspect staged file state", err)
+	}
+	if actual != expected {
+		return fmt.Errorf("%w: staged file state changed", ErrVerification)
+	}
+	return nil
+}
+
+func verifyOpenedPlacedFile(file *os.File, guard *privateArtifactGuard, artifactID, artifactIdentity string, expectedSize int64, expectedChecksum string) error {
+	if err := verifyPrivateRegularFile(file); err != nil {
 		return err
+	}
+	if err := verifyRetainedPrivateArtifact(file, guard, artifactID); err != nil {
+		return err
+	}
+	identity, err := capturePrivateFileIdentity(file)
+	if err != nil {
+		return classified(ErrVerification, "capture staged artifact identity", err)
+	}
+	if artifactIdentity == "" || identity.String() != artifactIdentity {
+		return fmt.Errorf("%w: staged native identity changed", ErrUnsafeStorage)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return classified(ErrVerification, "inspect opened staged file", err)
 	}
 	if info.Size() != expectedSize {
 		return fmt.Errorf("%w: staged size changed", ErrVerification)
 	}
-
-	file, err := openPrivateForVerification(path)
-	if err != nil {
-		return classified(ErrVerification, "open staged file", err)
-	}
-	if err := verifyPrivateRegularFile(file); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := verifyPrivateArtifact(file, artifactID); err != nil {
-		_ = file.Close()
-		return err
-	}
-	openedInfo, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return classified(ErrVerification, "inspect opened staged file", err)
-	}
-	if !os.SameFile(info, openedInfo) {
-		_ = file.Close()
-		return fmt.Errorf("%w: staged file identity changed", ErrUnsafeStorage)
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return classified(ErrVerification, "rewind staged file", err)
 	}
 	hasher := sha256.New()
 	actualSize, copyErr := io.CopyBuffer(hasher, file, make([]byte, streamBuffer))
 	if copyErr != nil {
-		file.Close()
 		return classified(ErrVerification, "read staged file", copyErr)
 	}
 	if actualSize != expectedSize || hex.EncodeToString(hasher.Sum(nil)) != expectedChecksum {
-		file.Close()
 		return fmt.Errorf("%w: staged checksum or size changed", ErrVerification)
 	}
-	if err := file.Sync(); err != nil {
-		file.Close()
+	if err := syncVerifiedPrivateFile(file); err != nil {
 		return classified(ErrVerification, "sync staged file", err)
-	}
-	if err := file.Close(); err != nil {
-		return classified(ErrVerification, "close staged file", err)
 	}
 	return nil
 }
@@ -1610,6 +2227,7 @@ func stableFailureReason(err error) string {
 		{ErrSizeMismatch, "size_mismatch"},
 		{ErrActiveContent, "active_content"},
 		{ErrTypeMismatch, "type_mismatch"},
+		{ErrParserLimit, "parser_limit"},
 		{ErrUnsafeStorage, "unsafe_storage"},
 		{ErrPlacement, "placement_failure"},
 		{ErrVerification, "verification_failure"},
@@ -1634,77 +2252,87 @@ func removeIfExists(path string) error {
 	return nil
 }
 
-func removePrivateEntry(path, directory, artifactID string, allowUnboundEmpty bool) error {
-	if path == "" {
-		return nil
+func removePrivateEntry(directory *privateDirectory, name, artifactID, artifactIdentity string, allowUnboundEmpty bool) (bool, error) {
+	if name == "" {
+		return false, nil
 	}
-	if filepath.Dir(path) != directory {
-		return fmt.Errorf("%w: cleanup path escaped private directory", ErrUnsafeStorage)
-	}
-	info, err := os.Lstat(path)
+	file, err := directory.OpenForVerification(name)
 	if errors.Is(err, os.ErrNotExist) {
-		_, err = syncStagedDirectory(directory)
-		return err
+		_, err = directory.Sync()
+		return false, err
 	}
 	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
-		return fmt.Errorf("%w: cleanup target is not a private regular file", ErrUnsafeStorage)
-	}
-	if err := validatePrivatePathOwner(path, false); err != nil {
-		return err
-	}
-	file, err := openPrivateForVerification(path)
-	if err != nil {
-		return err
+		return false, classified(ErrUnsafeStorage, "open cleanup target", err)
 	}
 	if err := verifyPrivateRegularFile(file); err != nil {
 		_ = file.Close()
-		return err
+		return false, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return false, err
 	}
 	if artifactID != "" {
 		if err := verifyPrivateArtifact(file, artifactID); err != nil {
 			if !allowUnboundEmpty || !errors.Is(err, errArtifactIdentityMissing) || info.Size() != 0 {
 				_ = file.Close()
-				return err
+				return false, err
 			}
 		}
 	} else if !allowUnboundEmpty || info.Size() != 0 {
 		_ = file.Close()
-		return fmt.Errorf("%w: cleanup target has no verified artifact identity", ErrUnsafeStorage)
+		return false, fmt.Errorf("%w: cleanup target has no verified artifact identity", ErrUnsafeStorage)
 	} else if err := verifyPrivateArtifact(file, ""); !errors.Is(err, errArtifactIdentityMissing) {
 		_ = file.Close()
 		if err == nil {
-			return fmt.Errorf("%w: cleanup target has an unexpected artifact identity", ErrUnsafeStorage)
+			return false, fmt.Errorf("%w: cleanup target has an unexpected artifact identity", ErrUnsafeStorage)
 		}
-		return err
+		return false, err
 	}
-	openedInfo, err := file.Stat()
-	if err != nil {
+	if artifactIdentity != "" {
+		identity, err := capturePrivateFileIdentity(file)
+		if err != nil {
+			_ = file.Close()
+			return false, err
+		}
+		if identity.String() != artifactIdentity {
+			_ = file.Close()
+			return false, fmt.Errorf("%w: cleanup target native identity mismatch", ErrUnsafeStorage)
+		}
+	} else if artifactID != "" {
 		_ = file.Close()
-		return err
+		return false, fmt.Errorf("%w: cleanup target has no durable native identity", ErrUnsafeStorage)
 	}
-	if !os.SameFile(info, openedInfo) {
+	return removeOpenedPrivateEntry(directory, name, file)
+}
+
+func removeOpenedPrivateEntry(directory *privateDirectory, name string, file *os.File) (bool, error) {
+	return removeOpenedPrivateEntryWithDurability(directory, name, file, true)
+}
+
+func removeOpenedPrivateEntryWithDurability(directory *privateDirectory, name string, file *os.File, requireDurableNamespace bool) (bool, error) {
+	if err := removeVerifiedPrivateFile(directory, name, file); err != nil {
 		_ = file.Close()
-		return fmt.Errorf("%w: cleanup target identity changed", ErrUnsafeStorage)
+		return false, err
 	}
 	if err := file.Close(); err != nil {
-		return err
+		return false, err
 	}
-	if err := os.Remove(path); err != nil {
-		return err
+	if current, err := directory.OpenForVerification(name); err == nil {
+		_ = current.Close()
+		return false, fmt.Errorf("%w: cleanup target still exists", ErrUnsafeStorage)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
 	}
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		if err == nil {
-			return fmt.Errorf("%w: cleanup target still exists", ErrUnsafeStorage)
-		}
-		return err
+	durability, err := directory.Sync()
+	if err != nil {
+		return false, err
 	}
-	if _, err := syncStagedDirectory(directory); err != nil {
-		return err
+	if requireDurableNamespace && durability != DurabilityFileAndDirectorySynced {
+		return false, errCleanupDurabilityPending
 	}
-	return nil
+	return true, nil
 }
 
 type contextReader struct {
@@ -1746,6 +2374,13 @@ func secondary(primary error, operation string, err error) error {
 		return primary
 	}
 	return &compensationError{primary: primary, operation: operation, secondary: err}
+}
+
+func appendCloseError(primary error, operation string, err error) error {
+	if primary == nil {
+		return fmt.Errorf("%s: %w", operation, err)
+	}
+	return secondary(primary, operation, err)
 }
 
 type compensationError struct {

@@ -18,7 +18,7 @@
 - `public`、`unlisted` 和 `protected` Share。
 - Share 撤销、开始时间、失效时间、密码和最大下载次数。
 - Share、用户和 API Token 的明确所有者。
-- SQLite 单机模式和 MySQL 8.0 生产模式。
+- SQLite 单机模式和 Oracle MySQL 8.4 LTS 生产模式。
 - API Token v2，以及 PicGo 或 ShareX 至少一条稳定兼容路径。
 - Share 级浏览、下载和实际响应字节统计。
 - Redis 或等效本地后备限频。
@@ -186,7 +186,7 @@ Share token 至少 192 bit 安全随机性，URL 中使用 secret，数据库只
 
 ### REQ-MIG-001 版本化迁移 [P0]
 
-生产启动不得依赖无检查的 AutoMigrate。每个迁移包含版本、校验和、显式错误处理、迁移锁、dry-run、重入策略和恢复/forward-fix 说明，并在 SQLite 和 MySQL 8.0 执行相同语义的集成测试。
+生产启动不得依赖无检查的 AutoMigrate。每个迁移包含版本、校验和、显式错误处理、迁移锁、dry-run、重入策略和恢复/forward-fix 说明，并在 SQLite 和 Oracle MySQL 8.4 LTS 执行相同语义的集成测试。
 
 ### REQ-MIG-002 历史数据默认隔离 [P0]
 
@@ -230,7 +230,7 @@ Share token 至少 192 bit 安全随机性，URL 中使用 secret，数据库只
 
 ### REQ-SUPPLY-003 支持矩阵 [P0]
 
-只有实际完成清洁安装、升级、恢复、回滚和安全验收的组合可标为 Tier 1。v1.0 目标 Tier 1 为 Linux amd64 Docker + MySQL 8.0 + Redis 7 + Caddy HTTPS；SQLite 单可执行文件先作为 Tier 2，完成同等恢复验证后才能升级。
+只有实际完成清洁安装、升级、恢复、回滚和安全验收的组合可标为 Tier 1。v1.0 目标 Tier 1 为 Linux amd64 Docker + Oracle MySQL 8.4 LTS + Redis 7 + Caddy HTTPS；SQLite 单可执行文件先作为 Tier 2，完成同等恢复验证后才能升级。
 
 ## 11. v1.0 强制验收
 

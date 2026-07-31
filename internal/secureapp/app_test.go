@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,12 +28,21 @@ type fakeAuth struct {
 	bootstrap      func(context.Context, authn.BootstrapNetworkRequest) (authn.User, error)
 	begin          func(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error)
 	login          func(context.Context, authn.LoginRequest) (authn.SessionCredentials, error)
+	recordDenial   func(context.Context, authn.AuthenticationDenialRequest) error
 	authSession    func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error)
 	verifyCSRF     func(context.Context, authn.Actor, string) error
 	logout         func(context.Context, authn.Actor, authn.AuditMetadata) error
 	authToken      func(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error)
 	createToken    func(context.Context, authn.Actor, authn.CreateTokenRequest) (authn.TokenCredentials, error)
 	revokeToken    func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	changePassword func(context.Context, authn.Actor, authn.ChangePasswordRequest) (authn.SessionCredentials, error)
+	createUser     func(context.Context, authn.Actor, authn.CreateUserRequest) (authn.User, error)
+	resetPassword  func(context.Context, authn.Actor, authn.ResetUserPasswordRequest) error
+	revokeUser     func(context.Context, authn.Actor, authn.UserMutationRequest) error
+	setRole        func(context.Context, authn.Actor, authn.SetUserRoleRequest) (authn.SessionCredentials, error)
+	setStatus      func(context.Context, authn.Actor, authn.SetUserStatusRequest) (authn.SessionCredentials, error)
+	requireReset   func(context.Context, authn.Actor, authn.UserMutationRequest) error
+	invalidateAll  func(context.Context, authn.Actor, authn.AuditMetadata) (int64, error)
 	bootstrapCalls int
 	beginCalls     int
 	loginCalls     int
@@ -60,6 +72,13 @@ func (f *fakeAuth) Login(ctx context.Context, request authn.LoginRequest) (authn
 		return f.login(ctx, request)
 	}
 	return authn.SessionCredentials{}, authn.ErrInvalidCredentials
+}
+
+func (f *fakeAuth) RecordAuthenticationDenial(ctx context.Context, request authn.AuthenticationDenialRequest) error {
+	if f.recordDenial != nil {
+		return f.recordDenial(ctx, request)
+	}
+	return nil
 }
 
 func (f *fakeAuth) AuthenticateSession(ctx context.Context, raw string, metadata authn.AuditMetadata) (authn.SessionPrincipal, error) {
@@ -104,6 +123,62 @@ func (f *fakeAuth) RevokeToken(ctx context.Context, actor authn.Actor, tokenID i
 		return f.revokeToken(ctx, actor, tokenID, metadata)
 	}
 	return authn.ErrInternal
+}
+
+func (f *fakeAuth) ChangePassword(ctx context.Context, actor authn.Actor, request authn.ChangePasswordRequest) (authn.SessionCredentials, error) {
+	if f.changePassword != nil {
+		return f.changePassword(ctx, actor, request)
+	}
+	return authn.SessionCredentials{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) CreateUser(ctx context.Context, actor authn.Actor, request authn.CreateUserRequest) (authn.User, error) {
+	if f.createUser != nil {
+		return f.createUser(ctx, actor, request)
+	}
+	return authn.User{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ResetPassword(ctx context.Context, actor authn.Actor, request authn.ResetUserPasswordRequest) error {
+	if f.resetPassword != nil {
+		return f.resetPassword(ctx, actor, request)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) RevokeUserCredentials(ctx context.Context, actor authn.Actor, request authn.UserMutationRequest) error {
+	if f.revokeUser != nil {
+		return f.revokeUser(ctx, actor, request)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) SetUserRole(ctx context.Context, actor authn.Actor, request authn.SetUserRoleRequest) (authn.SessionCredentials, error) {
+	if f.setRole != nil {
+		return f.setRole(ctx, actor, request)
+	}
+	return authn.SessionCredentials{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) SetUserStatus(ctx context.Context, actor authn.Actor, request authn.SetUserStatusRequest) (authn.SessionCredentials, error) {
+	if f.setStatus != nil {
+		return f.setStatus(ctx, actor, request)
+	}
+	return authn.SessionCredentials{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) RequirePasswordReset(ctx context.Context, actor authn.Actor, request authn.UserMutationRequest) error {
+	if f.requireReset != nil {
+		return f.requireReset(ctx, actor, request)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) InvalidateAllSessions(ctx context.Context, actor authn.Actor, metadata authn.AuditMetadata) (int64, error) {
+	if f.invalidateAll != nil {
+		return f.invalidateAll(ctx, actor, metadata)
+	}
+	return 0, authn.ErrInternal
 }
 
 type fakeIntake struct {
@@ -248,7 +323,11 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 	required := []struct{ method, path string }{
 		{http.MethodPost, "/bootstrap"}, {http.MethodPost, "/auth/login/begin"},
 		{http.MethodPost, "/auth/login"}, {http.MethodPost, "/auth/logout"},
+		{http.MethodPut, "/auth/password"}, {http.MethodPost, "/auth/sessions/invalidate-all"},
 		{http.MethodPost, "/auth/tokens"}, {http.MethodDelete, "/auth/tokens/1"},
+		{http.MethodPost, "/users"}, {http.MethodPut, "/users/1/password"},
+		{http.MethodPut, "/users/1/role"}, {http.MethodPut, "/users/1/status"},
+		{http.MethodPut, "/users/1/reset-required"}, {http.MethodPost, "/users/1/credentials/revoke"},
 		{http.MethodPost, "/intakes"},
 	}
 	for _, route := range required {
@@ -538,7 +617,7 @@ func TestTokenMutationsRequireBrowserSession(t *testing.T) {
 	}
 	handler := newHandler(t, authentication, &fakeIntake{})
 
-	session := request(http.MethodPost, "/auth/tokens", strings.NewReader(`{"name":"browser","scopes":["upload"]}`))
+	session := request(http.MethodPost, "/auth/tokens", strings.NewReader(`{"name":"browser","scopes":["upload"],"expires_at":"2030-01-02T03:04:05Z"}`))
 	session.Header.Set("Content-Type", "application/json")
 	session.Header.Set("Cookie", authn.SessionCookieName+"=session")
 	session.Header.Set("X-CSRF-Token", "csrf")
@@ -761,6 +840,314 @@ func TestIntakeAuthenticatesBeforeReadAndCommitUnknown(t *testing.T) {
 	if err := json.Unmarshal(result.Body.Bytes(), &response); err != nil || response.Error.Code != "commit_unknown" || response.Reconciliation.StorageKey != storageKey {
 		t.Fatalf("commit unknown JSON = %#v, %v", response, err)
 	}
+}
+
+func TestMultipartIntakeIsBoundedStrictAndStreaming(t *testing.T) {
+	authentication := &fakeAuth{authToken: func(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error) {
+		return authn.TokenPrincipal{}, nil
+	}}
+	payload := bytes.Repeat([]byte("p"), 768)
+	body, contentType := multipartUploadBody(t, payload, false, false)
+	observed := &countingReader{reader: bytes.NewReader(body), maximum: 64}
+	uploads := &fakeIntake{upload: func(_ context.Context, request intake.Request) (intake.Result, error) {
+		if observed.read >= int64(len(body)) {
+			t.Fatal("multipart adapter consumed the complete request before invoking intake")
+		}
+		data, err := io.ReadAll(request.Payload)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !bytes.Equal(data, payload) || request.ExpectedSize == nil || *request.ExpectedSize != int64(len(payload)) || request.OriginalFilename != "note.txt" || request.DeclaredMIME != "text/plain" {
+			t.Fatalf("multipart intake request = %#v payload=%d", request, len(data))
+		}
+		return intake.Result{StorageKey: strings.Repeat("b", 64), OriginalFilename: request.OriginalFilename, MIME: request.DeclaredMIME, Size: int64(len(data))}, nil
+	}}
+	r := multipartRequest(observed, int64(len(body)), contentType, int64(len(payload)))
+	result := serve(newHandler(t, authentication, uploads), r)
+	if result.Code != http.StatusCreated || observed.read != int64(len(body)) {
+		t.Fatalf("multipart upload status/read = %d/%d of %d: %s", result.Code, observed.read, len(body), result.Body.String())
+	}
+
+	tests := []struct {
+		name        string
+		body        []byte
+		contentType string
+		fileSize    int64
+		chunked     bool
+		streamError bool
+		wantStatus  int
+		wantReason  error
+	}{
+		{name: "declared file too large", body: body, contentType: contentType, fileSize: 1025, wantStatus: http.StatusRequestEntityTooLarge, wantReason: intake.ErrFileTooLarge},
+		{name: "declared size mismatch", body: body, contentType: contentType, fileSize: int64(len(payload) + 1), streamError: true, wantStatus: http.StatusBadRequest, wantReason: intake.ErrSizeMismatch},
+		{name: "chunked", body: body, contentType: contentType, fileSize: int64(len(payload)), chunked: true, wantStatus: http.StatusLengthRequired, wantReason: intake.ErrExpectedSize},
+	}
+	oversizedFile, oversizedFileType := multipartUploadBody(t, bytes.Repeat([]byte("x"), 1025), false, false)
+	tests = append(tests, struct {
+		name        string
+		body        []byte
+		contentType string
+		fileSize    int64
+		chunked     bool
+		streamError bool
+		wantStatus  int
+		wantReason  error
+	}{name: "actual file too large", body: oversizedFile, contentType: oversizedFileType, fileSize: 1024, streamError: true, wantStatus: http.StatusRequestEntityTooLarge, wantReason: intake.ErrFileTooLarge})
+	duplicate, duplicateType := multipartUploadBody(t, payload, true, false)
+	tests = append(tests, struct {
+		name        string
+		body        []byte
+		contentType string
+		fileSize    int64
+		chunked     bool
+		streamError bool
+		wantStatus  int
+		wantReason  error
+	}{name: "duplicate file", body: duplicate, contentType: duplicateType, fileSize: int64(len(payload)), streamError: true, wantStatus: http.StatusBadRequest, wantReason: intake.ErrInvalidRequest})
+	unexpected, unexpectedType := multipartUploadBody(t, payload, false, true)
+	tests = append(tests, struct {
+		name        string
+		body        []byte
+		contentType string
+		fileSize    int64
+		chunked     bool
+		streamError bool
+		wantStatus  int
+		wantReason  error
+	}{name: "unexpected field", body: unexpected, contentType: unexpectedType, fileSize: int64(len(payload)), streamError: true, wantStatus: http.StatusBadRequest, wantReason: intake.ErrInvalidRequest})
+	tests = append(tests, struct {
+		name        string
+		body        []byte
+		contentType string
+		fileSize    int64
+		chunked     bool
+		streamError bool
+		wantStatus  int
+		wantReason  error
+	}{name: "malformed boundary", body: body[:len(body)-8], contentType: contentType, fileSize: int64(len(payload)), streamError: true, wantStatus: http.StatusBadRequest, wantReason: intake.ErrInvalidRequest})
+	tests = append(tests, struct {
+		name        string
+		body        []byte
+		contentType string
+		fileSize    int64
+		chunked     bool
+		streamError bool
+		wantStatus  int
+		wantReason  error
+	}{name: "request metadata overflow", body: bytes.Repeat([]byte("x"), int(1024+intake.RequestMetadataAllowance+1)), contentType: contentType, fileSize: 1024, wantStatus: http.StatusRequestEntityTooLarge, wantReason: intake.ErrFileTooLarge})
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var streamedError error
+			rejections := &fakeIntake{upload: func(_ context.Context, request intake.Request) (intake.Result, error) {
+				data, err := io.ReadAll(request.Payload)
+				if err != nil {
+					streamedError = err
+					return intake.Result{}, err
+				}
+				if int64(len(data)) > 1024 {
+					streamedError = intake.ErrFileTooLarge
+					return intake.Result{}, streamedError
+				}
+				if request.ExpectedSize == nil || int64(len(data)) != *request.ExpectedSize {
+					streamedError = intake.ErrSizeMismatch
+					return intake.Result{}, streamedError
+				}
+				return intake.Result{}, nil
+			}}
+			r := multipartRequest(bytes.NewReader(test.body), int64(len(test.body)), test.contentType, test.fileSize)
+			if test.chunked {
+				r.Header.Del("Content-Length")
+				r.ContentLength = -1
+				r.TransferEncoding = []string{"chunked"}
+			}
+			result := serve(newHandler(t, authentication, rejections), r)
+			if test.streamError {
+				if result.Code != test.wantStatus || !errors.Is(streamedError, test.wantReason) || len(rejections.rejections) != 0 {
+					t.Fatalf("response/stream/rejections = %d/%v/%#v body=%s; want %d/%v", result.Code, streamedError, rejections.rejections, result.Body.String(), test.wantStatus, test.wantReason)
+				}
+				return
+			}
+			if result.Code != test.wantStatus || len(rejections.rejections) != 1 || !errors.Is(rejections.rejections[0], test.wantReason) {
+				t.Fatalf("response/rejections = %d/%#v body=%s; want %d/%v", result.Code, rejections.rejections, result.Body.String(), test.wantStatus, test.wantReason)
+			}
+		})
+	}
+}
+
+func TestMultipartRejectionsDoNotDrainUnreadParts(t *testing.T) {
+	const boundary = "test-boundary"
+	tests := []struct {
+		name     string
+		body     string
+		readBody bool
+	}{
+		{
+			name: "invalid first part",
+			body: "--" + boundary + "\r\n" +
+				"Content-Disposition: form-data; name=\"unexpected\"\r\n" +
+				"Content-Type: text/plain\r\n\r\n",
+		},
+		{
+			name: "extra second part",
+			body: "--" + boundary + "\r\n" +
+				"Content-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\n" +
+				"Content-Type: text/plain\r\n\r\n" +
+				"x\r\n--" + boundary + "\r\n" +
+				"Content-Disposition: form-data; name=\"file\"; filename=\"second.txt\"\r\n" +
+				"Content-Type: text/plain\r\n\r\n",
+			readBody: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := &failAfterFirstRead{data: []byte(test.body), err: errors.New("unread body was drained")}
+			requestSize := int64(len(test.body) + 100)
+			r := multipartRequest(body, requestSize, "multipart/form-data; boundary="+boundary, 1)
+			_, _, _, payload, err := (&app{maxUpload: 1024}).uploadPayload(httptest.NewRecorder(), r, r.Header.Get("Content-Type"))
+			if test.readBody && err == nil {
+				_, err = io.ReadAll(payload)
+			}
+			if !errors.Is(err, intake.ErrInvalidRequest) {
+				t.Fatalf("multipart rejection error = %v; want ErrInvalidRequest", err)
+			}
+			if body.reads != 1 {
+				t.Fatalf("body reads = %d; rejected part was drained", body.reads)
+			}
+		})
+	}
+}
+
+func TestMultipartInitialMetadataHasIndependentLimit(t *testing.T) {
+	const boundary = "metadata-boundary"
+	prefix := "--" + boundary + "\r\nX-Fill: "
+	body := prefix + strings.Repeat("x", int(intake.RequestMetadataAllowance)+512-len(prefix))
+	authentication := &fakeAuth{authToken: func(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error) {
+		return authn.TokenPrincipal{}, nil
+	}}
+	uploads := &fakeIntake{}
+	r := multipartRequest(strings.NewReader(body), int64(len(body)), "multipart/form-data; boundary="+boundary, 1024)
+	result := serve(newHandler(t, authentication, uploads), r)
+	if result.Code != http.StatusRequestEntityTooLarge || len(uploads.rejections) != 1 || !errors.Is(uploads.rejections[0], intake.ErrFileTooLarge) {
+		t.Fatalf("response/rejections = %d/%#v body=%s; want metadata limit rejection", result.Code, uploads.rejections, result.Body.String())
+	}
+}
+
+func TestMultipartExtraPartHeaderProbeIsBounded(t *testing.T) {
+	const boundary = "probe-boundary"
+	first := "--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"file\"; filename=\"note.txt\"\r\n" +
+		"Content-Type: text/plain\r\n\r\n" +
+		"x\r\n--" + boundary + "\r\n"
+	body := &segmentedReader{segments: [][]byte{[]byte(first), []byte("Content-Disposition: form-data; name=\"file\"\r\n\r\nblocked")}}
+	requestSize := int64(len(first) + len(body.segments[1]))
+	r := multipartRequest(body, requestSize, "multipart/form-data; boundary="+boundary, 1)
+	_, _, _, payload, err := (&app{maxUpload: 1024}).uploadPayload(httptest.NewRecorder(), r, r.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatalf("uploadPayload() error = %v", err)
+	}
+	if _, err := io.ReadAll(payload); !errors.Is(err, intake.ErrInvalidRequest) {
+		t.Fatalf("extra part error = %v; want ErrInvalidRequest", err)
+	}
+	maximumProbe := len("\r\n--" + boundary + "--\r\n")
+	if body.afterFirst > maximumProbe {
+		t.Fatalf("extra part header bytes read = %d; want at most %d", body.afterFirst, maximumProbe)
+	}
+}
+
+func multipartUploadBody(t *testing.T, payload []byte, duplicate, unexpected bool) ([]byte, string) {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {`form-data; name="file"; filename="note.txt"`},
+		"Content-Type":        {"text/plain"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if duplicate {
+		part, err = writer.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {`form-data; name="file"; filename="second.txt"`},
+			"Content-Type":        {"text/plain"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = part.Write([]byte("second"))
+	}
+	if unexpected {
+		if err := writer.WriteField("description", "unexpected"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return body.Bytes(), writer.FormDataContentType()
+}
+
+func multipartRequest(body io.Reader, contentLength int64, contentType string, fileSize int64) *http.Request {
+	r := request(http.MethodPost, "/intakes", body)
+	r.ContentLength = contentLength
+	r.Header.Set("Content-Length", strconv.FormatInt(contentLength, 10))
+	r.Header.Set("Content-Type", contentType)
+	r.Header.Set("X-File-Size", strconv.FormatInt(fileSize, 10))
+	r.Header.Set("Authorization", "Bearer accepted")
+	return r
+}
+
+type countingReader struct {
+	reader  io.Reader
+	read    int64
+	maximum int
+}
+
+type failAfterFirstRead struct {
+	data  []byte
+	err   error
+	reads int
+}
+
+type segmentedReader struct {
+	segments   [][]byte
+	afterFirst int
+}
+
+func (r *segmentedReader) Read(buffer []byte) (int, error) {
+	for len(r.segments) > 0 && len(r.segments[0]) == 0 {
+		r.segments = r.segments[1:]
+	}
+	if len(r.segments) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(buffer, r.segments[0])
+	if len(r.segments) == 1 {
+		r.afterFirst += n
+	}
+	r.segments[0] = r.segments[0][n:]
+	return n, nil
+}
+
+func (r *failAfterFirstRead) Read(buffer []byte) (int, error) {
+	r.reads++
+	if r.reads > 1 {
+		return 0, r.err
+	}
+	return copy(buffer, r.data), nil
+}
+
+func (r *countingReader) Read(buffer []byte) (int, error) {
+	if r.maximum > 0 && len(buffer) > r.maximum {
+		buffer = buffer[:r.maximum]
+	}
+	n, err := r.reader.Read(buffer)
+	r.read += int64(n)
+	return n, err
 }
 
 func TestEveryIntakeUnauthorizedResponseChallengesBearer(t *testing.T) {
@@ -1098,7 +1485,7 @@ func TestGlobalRateLimitIncludesSuccessfulSessionAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 501; i++ {
-		r := request(http.MethodPost, "/auth/tokens", strings.NewReader(`{"name":"child","scopes":["upload"]}`))
+		r := request(http.MethodPost, "/auth/tokens", strings.NewReader(`{"name":"child","scopes":["upload"],"expires_at":"2030-01-02T03:04:05Z"}`))
 		r.RemoteAddr = net.JoinHostPort(fmt.Sprintf("2001:db8:%x::1", i), "1234")
 		r.Header.Set("Cookie", authn.SessionCookieName+"=session")
 		r.Header.Set("X-CSRF-Token", "csrf")

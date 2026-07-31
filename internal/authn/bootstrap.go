@@ -26,34 +26,55 @@ func (m *Manager) bootstrap(ctx context.Context, request BootstrapRequest, provi
 	if err := validateContext(ctx); err != nil {
 		return User{}, err
 	}
+	metadata, err := m.normalizeAuditMetadata(ctx, request.Audit)
+	if err != nil {
+		return User{}, err
+	}
 	if err := validateUsername(request.Username); err != nil {
+		if auditErr := m.RecordAuthenticationDenial(ctx, AuthenticationDenialRequest{Method: AuthMethodBootstrap, Reason: "bootstrap_request_rejected", Audit: metadata}); auditErr != nil {
+			return User{}, auditErr
+		}
 		return User{}, err
 	}
 	if err := validatePasswordInput(request.Password); err != nil {
-		return User{}, err
-	}
-	metadata, err := m.normalizeAuditMetadata(ctx, request.Audit)
-	if err != nil {
+		if auditErr := m.RecordAuthenticationDenial(ctx, AuthenticationDenialRequest{Method: AuthMethodBootstrap, Reason: "bootstrap_request_rejected", Audit: metadata}); auditErr != nil {
+			return User{}, auditErr
+		}
 		return User{}, err
 	}
 	m.bootstrapMu.Lock()
 	defer m.bootstrapMu.Unlock()
 	if m.bootstrapConsumed {
+		if err := m.RecordAuthenticationDenial(ctx, AuthenticationDenialRequest{Method: AuthMethodBootstrap, Reason: "bootstrap_already_complete", Audit: metadata}); err != nil {
+			return User{}, err
+		}
 		return User{}, ErrAlreadyInstalled
 	}
 	if network {
 		if len(providedSecret) < hmacKeyLength || len(providedSecret) > maxBootstrapSecret || len(m.bootstrapMAC) != 32 {
 			if state, stateErr := m.installState(ctx, m.db); stateErr == nil && state.InstalledAt != nil {
+				if err := m.RecordAuthenticationDenial(ctx, AuthenticationDenialRequest{Method: AuthMethodBootstrap, Reason: "bootstrap_already_complete", Audit: metadata}); err != nil {
+					return User{}, err
+				}
 				m.consumeBootstrapSecret()
 				return User{}, ErrAlreadyInstalled
+			}
+			if err := m.RecordAuthenticationDenial(ctx, AuthenticationDenialRequest{Method: AuthMethodBootstrap, Reason: "bootstrap_secret_rejected", Audit: metadata}); err != nil {
+				return User{}, err
 			}
 			return User{}, ErrBootstrapDenied
 		}
 		provided := keyedHMAC(m.keys.Audit, "bootstrap-config", providedSecret)
 		if subtle.ConstantTimeCompare(provided, m.bootstrapMAC) != 1 {
 			if state, stateErr := m.installState(ctx, m.db); stateErr == nil && state.InstalledAt != nil {
+				if err := m.RecordAuthenticationDenial(ctx, AuthenticationDenialRequest{Method: AuthMethodBootstrap, Reason: "bootstrap_already_complete", Audit: metadata}); err != nil {
+					return User{}, err
+				}
 				m.consumeBootstrapSecret()
 				return User{}, ErrAlreadyInstalled
+			}
+			if err := m.RecordAuthenticationDenial(ctx, AuthenticationDenialRequest{Method: AuthMethodBootstrap, Reason: "bootstrap_secret_rejected", Audit: metadata}); err != nil {
+				return User{}, err
 			}
 			return User{}, ErrBootstrapDenied
 		}
@@ -63,6 +84,17 @@ func (m *Manager) bootstrap(ctx context.Context, request BootstrapRequest, provi
 	m.usageMu.Lock()
 	defer m.usageMu.Unlock()
 	if state, stateErr := m.installState(ctx, m.db); stateErr == nil && state.InstalledAt != nil {
+		tx, txErr := m.db.BeginTx(ctx, nil)
+		if txErr != nil {
+			return User{}, ErrAudit
+		}
+		defer rollback(tx)
+		if err := m.appendDeniedAuthTx(ctx, tx, m.now(), AuthMethodBootstrap, "bootstrap", m.credentialPseudonym(nil), "bootstrap_already_complete", metadata); err != nil {
+			return User{}, err
+		}
+		if err := commit(tx); err != nil {
+			return User{}, err
+		}
 		m.consumeBootstrapSecret()
 		return User{}, ErrAlreadyInstalled
 	} else if stateErr != nil && stateErr != ErrNotInstalled {
@@ -96,6 +128,12 @@ func (m *Manager) bootstrap(ctx context.Context, request BootstrapRequest, provi
 		return User{}, ErrInternal
 	}
 	if changed != 1 {
+		if err := m.appendDeniedAuthTx(ctx, tx, now, AuthMethodBootstrap, "bootstrap", m.credentialPseudonym(nil), "bootstrap_already_complete", metadata); err != nil {
+			return User{}, err
+		}
+		if err := commit(tx); err != nil {
+			return User{}, err
+		}
 		m.consumeBootstrapSecret()
 		return User{}, ErrAlreadyInstalled
 	}

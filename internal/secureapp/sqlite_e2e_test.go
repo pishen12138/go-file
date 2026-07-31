@@ -169,9 +169,10 @@ func TestSQLiteHTTPAuditAppendFailureRollsBack(t *testing.T) {
 	})
 
 	create := integrationJSONRequest(t, http.MethodPost, "/auth/tokens", struct {
-		Name   string        `json:"name"`
-		Scopes []authn.Scope `json:"scopes"`
-	}{Name: "must-roll-back", Scopes: []authn.Scope{authn.ScopeUpload}})
+		Name      string        `json:"name"`
+		Scopes    []authn.Scope `json:"scopes"`
+		ExpiresAt time.Time     `json:"expires_at"`
+	}{Name: "must-roll-back", Scopes: []authn.Scope{authn.ScopeUpload}, ExpiresAt: sqliteIntegrationTokenExpiry()})
 	addIntegrationBrowserHeaders(create)
 	create.AddCookie(&session.cookie)
 	create.Header.Set("X-CSRF-Token", session.csrf)
@@ -444,9 +445,10 @@ func verifySessionRotation(t *testing.T, db *sql.DB, session integrationBrowserS
 func createSQLiteIntegrationToken(t *testing.T, stack sqliteIntegrationStack, session integrationBrowserSession) integrationToken {
 	t.Helper()
 	create := integrationJSONRequest(t, http.MethodPost, "/auth/tokens", struct {
-		Name   string        `json:"name"`
-		Scopes []authn.Scope `json:"scopes"`
-	}{Name: "secureapp-e2e", Scopes: []authn.Scope{authn.ScopeUpload}})
+		Name      string        `json:"name"`
+		Scopes    []authn.Scope `json:"scopes"`
+		ExpiresAt time.Time     `json:"expires_at"`
+	}{Name: "secureapp-e2e", Scopes: []authn.Scope{authn.ScopeUpload}, ExpiresAt: sqliteIntegrationTokenExpiry()})
 	addIntegrationBrowserHeaders(create)
 	create.AddCookie(&session.cookie)
 	create.Header.Set("X-CSRF-Token", session.csrf)
@@ -476,9 +478,10 @@ func createSQLiteIntegrationToken(t *testing.T, stack sqliteIntegrationStack, se
 func verifyBearerCannotManageSQLiteTokens(t *testing.T, stack sqliteIntegrationStack, rawToken string, tokenID int64) {
 	t.Helper()
 	create := integrationJSONRequest(t, http.MethodPost, "/auth/tokens", struct {
-		Name   string        `json:"name"`
-		Scopes []authn.Scope `json:"scopes"`
-	}{Name: "secureapp-bearer-child", Scopes: []authn.Scope{authn.ScopeUpload}})
+		Name      string        `json:"name"`
+		Scopes    []authn.Scope `json:"scopes"`
+		ExpiresAt time.Time     `json:"expires_at"`
+	}{Name: "secureapp-bearer-child", Scopes: []authn.Scope{authn.ScopeUpload}, ExpiresAt: sqliteIntegrationTokenExpiry()})
 	create.Header.Set("Authorization", "Bearer "+rawToken)
 	result := serve(stack.handler, create)
 	requireIntegrationStatus(t, "bearer token creation", result, http.StatusUnauthorized)
@@ -552,17 +555,17 @@ func verifyCommittedSQLiteUpload(t *testing.T, stack sqliteIntegrationStack, upl
 	}
 
 	var filename, contentType, status string
-	var expectedSize, receivedSize, reservedBytes int64
+	var expectedSize, receivedSize, reservedBytes, artifactExpected int64
 	var storedSHA []byte
 	var releasedAt sql.NullInt64
-	err = stack.db.QueryRow(`SELECT i.original_filename, i.content_type, i.expected_size, i.received_size, i.content_sha256, i.status, q.reserved_bytes, q.released_at FROM m1_upload_intakes i JOIN m1_quota_reservations q ON q.intake_id = i.id WHERE i.storage_key = ?`, upload.StorageKey).
-		Scan(&filename, &contentType, &expectedSize, &receivedSize, &storedSHA, &status, &reservedBytes, &releasedAt)
+	err = stack.db.QueryRow(`SELECT i.original_filename, i.content_type, i.expected_size, i.received_size, i.content_sha256, i.status, i.artifact_expected, q.reserved_bytes, q.released_at FROM m1_upload_intakes i JOIN m1_quota_reservations q ON q.intake_id = i.id WHERE i.storage_key = ?`, upload.StorageKey).
+		Scan(&filename, &contentType, &expectedSize, &receivedSize, &storedSHA, &status, &artifactExpected, &reservedBytes, &releasedAt)
 	if err != nil {
 		t.Fatalf("read staged intake and quota state: %v", err)
 	}
 	wantSHA := sha256.Sum256(payload)
-	if filename != upload.OriginalFilename || contentType != "text/plain" || status != "staged" || expectedSize != int64(len(payload)) || receivedSize != int64(len(payload)) || reservedBytes != int64(len(payload)) || !releasedAt.Valid || !bytes.Equal(storedSHA, wantSHA[:]) {
-		t.Fatalf("staged SQL state mismatch: filename=%q content_type=%q status=%q expected=%d received=%d reserved=%d released=%v checksum_valid=%v", filename, contentType, status, expectedSize, receivedSize, reservedBytes, releasedAt.Valid, bytes.Equal(storedSHA, wantSHA[:]))
+	if filename != upload.OriginalFilename || contentType != "text/plain" || status != "staged" || artifactExpected != 1 || expectedSize != int64(len(payload)) || receivedSize != int64(len(payload)) || reservedBytes != int64(len(payload)) || !releasedAt.Valid || !bytes.Equal(storedSHA, wantSHA[:]) {
+		t.Fatalf("staged SQL state mismatch: filename=%q content_type=%q status=%q artifact_expected=%d expected=%d received=%d reserved=%d released=%v checksum_valid=%v", filename, contentType, status, artifactExpected, expectedSize, receivedSize, reservedBytes, releasedAt.Valid, bytes.Equal(storedSHA, wantSHA[:]))
 	}
 	var committedAudits int64
 	var auditResult, authMethod, auditSource string
@@ -602,12 +605,16 @@ func verifyCrossManagerActorRejection(t *testing.T, stack sqliteIntegrationStack
 		t.Fatalf("authenticate actor for cross-manager test: %v", err)
 	}
 	_, err = stack.foreignManager.CreateToken(context.Background(), principal.Actor, authn.CreateTokenRequest{
-		Name: "foreign-actor-must-fail", Scopes: []authn.Scope{authn.ScopeUpload},
+		Name: "foreign-actor-must-fail", Scopes: []authn.Scope{authn.ScopeUpload}, ExpiresAt: sqliteIntegrationTokenExpiry(),
 		Audit: authn.AuditMetadata{RequestID: "secureapp-cross-manager", Source: authn.SourceWeb},
 	})
 	if !errors.Is(err, authn.ErrUnauthenticated) {
 		t.Fatalf("cross-manager CreateToken() error = %v, want ErrUnauthenticated", err)
 	}
+}
+
+func sqliteIntegrationTokenExpiry() time.Time {
+	return time.Date(2026, 7, 27, 12, 0, 0, 0, time.UTC)
 }
 
 func verifyAbsentSQLiteIntegrationRoutes(t *testing.T, handler http.Handler) {

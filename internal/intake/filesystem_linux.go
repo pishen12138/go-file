@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -40,7 +41,7 @@ func platformCapacity(root, tempDir string) (Capacity, error) {
 }
 
 func openExclusivePrivate(path string) (*os.File, error) {
-	fd, err := unix.Open(path, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -55,8 +56,258 @@ func openPrivateForVerification(path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-func renameExclusive(source, target string) error {
-	return unix.Renameat2(unix.AT_FDCWD, source, unix.AT_FDCWD, target, unix.RENAME_NOREPLACE)
+func openPrivateRoot(path string) (*privateDirectory, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	directory := &privateDirectory{path: path, file: os.NewFile(uintptr(fd), path), beforeRemove: func() {}}
+	if err := directory.VerifyPath(); err != nil {
+		_ = directory.Close()
+		return nil, err
+	}
+	return directory, nil
+}
+
+func securePrivateDirectory(file *os.File) error {
+	if err := validatePrivateDirectoryOwner(file); err != nil {
+		return err
+	}
+	return file.Chmod(0700)
+}
+
+func openPrivateDirectory(root *os.File, path, name string) (*privateDirectory, error) {
+	if err := validatePrivateEntryName(name); err != nil {
+		return nil, err
+	}
+	how := &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
+	}
+	fd, err := unix.Openat2(int(root.Fd()), name, how)
+	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) {
+		fd, err = unix.Openat(int(root.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	}
+	if err != nil {
+		return nil, err
+	}
+	directory := &privateDirectory{path: path, file: os.NewFile(uintptr(fd), path), beforeRemove: func() {}}
+	if err := directory.VerifyPath(); err != nil {
+		_ = directory.Close()
+		return nil, err
+	}
+	return directory, nil
+}
+
+func (d *privateDirectory) OpenExclusive(name string) (*os.File, error) {
+	if err := validatePrivateEntryName(name); err != nil {
+		return nil, err
+	}
+	fd, err := unix.Openat(int(d.file.Fd()), name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func (d *privateDirectory) OpenForVerification(name string) (*os.File, error) {
+	if err := validatePrivateEntryName(name); err != nil {
+		return nil, err
+	}
+	fd, err := unix.Openat(int(d.file.Fd()), name, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func (d *privateDirectory) OpenForInspection(name string) (*os.File, error) {
+	if err := validatePrivateEntryName(name); err != nil {
+		return nil, err
+	}
+	fd, err := unix.Openat(int(d.file.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func (d *privateDirectory) OpenReader() (*os.File, error) {
+	fd, err := unix.Openat(int(d.file.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), d.path), nil
+}
+
+func (d *privateDirectory) Remove(name string) error {
+	if err := validatePrivateEntryName(name); err != nil {
+		return err
+	}
+	return unix.Unlinkat(int(d.file.Fd()), name, 0)
+}
+
+func (d *privateDirectory) Sync() (Durability, error) {
+	if err := d.file.Sync(); err != nil {
+		return "", err
+	}
+	return DurabilityFileAndDirectorySynced, nil
+}
+
+func (d *privateDirectory) VerifyPath() error {
+	pathInfo, err := os.Lstat(d.path)
+	if err != nil {
+		return err
+	}
+	handleInfo, err := d.file.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(pathInfo, handleInfo) {
+		return fmt.Errorf("%w: private directory identity changed", ErrUnsafeStorage)
+	}
+	if pathInfo.Mode().Perm() != 0700 {
+		return fmt.Errorf("%w: private directory mode is %04o, want 0700", ErrUnsafeStorage, pathInfo.Mode().Perm())
+	}
+	return validatePrivateDirectoryOwner(d.file)
+}
+
+func (d *privateDirectory) Close() error {
+	if d == nil || d.file == nil {
+		return nil
+	}
+	var guardErr error
+	if d.guard != nil {
+		guardErr = d.guard.Close()
+	}
+	return errors.Join(guardErr, d.file.Close())
+}
+
+func verifyPrivateEntryIdentity(directory *privateDirectory, name string, file *os.File) error {
+	current, err := directory.OpenForVerification(name)
+	if err != nil {
+		return err
+	}
+	defer current.Close()
+	expectedInfo, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	currentInfo, err := current.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(expectedInfo, currentInfo) {
+		return fmt.Errorf("%w: private entry identity changed", ErrUnsafeStorage)
+	}
+	return nil
+}
+
+func removeVerifiedPrivateFile(directory *privateDirectory, name string, file *os.File) error {
+	if err := verifyPrivateEntryIdentity(directory, name, file); err != nil {
+		return err
+	}
+	directory.beforeRemove()
+	if err := verifyPrivateEntryIdentity(directory, name, file); err != nil {
+		return err
+	}
+	if strings.HasSuffix(name, removalSuffix) {
+		if err := directory.Remove(name); err != nil {
+			return err
+		}
+		return verifyPrivateFileUnlinked(file)
+	}
+	removing := privateRemovalName(name)
+	if err := unix.Renameat2(int(directory.file.Fd()), name, int(directory.file.Fd()), removing, unix.RENAME_NOREPLACE); err != nil {
+		return err
+	}
+	if err := verifyPrivateEntryIdentity(directory, removing, file); err != nil {
+		restoreErr := unix.Renameat2(int(directory.file.Fd()), removing, int(directory.file.Fd()), name, unix.RENAME_NOREPLACE)
+		if restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("restore changed cleanup target: %w", restoreErr))
+		}
+		return err
+	}
+	if err := directory.Remove(removing); err != nil {
+		return err
+	}
+	return verifyPrivateFileUnlinked(file)
+}
+
+func verifyPrivateFileUnlinked(file *os.File) error {
+	var stat unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
+		return err
+	}
+	if stat.Nlink != 0 {
+		return fmt.Errorf("%w: quarantined cleanup target remains linked", ErrUnsafeStorage)
+	}
+	return nil
+}
+
+func capturePrivateFileState(file *os.File) (privateFileState, error) {
+	var stat unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
+		return privateFileState{}, err
+	}
+	return privateFileState{values: [8]uint64{
+		stat.Dev,
+		stat.Ino,
+		uint64(stat.Size),
+		uint64(stat.Mtim.Sec),
+		uint64(stat.Mtim.Nsec),
+		uint64(stat.Ctim.Sec),
+		uint64(stat.Ctim.Nsec),
+		uint64(stat.Nlink),
+	}}, nil
+}
+
+func capturePrivateFileIdentity(file *os.File) (privateFileIdentity, error) {
+	var stat unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
+		return privateFileIdentity{}, err
+	}
+	return privateFileIdentity{values: [3]uint64{stat.Dev, stat.Ino}}, nil
+}
+
+func retainPrivateArtifact(file *os.File, artifactID string) (*privateArtifactGuard, error) {
+	if err := verifyPrivateArtifact(file, artifactID); err != nil {
+		return nil, err
+	}
+	return &privateArtifactGuard{}, nil
+}
+
+func bindAndRetainPrivateArtifact(file *os.File, artifactID string) (*privateArtifactGuard, error) {
+	if err := bindPrivateArtifact(file, artifactID); err != nil {
+		return nil, err
+	}
+	return retainPrivateArtifact(file, artifactID)
+}
+
+func restrictPrivateFile(file *os.File) (*os.File, error) { return file, nil }
+func lockPrivatePayload(*os.File) error                   { return nil }
+
+func verifyRetainedPrivateArtifact(file *os.File, _ *privateArtifactGuard, artifactID string) error {
+	return verifyPrivateArtifact(file, artifactID)
+}
+
+func syncVerifiedPrivateFile(file *os.File) error { return file.Sync() }
+
+func renameExclusive(source *privateDirectory, sourceName string, target *privateDirectory, targetName string) error {
+	if err := validatePrivateEntryName(sourceName); err != nil {
+		return err
+	}
+	if err := validatePrivateEntryName(targetName); err != nil {
+		return err
+	}
+	return unix.Renameat2(int(source.file.Fd()), sourceName, int(target.file.Fd()), targetName, unix.RENAME_NOREPLACE)
+}
+
+func renameRetainedExclusive(file *os.File, source *privateDirectory, sourceName string, target *privateDirectory, targetName string) error {
+	if err := verifyPrivateEntryIdentity(source, sourceName, file); err != nil {
+		return err
+	}
+	return renameExclusive(source, sourceName, target, targetName)
 }
 
 func isExclusiveRenameConflict(err error) bool { return errors.Is(err, unix.EEXIST) }
@@ -75,6 +326,20 @@ func validatePlacementDirectories(tempDir, stagedDir string) error {
 	return nil
 }
 
+func validatePlacementDirectoryHandles(tempDir, stagedDir *privateDirectory) error {
+	var temp, staged unix.Stat_t
+	if err := unix.Fstat(int(tempDir.file.Fd()), &temp); err != nil {
+		return err
+	}
+	if err := unix.Fstat(int(stagedDir.file.Fd()), &staged); err != nil {
+		return err
+	}
+	if temp.Dev != staged.Dev {
+		return fmt.Errorf("%w: retained temp and staged directories are on different filesystems", ErrUnsafeStorage)
+	}
+	return nil
+}
+
 func bindPrivateArtifact(file *os.File, artifactID string) error {
 	return unix.Fsetxattr(int(file.Fd()), artifactAttributeName, []byte(artifactID), 0)
 }
@@ -89,9 +354,21 @@ func verifyPrivateArtifact(file *os.File, artifactID string) error {
 		return fmt.Errorf("%w: read artifact identity: %v", ErrUnsafeStorage, err)
 	}
 	if count != len(artifactID) || !bytes.Equal(value[:count], []byte(artifactID)) {
-		return fmt.Errorf("%w: artifact identity mismatch", ErrUnsafeStorage)
+		return fmt.Errorf("%w: %w", ErrUnsafeStorage, errArtifactIdentityInvalid)
 	}
 	return nil
+}
+
+func privateArtifactMatches(file *os.File, artifactID string) (bool, error) {
+	value := make([]byte, len(artifactID)+1)
+	count, err := unix.Fgetxattr(int(file.Fd()), artifactAttributeName, value)
+	if errors.Is(err, unix.ENODATA) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return count == len(artifactID) && bytes.Equal(value[:count], []byte(artifactID)), nil
 }
 
 func acquireRootLease(root string) (*os.File, error) {
@@ -191,6 +468,21 @@ func validatePrivatePathOwner(path string, directory bool) error {
 	}
 	return nil
 }
+
+func securePrivatePath(string, bool) error { return nil }
+
+func makePrivateDirectoryPlatform(path string) (bool, error) {
+	if err := os.Mkdir(path, 0700); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func recoverableUnboundArtifactError(err error) bool {
+	return errors.Is(err, errArtifactIdentityMissing)
+}
+
+func securePrivateFile(file *os.File) error { return validatePrivateFileOwner(file) }
 
 func validatePrivateFileOwner(file *os.File) error {
 	var stat unix.Stat_t

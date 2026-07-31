@@ -66,7 +66,7 @@ var expectedMySQLColumns = map[string][]mysqlColumnSpec{
 	"m1_api_tokens": {
 		mysqlIdentityColumn("id"), mysqlColumn("lookup_id", "varbinary(64)", false), mysqlColumn("secret_hmac", "varbinary(64)", false),
 		mysqlColumn("key_id", "varchar(191)", false), mysqlColumn("user_id", "bigint", false), mysqlColumn("auth_version", "bigint", false),
-		mysqlColumn("name", "varchar(255)", false), mysqlColumn("scopes", "text", false), mysqlColumn("expires_at", "bigint", true),
+		mysqlColumn("name", "varchar(255)", false), mysqlColumn("scopes", "text", false), mysqlColumn("expires_at", "bigint", false),
 		mysqlColumn("revoked_at", "bigint", true), mysqlColumn("last_used_at", "bigint", true), mysqlColumn("created_at", "bigint", false),
 	},
 	"m1_audit_head": {
@@ -85,7 +85,7 @@ var expectedMySQLColumns = map[string][]mysqlColumnSpec{
 		mysqlColumn("original_filename", "varchar(1024)", false), mysqlASCIIColumn("storage_key", "char(64)"), mysqlASCIIColumn("artifact_id", "char(64)"),
 		mysqlColumn("content_type", "varchar(255)", false), mysqlColumn("expected_size", "bigint unsigned", false), mysqlDefaultColumn("received_size", "bigint unsigned", "0"),
 		mysqlColumn("content_sha256", "varbinary(64)", true), mysqlDefaultASCIIColumn("status", "enum('failed','reserved','staged')", "failed"), mysqlColumn("expires_at", "bigint", true),
-		mysqlColumn("created_at", "bigint", false), mysqlColumn("updated_at", "bigint", false),
+		mysqlColumn("created_at", "bigint", false), mysqlColumn("updated_at", "bigint", false), mysqlDefaultASCIIColumn("artifact_expected", "enum('0','1')", "0"), mysqlNullableASCIIColumn("artifact_identity", "char(48)"),
 	},
 	"m1_quota_reservations": {
 		mysqlIdentityColumn("id"), mysqlColumn("intake_id", "bigint", false), mysqlColumn("user_id", "bigint", true),

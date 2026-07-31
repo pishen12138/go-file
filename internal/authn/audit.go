@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"strconv"
@@ -52,6 +53,7 @@ var auditReasonCodes = map[string]bool{
 	"password_verified":                    true,
 	"password_changed_credentials_revoked": true,
 	"password_reset_required":              true,
+	"parser_limit":                         true,
 	"payload_io":                           true,
 	"placement_failure":                    true,
 	"preauth_rejected":                     true,
@@ -71,6 +73,17 @@ var auditReasonCodes = map[string]bool{
 	"user_disabled":                        true,
 	"administrator_demoted":                true,
 	"administrator_reset_password":         true,
+	"ambiguous_credentials":                true,
+	"authentication_method_rejected":       true,
+	"bootstrap_already_complete":           true,
+	"bootstrap_request_rejected":           true,
+	"bootstrap_secret_rejected":            true,
+	"credentials_missing":                  true,
+	"csrf_rejected":                        true,
+	"origin_rejected":                      true,
+	"ordinary_user_created":                true,
+	"user_enabled":                         true,
+	"user_promoted":                        true,
 	"verification_failure":                 true,
 }
 
@@ -123,11 +136,12 @@ func (m *Manager) appendActorAudit(ctx context.Context, actor Actor, metadata Au
 func (m *Manager) appendAuditTx(ctx context.Context, tx *sql.Tx, now time.Time, record auditRecord) error {
 	var lastID int64
 	var previousHash, anchor []byte
-	query := `SELECT last_event_id, last_event_hash, anchor_hmac FROM m1_audit_head WHERE id = 1`
+	var installed sql.NullInt64
+	query := `SELECT h.last_event_id, h.last_event_hash, h.anchor_hmac, i.installed_at FROM m1_audit_head h JOIN m1_install_state i ON i.id = h.id WHERE h.id = 1`
 	if m.dialect == migrate.MySQL {
 		query += ` FOR UPDATE`
 	}
-	if err := tx.QueryRowContext(ctx, query).Scan(&lastID, &previousHash, &anchor); err == sql.ErrNoRows {
+	if err := tx.QueryRowContext(ctx, query).Scan(&lastID, &previousHash, &anchor, &installed); err == sql.ErrNoRows {
 		return ErrAuditIntegrity
 	} else if err != nil {
 		return ErrAudit
@@ -137,7 +151,7 @@ func (m *Manager) appendAuditTx(ctx context.Context, tx *sql.Tx, now time.Time, 
 	}
 	// Appends authenticate the anchored tail in constant work. Startup and the
 	// explicit verifier remain responsible for checking the complete history.
-	if err := m.verifyAuditAppendTailTx(ctx, tx, lastID, previousHash, record); err != nil {
+	if err := m.verifyAuditAppendTailTx(ctx, tx, lastID, previousHash, installed.Valid, record); err != nil {
 		return err
 	}
 	eventID := lastID + 1
@@ -170,9 +184,12 @@ func (m *Manager) appendAuditTx(ctx context.Context, tx *sql.Tx, now time.Time, 
 	return nil
 }
 
-func (m *Manager) verifyAuditAppendTailTx(ctx context.Context, tx *sql.Tx, headID int64, headHash []byte, record auditRecord) error {
+func (m *Manager) verifyAuditAppendTailTx(ctx context.Context, tx *sql.Tx, headID int64, headHash []byte, installed bool, record auditRecord) error {
 	if headID == 0 {
-		if !allZero(headHash) || record.AuthMethod != AuthMethodBootstrap || record.Event.Action != "install.bootstrap" {
+		if !allZero(headHash) || record.Event.Action != "install.bootstrap" && !preinstallBootstrapDenial(record) {
+			return ErrAuditIntegrity
+		}
+		if installed && preinstallBootstrapDenial(record) {
 			return ErrAuditIntegrity
 		}
 		var eventID int64
@@ -194,7 +211,25 @@ func (m *Manager) verifyAuditAppendTailTx(ctx context.Context, tx *sql.Tx, headI
 	if eventID != headID || subtle.ConstantTimeCompare(eventHash, headHash) != 1 {
 		return ErrAuditIntegrity
 	}
+	if !installed {
+		if record.Event.Action != "install.bootstrap" && !preinstallBootstrapDenial(record) {
+			return ErrAuditIntegrity
+		}
+		return nil
+	}
+	if record.Event.Action == "install.bootstrap" {
+		var bootstrapEvents int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE action = 'install.bootstrap'`).Scan(&bootstrapEvents); err != nil || bootstrapEvents != 0 {
+			return ErrAuditIntegrity
+		}
+	}
 	return nil
+}
+
+func preinstallBootstrapDenial(record auditRecord) bool {
+	return record.AuthMethod == AuthMethodBootstrap && record.ActorUserID == nil && record.Event.TargetType == "bootstrap" &&
+		record.Event.Action == "auth.denied" && record.Event.Result == "denied" &&
+		auditReasonIn(record.Event.Reason, "bootstrap_request_rejected", "bootstrap_secret_rejected")
 }
 
 func (m *Manager) initializeAuditHead(ctx context.Context, tx *sql.Tx, now time.Time) error {
@@ -233,6 +268,14 @@ func (m *Manager) verifyAuditPresence(ctx context.Context, query rowQueryer) err
 }
 
 func canonicalAuditEvent(eventID int64, now time.Time, record auditRecord) (storedAuditEvent, []byte, []byte, []byte, error) {
+	return canonicalAuditEventWithHistory(eventID, now, record, false)
+}
+
+func canonicalHistoricalAuditEvent(eventID int64, now time.Time, record auditRecord) (storedAuditEvent, []byte, []byte, []byte, error) {
+	return canonicalAuditEventWithHistory(eventID, now, record, true)
+}
+
+func canonicalAuditEventWithHistory(eventID int64, now time.Time, record auditRecord, historical bool) (storedAuditEvent, []byte, []byte, []byte, error) {
 	event := record.Event
 	if eventID <= 0 || (record.ActorUserID != nil && *record.ActorUserID <= 0) {
 		return storedAuditEvent{}, nil, nil, nil, ErrInvalidAuditEvent
@@ -270,7 +313,9 @@ func canonicalAuditEvent(eventID int64, now time.Time, record auditRecord) (stor
 		return storedAuditEvent{}, nil, nil, nil, err
 	}
 	if err := validateAuditSchema(record); err != nil {
-		return storedAuditEvent{}, nil, nil, nil, err
+		if !historical || validateLegacyHistoricalAuditSchema(record) != nil {
+			return storedAuditEvent{}, nil, nil, nil, err
+		}
 	}
 	if event.Before == nil {
 		event.Before = map[string]interface{}{}
@@ -345,20 +390,25 @@ func validateAuditSchema(record auditRecord) error {
 	case "auth.denied":
 		methodOK := (event.TargetType == "login" && record.AuthMethod == AuthMethodPassword && auditReasonIn(event.Reason, "preauth_rejected", "credentials_rejected")) ||
 			(event.TargetType == "session" && record.AuthMethod == AuthMethodSession && event.Reason == "credential_rejected") ||
-			(event.TargetType == "api_token" && record.AuthMethod == AuthMethodAPIToken && auditReasonIn(event.Reason, "credential_rejected", "scope_rejected"))
+			(event.TargetType == "api_token" && record.AuthMethod == AuthMethodAPIToken && auditReasonIn(event.Reason, "credential_rejected", "scope_rejected")) ||
+			(event.TargetType == "bootstrap" && record.AuthMethod == AuthMethodBootstrap && auditReasonIn(event.Reason, "bootstrap_request_rejected", "bootstrap_secret_rejected", "bootstrap_already_complete")) ||
+			(event.TargetType == "login" && record.AuthMethod == AuthMethodPassword && auditReasonIn(event.Reason, "ambiguous_credentials", "credentials_missing", "csrf_rejected", "origin_rejected")) ||
+			(event.TargetType == "session" && record.AuthMethod == AuthMethodSession && auditReasonIn(event.Reason, "ambiguous_credentials", "authentication_method_rejected", "credentials_missing", "csrf_rejected", "origin_rejected")) ||
+			(event.TargetType == "api_token" && record.AuthMethod == AuthMethodAPIToken && auditReasonIn(event.Reason, "ambiguous_credentials", "authentication_method_rejected"))
 		valid = event.Result == "denied" && record.ActorUserID == nil && methodOK && validLowerHex(event.TargetID, 64) &&
 			auditExactFields(event.Before) && auditExactFields(event.After)
 
 	case "token.create":
 		userID, userOK := auditIntegerField(event.After, "user_id")
 		authVersion, authOK := auditIntegerField(event.After, "auth_version")
+		expiresAt, expiresOK := auditIntegerField(event.After, "expires_at")
 		scopes, scopesOK := auditStringField(event.After, "scopes")
 		_, scopeErr := parseScopes(scopes)
 		_, targetOK := auditPositiveDecimal(event.TargetID)
 		valid = event.TargetType == "api_token" && event.Result == "success" && event.Reason == "api_token_created" &&
 			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && *record.ActorUserID == userID && targetOK &&
-			auditExactFields(event.Before) && auditExactFields(event.After, "scopes", "user_id", "auth_version") &&
-			userOK && userID > 0 && authOK && authVersion > 0 && scopesOK && scopeErr == nil
+			auditExactFields(event.Before) && auditExactFields(event.After, "scopes", "user_id", "auth_version", "expires_at") &&
+			userOK && userID > 0 && authOK && authVersion > 0 && expiresOK && expiresAt > 0 && scopesOK && scopeErr == nil
 
 	case "token.revoke":
 		beforeRevoked, beforeRevokedOK := auditBoolField(event.Before, "revoked")
@@ -394,7 +444,14 @@ func validateAuditSchema(record auditRecord) error {
 			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && targetOK && oldOK && newOK &&
 			newState.authVersion == oldState.authVersion+1 && !newState.resetRequired && newState.status == oldState.status && newState.username == oldState.username
 
-	case "credentials.revoke", "user.disable", "user.demote", "user.password_reset.require":
+	case "user.create":
+		newState, newOK := readAuditUserState(event.After)
+		targetID, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "user" && event.Result == "success" && event.Reason == "ordinary_user_created" &&
+			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && targetOK && targetID > 0 && auditExactFields(event.Before) && newOK &&
+			newState.authVersion == 1 && !newState.resetRequired && newState.role == RoleUser && newState.status == UserStatusActive
+
+	case "credentials.revoke", "user.enable", "user.disable", "user.promote", "user.demote", "user.password_reset.require":
 		oldState, oldOK := readAuditUserState(event.Before)
 		newState, newOK := readAuditUserState(event.After)
 		_, targetOK := auditPositiveDecimal(event.TargetID)
@@ -404,8 +461,12 @@ func validateAuditSchema(record auditRecord) error {
 			transitionOK = transitionOK && event.Reason == "credentials_revoked" && newState.resetRequired == oldState.resetRequired && newState.role == oldState.role && newState.status == oldState.status
 		case "user.disable":
 			transitionOK = transitionOK && event.Reason == "user_disabled" && oldState.status != UserStatusDisabled && newState.status == UserStatusDisabled && newState.resetRequired == oldState.resetRequired && newState.role == oldState.role
+		case "user.enable":
+			transitionOK = transitionOK && event.Reason == "user_enabled" && oldState.status == UserStatusDisabled && newState.status == UserStatusActive && newState.resetRequired == oldState.resetRequired && newState.role == oldState.role
 		case "user.demote":
 			transitionOK = transitionOK && event.Reason == "administrator_demoted" && oldState.role == RoleAdmin && newState.role == RoleUser && newState.resetRequired == oldState.resetRequired && newState.status == oldState.status
+		case "user.promote":
+			transitionOK = transitionOK && event.Reason == "user_promoted" && oldState.role == RoleUser && newState.role == RoleAdmin && newState.resetRequired == oldState.resetRequired && newState.status == oldState.status
 		case "user.password_reset.require":
 			transitionOK = transitionOK && event.Reason == "password_reset_required" && !oldState.resetRequired && newState.resetRequired && newState.role == oldState.role && newState.status == oldState.status
 		}
@@ -439,9 +500,12 @@ func validateAuditSchema(record auditRecord) error {
 	case "upload.failed":
 		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
 		storageKey, storageOK := auditStringField(event.After, "storage_key")
+		artifactExpected, expectedOK := auditBoolField(event.Before, "artifact_expected")
+		artifactIdentity, identityOK := auditStringField(event.Before, "artifact_identity")
+		cleanupPending, cleanupOK := auditBoolField(event.After, "cleanup_pending")
 		valid = event.TargetType == "upload" && event.Result == "failure" && auditUploadFailureReason(event.Reason) && auditUploadActor(record, ownerID) &&
-			validLowerHex(event.TargetID, 64) && auditExactFields(event.Before) && auditExactFields(event.After, "owner_id", "storage_key") &&
-			ownerOK && ownerID > 0 && storageOK && storageKey == event.TargetID
+			validLowerHex(event.TargetID, 64) && auditExactFields(event.Before, "artifact_expected", "artifact_identity") && auditExactFields(event.After, "cleanup_pending", "owner_id", "storage_key") &&
+			ownerOK && ownerID > 0 && storageOK && storageKey == event.TargetID && expectedOK && identityOK && (artifactIdentity == "" || validLowerHex(artifactIdentity, 48)) && cleanupOK && (!cleanupPending || artifactExpected)
 
 	case "upload.rejected":
 		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
@@ -453,6 +517,35 @@ func validateAuditSchema(record auditRecord) error {
 		valid = event.TargetType == "upload" && event.Result == "success" && event.Reason == "interrupted_upload_rolled_back" &&
 			record.AuthMethod == AuthMethodSystem && record.Metadata.Source == SourceSystem && validLowerHex(event.TargetID, 64) &&
 			auditExactFields(event.Before) && auditExactFields(event.After)
+	}
+	if !valid {
+		return ErrInvalidAuditEvent
+	}
+	return nil
+}
+
+// validateLegacyHistoricalAuditSchema recognizes only schemas emitted by an
+// earlier release. It is never used when appending a new event.
+func validateLegacyHistoricalAuditSchema(record auditRecord) error {
+	event := record.Event
+	valid := false
+	switch event.Action {
+	case "token.create":
+		userID, userOK := auditIntegerField(event.After, "user_id")
+		authVersion, authOK := auditIntegerField(event.After, "auth_version")
+		scopes, scopesOK := auditStringField(event.After, "scopes")
+		_, scopeErr := parseScopes(scopes)
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "api_token" && event.Result == "success" && event.Reason == "api_token_created" &&
+			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && *record.ActorUserID == userID && targetOK &&
+			auditExactFields(event.Before) && auditExactFields(event.After, "scopes", "user_id", "auth_version") &&
+			userOK && userID > 0 && authOK && authVersion > 0 && scopesOK && scopeErr == nil
+	case "upload.failed":
+		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
+		storageKey, storageOK := auditStringField(event.After, "storage_key")
+		valid = event.TargetType == "upload" && event.Result == "failure" && auditUploadFailureReason(event.Reason) && auditUploadActor(record, ownerID) &&
+			validLowerHex(event.TargetID, 64) && auditExactFields(event.Before) && auditExactFields(event.After, "owner_id", "storage_key") &&
+			ownerOK && ownerID > 0 && storageOK && storageKey == event.TargetID
 	}
 	if !valid {
 		return ErrInvalidAuditEvent
@@ -598,7 +691,7 @@ func auditUploadActor(record auditRecord, ownerID int64) bool {
 }
 
 func auditUploadFailureReason(value string) bool {
-	return auditReasonIn(value, "unauthenticated", "concurrency_limit", "capacity_limit", "file_too_large", "expected_size_required", "size_mismatch", "active_content", "type_mismatch", "unsafe_storage", "placement_failure", "verification_failure", "payload_io", "store_failure", "invalid_request", "request_failed")
+	return auditReasonIn(value, "unauthenticated", "concurrency_limit", "capacity_limit", "file_too_large", "expected_size_required", "size_mismatch", "active_content", "type_mismatch", "parser_limit", "unsafe_storage", "placement_failure", "verification_failure", "payload_io", "store_failure", "invalid_request", "request_failed")
 }
 
 type auditValueBudget struct{ remaining int }
@@ -739,13 +832,98 @@ func (m *Manager) VerifyAuditChain(ctx context.Context) (int64, error) {
 			return 0, nil
 		}
 	}
-	if err != nil || !installed.Valid || headID == 0 || len(headHash) != 32 || len(anchor) != 32 || subtle.ConstantTimeCompare(anchor, m.auditAnchor(headID, headHash)) != 1 {
+	if err != nil || headID < 0 || len(headHash) != 32 || len(anchor) != 32 || subtle.ConstantTimeCompare(anchor, m.auditAnchor(headID, headHash)) != 1 {
 		return 0, ErrAuditIntegrity
+	}
+	if headID == 0 {
+		if installed.Valid {
+			return 0, ErrAuditIntegrity
+		}
+		var events int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events`).Scan(&events); err != nil || events != 0 {
+			return 0, ErrAuditIntegrity
+		}
+		return 0, nil
 	}
 	if err := m.verifyAuditEventsTx(ctx, tx, headID, headHash); err != nil {
 		return 0, err
 	}
+	var bootstrapEvents, invalidPreinstall int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE action = 'install.bootstrap'`).Scan(&bootstrapEvents); err != nil {
+		return 0, ErrAuditIntegrity
+	}
+	if installed.Valid {
+		if bootstrapEvents != 1 {
+			return 0, ErrAuditIntegrity
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE event_id < (SELECT event_id FROM m1_audit_events WHERE action = 'install.bootstrap') AND NOT (action = 'auth.denied' AND auth_method = 'bootstrap' AND target_type = 'bootstrap' AND reason IN ('bootstrap_request_rejected', 'bootstrap_secret_rejected'))`).Scan(&invalidPreinstall); err != nil || invalidPreinstall != 0 {
+			return 0, ErrAuditIntegrity
+		}
+	} else {
+		if bootstrapEvents != 0 {
+			return 0, ErrAuditIntegrity
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE NOT (action = 'auth.denied' AND auth_method = 'bootstrap' AND target_type = 'bootstrap' AND reason IN ('bootstrap_request_rejected', 'bootstrap_secret_rejected'))`).Scan(&invalidPreinstall); err != nil || invalidPreinstall != 0 {
+			return 0, ErrAuditIntegrity
+		}
+	}
 	return headID, nil
+}
+
+// RecordAuthenticationDenial records only package-defined boundary failures.
+// It accepts no target identifier or free-form audit payload from callers.
+func (m *Manager) RecordAuthenticationDenial(ctx context.Context, request AuthenticationDenialRequest) error {
+	if err := validateContext(ctx); err != nil {
+		return err
+	}
+	metadata, err := m.normalizeAuditMetadata(ctx, request.Audit)
+	if err != nil {
+		return err
+	}
+	targetType := ""
+	allowed := false
+	switch request.Method {
+	case AuthMethodBootstrap:
+		targetType = "bootstrap"
+		allowed = auditReasonIn(request.Reason, "bootstrap_request_rejected", "bootstrap_secret_rejected", "bootstrap_already_complete")
+	case AuthMethodPassword:
+		targetType = "login"
+		allowed = auditReasonIn(request.Reason, "ambiguous_credentials", "credentials_missing", "csrf_rejected", "origin_rejected", "preauth_rejected")
+	case AuthMethodSession:
+		targetType = "session"
+		allowed = auditReasonIn(request.Reason, "ambiguous_credentials", "authentication_method_rejected", "credentials_missing", "csrf_rejected", "origin_rejected")
+	case AuthMethodAPIToken:
+		targetType = "api_token"
+		allowed = auditReasonIn(request.Reason, "ambiguous_credentials", "authentication_method_rejected")
+	}
+	if !allowed {
+		return ErrInvalidInput
+	}
+	m.mutationMu.Lock()
+	defer m.mutationMu.Unlock()
+	m.usageMu.Lock()
+	defer m.usageMu.Unlock()
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ErrAudit
+	}
+	defer rollback(tx)
+	now := m.now()
+	if request.Method == AuthMethodBootstrap {
+		if err := m.ensureInstallStateTx(ctx, tx, now.UnixMicro()); err != nil {
+			return ErrAudit
+		}
+		if err := m.initializeAuditHead(ctx, tx, now); err != nil {
+			return err
+		}
+	} else if err := m.verifyAuditPresence(ctx, tx); err != nil {
+		return err
+	}
+	pseudonym := hex.EncodeToString(keyedHMAC(m.keys.Audit, "audit-boundary-denial", []byte(request.Method), []byte(targetType)))
+	if err := m.appendDeniedAuthTx(ctx, tx, now, request.Method, targetType, pseudonym, request.Reason, metadata); err != nil {
+		return err
+	}
+	return commit(tx)
 }
 
 func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedID int64, expectedHash []byte) error {
@@ -805,7 +983,7 @@ func (m *Manager) verifyAuditEventRow(scanner auditEventScanner) (int64, []byte,
 		actorID = &value
 	}
 	record := auditRecord{ActorUserID: actorID, AuthMethod: AuthMethod(authMethod), Metadata: AuditMetadata{RequestID: requestID, Source: Source(source)}, Event: auditEvent{TargetType: targetType, TargetID: targetID.String, Action: action, Result: result, Reason: reason.String, Before: before, After: after}}
-	_, canonicalBefore, canonicalAfter, canonical, err := canonicalAuditEvent(eventID, fromMicros(occurred), record)
+	_, canonicalBefore, canonicalAfter, canonical, err := canonicalHistoricalAuditEvent(eventID, fromMicros(occurred), record)
 	if err != nil || !bytes.Equal(canonicalBefore, []byte(beforeJSON.String)) || !bytes.Equal(canonicalAfter, []byte(afterJSON.String)) || subtle.ConstantTimeCompare(keyedHMAC(m.keys.Audit, "audit-event", storedPrevious, canonical), storedHash) != 1 {
 		return 0, nil, nil, ErrAuditIntegrity
 	}

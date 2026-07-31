@@ -252,7 +252,7 @@ func rejectedUploadAuditFixture(ownerID int64) auditRecord {
 }
 
 func tokenCreationAuditFixture(ownerID int64) auditRecord {
-	return auditRecord{ActorUserID: &ownerID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "api_token", TargetID: "1", Action: "token.create", Result: "success", Reason: "api_token_created", After: map[string]interface{}{"scopes": string(ScopeUpload), "user_id": ownerID, "auth_version": int64(1)}}}
+	return auditRecord{ActorUserID: &ownerID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "api_token", TargetID: "1", Action: "token.create", Result: "success", Reason: "api_token_created", After: map[string]interface{}{"scopes": string(ScopeUpload), "user_id": ownerID, "auth_version": int64(1), "expires_at": int64(1)}}}
 }
 
 func countingManager(t *testing.T, environment testEnvironment) (*Manager, *sql.DB) {

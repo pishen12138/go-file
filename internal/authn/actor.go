@@ -112,10 +112,10 @@ func (m *Manager) validateTokenActorTx(ctx context.Context, tx *sql.Tx, actor Ac
 		last = fromMicros(lastUsed.Int64)
 	}
 	now := m.now()
-	if revoked.Valid || status != UserStatusActive || !validRole(role) || reset != 0 || tokenAuth != currentAuth || clockRewound(now, fromMicros(created), last) {
+	if revoked.Valid || !expires.Valid || status != UserStatusActive || !validRole(role) || reset != 0 || tokenAuth != currentAuth || clockRewound(now, fromMicros(created), last) {
 		return validatedActor{}, ErrUnauthenticated
 	}
-	if expires.Valid && expiredWithSkew(now, fromMicros(expires.Int64)) {
+	if expiredWithSkew(now, fromMicros(expires.Int64)) {
 		result, err := tx.ExecContext(ctx, `UPDATE m1_api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now.UnixMicro(), actor.credentialID)
 		if err != nil {
 			return validatedActor{}, ErrInternal

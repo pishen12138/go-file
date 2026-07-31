@@ -353,8 +353,6 @@ func inspectInstallation(ctx context.Context, db *sql.DB) (bool, error) {
 		"m1_users",
 		"m1_sessions",
 		"m1_api_tokens",
-		"m1_audit_head",
-		"m1_audit_events",
 		"m1_upload_intakes",
 		"m1_quota_reservations",
 	} {

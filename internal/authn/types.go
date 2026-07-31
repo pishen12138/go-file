@@ -178,7 +178,7 @@ type APIToken struct {
 	Name        string
 	Scopes      []Scope
 	AuthVersion int64
-	ExpiresAt   *time.Time
+	ExpiresAt   time.Time
 	RevokedAt   *time.Time
 	LastUsedAt  *time.Time
 	CreatedAt   time.Time
@@ -206,13 +206,19 @@ type TokenPrincipal struct {
 type CreateTokenRequest struct {
 	Name      string
 	Scopes    []Scope
-	ExpiresAt *time.Time
+	ExpiresAt time.Time
 	Audit     AuditMetadata
 }
 
 type ChangePasswordRequest struct {
 	NewPassword []byte
 	Audit       AuditMetadata
+}
+
+type CreateUserRequest struct {
+	Username string
+	Password []byte
+	Audit    AuditMetadata
 }
 
 type ResetUserPasswordRequest struct {
@@ -223,6 +229,24 @@ type ResetUserPasswordRequest struct {
 
 type UserMutationRequest struct {
 	UserID int64
+	Audit  AuditMetadata
+}
+
+type SetUserRoleRequest struct {
+	UserID int64
+	Role   string
+	Audit  AuditMetadata
+}
+
+type SetUserStatusRequest struct {
+	UserID int64
+	Status string
+	Audit  AuditMetadata
+}
+
+type AuthenticationDenialRequest struct {
+	Method AuthMethod
+	Reason string
 	Audit  AuditMetadata
 }
 

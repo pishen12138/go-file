@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 )
 
 const tokenPrefix = "gfp_v1_"
@@ -77,13 +76,11 @@ func (m *Manager) CreateToken(ctx context.Context, actor Actor, request CreateTo
 		return TokenCredentials{}, err
 	}
 	now := m.now()
-	if request.ExpiresAt != nil {
-		expires := request.ExpiresAt.UTC()
-		if !expires.After(now) {
-			return TokenCredentials{}, fmt.Errorf("%w: expiry must be in the future", ErrInvalidInput)
-		}
-		request.ExpiresAt = &expires
+	expires := request.ExpiresAt.UTC()
+	if request.ExpiresAt.IsZero() || !expires.After(now) {
+		return TokenCredentials{}, fmt.Errorf("%w: expiry must be in the future", ErrInvalidInput)
 	}
+	request.ExpiresAt = expires
 	lookup, err := m.randomBytes(lookupLength)
 	if err != nil {
 		return TokenCredentials{}, err
@@ -104,7 +101,7 @@ func (m *Manager) CreateToken(ctx context.Context, actor Actor, request CreateTo
 		return TokenCredentials{}, finishActorValidation(tx, err, ErrUnauthenticated)
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO m1_api_tokens (lookup_id, secret_hmac, key_id, user_id, name, scopes, auth_version, expires_at, revoked_at, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-		lookup, keyedHMAC(m.keys.Tokens, "api-token", lookup, secret), m.keys.Tokens.ID, validated.UserID, request.Name, encodedScopes, validated.AuthVersion, nullableTimeMicros(request.ExpiresAt), now.UnixMicro())
+		lookup, keyedHMAC(m.keys.Tokens, "api-token", lookup, secret), m.keys.Tokens.ID, validated.UserID, request.Name, encodedScopes, validated.AuthVersion, request.ExpiresAt.UnixMicro(), now.UnixMicro())
 	if err != nil {
 		return TokenCredentials{}, ErrInternal
 	}
@@ -112,7 +109,7 @@ func (m *Manager) CreateToken(ctx context.Context, actor Actor, request CreateTo
 	if err != nil || tokenID <= 0 {
 		return TokenCredentials{}, ErrInternal
 	}
-	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "api_token", TargetID: fmt.Sprint(tokenID), Action: "token.create", Result: "success", Reason: "api_token_created", After: map[string]interface{}{"scopes": encodedScopes, "user_id": validated.UserID, "auth_version": validated.AuthVersion}}}); err != nil {
+	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "api_token", TargetID: fmt.Sprint(tokenID), Action: "token.create", Result: "success", Reason: "api_token_created", After: map[string]interface{}{"scopes": encodedScopes, "user_id": validated.UserID, "auth_version": validated.AuthVersion, "expires_at": request.ExpiresAt.UnixMicro()}}}); err != nil {
 		return TokenCredentials{}, err
 	}
 	if err := commit(tx); err != nil {
@@ -164,7 +161,7 @@ func (m *Manager) AuthenticateToken(ctx context.Context, raw string, metadata Au
 		last = fromMicros(lastUsed.Int64)
 	}
 	now := m.now()
-	invalid := status != UserStatusActive || !validRole(principal.Role) || reset != 0 || revoked.Valid || tokenAuth != currentAuth || clockRewound(now, fromMicros(created), last)
+	invalid := status != UserStatusActive || !validRole(principal.Role) || reset != 0 || revoked.Valid || !expires.Valid || tokenAuth != currentAuth || clockRewound(now, fromMicros(created), last)
 	expired := expires.Valid && expiredWithSkew(now, fromMicros(expires.Int64))
 	if invalid || expired {
 		if err := m.terminalTokenDenial(ctx, principal.TokenID, parsed.lookup, expired, metadata); err != nil {
@@ -282,11 +279,4 @@ func (m *Manager) terminalTokenDenial(ctx context.Context, tokenID int64, lookup
 		return err
 	}
 	return commit(tx)
-}
-
-func nullableTimeMicros(value *time.Time) interface{} {
-	if value == nil {
-		return nil
-	}
-	return value.UTC().UnixMicro()
 }

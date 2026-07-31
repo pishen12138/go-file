@@ -287,6 +287,70 @@ func TestBuildInstalledReentryRejectsSecretAndSucceedsWithoutIt(t *testing.T) {
 	}
 }
 
+func TestBuildRestartsAfterVerifiedPreinstallDenial(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	dependencies.Listen = func(string, string) (net.Listener, error) { return newBlockingListener(), nil }
+	first, err := build(context.Background(), config, dependencies, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wrongSecret := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x7b}, 32))
+	body := strings.NewReader(`{"username":"admin","password":"correct horse battery staple","bootstrap_secret":"` + wrongSecret + `"}`)
+	request := trustedProxyRequest(http.MethodPost, "/bootstrap")
+	request.Body = io.NopCloser(body)
+	request.ContentLength = int64(body.Len())
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Length", fmt.Sprint(body.Len()))
+	response := httptest.NewRecorder()
+	first.Server.Handler.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		_ = first.Close()
+		t.Fatalf("wrong-secret bootstrap status/body = %d/%q", response.Code, response.Body.String())
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	listenCalls := 0
+	restartedDependencies := testDependencies()
+	restartedDependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return newBlockingListener(), nil
+	}
+	restarted, err := build(context.Background(), config, restartedDependencies, "linux")
+	if err != nil {
+		t.Fatalf("Build() after preinstall denial error = %v", err)
+	}
+	if listenCalls != 1 {
+		_ = restarted.Close()
+		t.Fatalf("listener calls = %d, want 1", listenCalls)
+	}
+	if err := restarted.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := OpenDatabase(context.Background(), migrate.SQLite, config.DatabaseSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE m1_audit_events SET reason = 'tampered' WHERE event_id = 1`); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	listenCalls = 0
+	if runtime, err := build(context.Background(), config, restartedDependencies, "linux"); runtime != nil || err == nil || listenCalls != 0 {
+		if runtime != nil {
+			_ = runtime.Close()
+		}
+		t.Fatalf("Build(corrupt preinstall audit) = %v, %v; listener calls=%d", runtime, err, listenCalls)
+	}
+}
+
 func TestBuildListenFailureClosesReturnedListener(t *testing.T) {
 	config := validStartupConfig(t, ProxyMode)
 	listener := newBlockingListener()

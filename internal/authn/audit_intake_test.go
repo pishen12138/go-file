@@ -7,13 +7,17 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"go-file/internal/intake"
+	"go-file/internal/migrate"
 )
 
 func TestAnchoredAuditDeletionRollbackOrderingAndActorImmutability(t *testing.T) {
@@ -87,7 +91,7 @@ func TestMiddleAuditTamperingIsDetectedByFullVerification(t *testing.T) {
 	if _, err := environment.db.Exec(`UPDATE m1_audit_events SET reason = 'tampered' WHERE event_id = 1`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := environment.manager.CreateToken(context.Background(), session.Session.Actor, CreateTokenRequest{Name: "bounded-append", Scopes: []Scope{ScopeUpload}, Audit: requestAudit(SourceWeb)}); err != nil {
+	if _, err := environment.manager.CreateToken(context.Background(), session.Session.Actor, CreateTokenRequest{Name: "bounded-append", Scopes: []Scope{ScopeUpload}, ExpiresAt: environment.clock.Now().Add(time.Hour), Audit: requestAudit(SourceWeb)}); err != nil {
 		t.Fatalf("CreateToken() bounded append error = %v", err)
 	}
 	if _, err := environment.manager.VerifyAuditChain(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
@@ -95,6 +99,62 @@ func TestMiddleAuditTamperingIsDetectedByFullVerification(t *testing.T) {
 	}
 	if _, err := environment.manager.EnsureInstallState(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
 		t.Fatalf("EnsureInstallState() error = %v, want ErrAuditIntegrity", err)
+	}
+}
+
+func TestHistoricalLegacyTokenCreationAuditRemainsVerifiable(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	token := createToken(t, environment, session.Session.Actor, "legacy-audit", []Scope{ScopeUpload}, nil)
+
+	var eventID, occurred, authVersion int64
+	var previousHash []byte
+	if err := environment.db.QueryRow(`SELECT e.event_id, e.occurred_at, e.previous_hash, t.auth_version FROM m1_audit_events e JOIN m1_api_tokens t ON t.id = ? WHERE e.action = 'token.create' AND e.target_id = CAST(t.id AS TEXT)`, token.Metadata.ID).Scan(&eventID, &occurred, &previousHash, &authVersion); err != nil {
+		t.Fatal(err)
+	}
+	actorID := session.Session.UserID
+	record := auditRecord{
+		ActorUserID: &actorID,
+		AuthMethod:  AuthMethodSession,
+		Metadata:    requestAudit(SourceWeb),
+		Event: auditEvent{
+			TargetType: "api_token", TargetID: fmt.Sprint(token.Metadata.ID), Action: "token.create", Result: "success", Reason: "api_token_created",
+			After: map[string]interface{}{"scopes": string(ScopeUpload), "user_id": actorID, "auth_version": authVersion},
+		},
+	}
+	_, _, legacyAfter, canonical, err := canonicalHistoricalAuditEvent(eventID, fromMicros(occurred), record)
+	if err != nil {
+		t.Fatalf("canonicalHistoricalAuditEvent() error = %v", err)
+	}
+	if _, _, _, _, err := canonicalAuditEvent(eventID, fromMicros(occurred), record); !errors.Is(err, ErrInvalidAuditEvent) {
+		t.Fatalf("new-event validation accepted legacy schema: %v", err)
+	}
+	eventHash := keyedHMAC(environment.keys.Audit, "audit-event", previousHash, canonical)
+	anchor := environment.manager.auditAnchor(eventID, eventHash)
+	if _, err := environment.db.Exec(`UPDATE m1_audit_events SET after_json = ?, event_hash = ? WHERE event_id = ?`, legacyAfter, eventHash, eventID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.db.Exec(`UPDATE m1_audit_head SET last_event_hash = ?, anchor_hmac = ? WHERE id = 1`, eventHash, anchor); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := environment.manager.VerifyAuditChain(context.Background()); err != nil || count != eventID {
+		t.Fatalf("VerifyAuditChain(legacy token.create) = %d, %v", count, err)
+	}
+}
+
+func TestAuditZeroHeadRejectsRemainingEvents(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	request := BootstrapNetworkRequest{BootstrapRequest: BootstrapRequest{Username: "admin", Password: testPassword, Audit: requestAudit(SourceWeb)}}
+	if _, err := environment.manager.BootstrapNetwork(context.Background(), request); !errors.Is(err, ErrBootstrapDenied) {
+		t.Fatalf("BootstrapNetwork() error = %v", err)
+	}
+	zero := make([]byte, 32)
+	if _, err := environment.db.Exec(`UPDATE m1_audit_head SET last_event_id = 0, last_event_hash = ?, anchor_hmac = ? WHERE id = 1`, zero, environment.manager.auditAnchor(0, zero)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.manager.VerifyAuditChain(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("VerifyAuditChain(zero head with event) error = %v", err)
 	}
 }
 
@@ -193,13 +253,14 @@ func TestIntakeServiceSQLStoreCommitAuditFailureAndReconciliation(t *testing.T) 
 		t.Fatalf("Upload() error = %v", err)
 	}
 	var status string
+	var artifactExpected int64
 	var received int64
 	var released int64
-	if err := environment.db.QueryRow(`SELECT i.status, i.received_size, q.released_at FROM m1_upload_intakes i JOIN m1_quota_reservations q ON q.intake_id = i.id WHERE i.storage_key = ?`, result.StorageKey).Scan(&status, &received, &released); err != nil {
+	if err := environment.db.QueryRow(`SELECT i.status, i.received_size, i.artifact_expected, q.released_at FROM m1_upload_intakes i JOIN m1_quota_reservations q ON q.intake_id = i.id WHERE i.storage_key = ?`, result.StorageKey).Scan(&status, &received, &artifactExpected, &released); err != nil {
 		t.Fatal(err)
 	}
-	if status != "staged" || received != size || released == 0 {
-		t.Fatalf("intake state status=%q received=%d released=%d", status, received, released)
+	if status != "staged" || received != size || artifactExpected != 1 || released == 0 {
+		t.Fatalf("intake state status=%q received=%d artifact_expected=%d released=%d", status, received, artifactExpected, released)
 	}
 	var commitAudits int64
 	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'upload.committed' AND target_id = ?`, result.StorageKey).Scan(&commitAudits); err != nil || commitAudits != 1 {
@@ -208,6 +269,18 @@ func TestIntakeServiceSQLStoreCommitAuditFailureAndReconciliation(t *testing.T) 
 	commitEvent := intake.AuditEvent{Action: intake.AuditCommitted, OwnerID: bound.OwnerID(), Principal: bound, StorageKey: result.StorageKey, Size: result.Size, SHA256: result.SHA256}
 	if err := environment.manager.IntakeStore().CommitWithAudit(context.Background(), result, commitEvent); err != nil {
 		t.Fatalf("idempotent CommitWithAudit() error = %v", err)
+	}
+	if err := environment.manager.IntakeStore().ConfirmCommit(context.Background(), result); err != nil {
+		t.Fatalf("ConfirmCommit() error = %v", err)
+	}
+	wrongDurability := result
+	if result.Durability == intake.DurabilityFileAndDirectorySynced {
+		wrongDurability.Durability = intake.DurabilityFileSyncedDirectoryUnsupported
+	} else {
+		wrongDurability.Durability = intake.DurabilityFileAndDirectorySynced
+	}
+	if err := environment.manager.IntakeStore().ConfirmCommit(context.Background(), wrongDurability); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("ConfirmCommit(wrong durability) error = %v; want ErrAuditIntegrity", err)
 	}
 	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'upload.committed' AND target_id = ?`, result.StorageKey).Scan(&commitAudits); err != nil || commitAudits != 1 {
 		t.Fatalf("reconciled commit audit count = %d, %v", commitAudits, err)
@@ -228,10 +301,17 @@ func TestIntakeCommitAuditRollbackAndFailedUploadRelease(t *testing.T) {
 	if err := store.Reserve(context.Background(), reservation, reservationAudit(reservation)); err != nil {
 		t.Fatalf("Reserve() error = %v", err)
 	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatalf("ExpectArtifact() error = %v", err)
+	}
 	if _, err := environment.db.Exec(`CREATE TRIGGER reject_upload_audit BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'upload.committed' BEGIN SELECT RAISE(ABORT, 'reject'); END`); err != nil {
 		t.Fatal(err)
 	}
-	result := intake.Result{StorageKey: storageKey, OwnerID: bound.OwnerID(), Principal: bound, OriginalFilename: "a.txt", MIME: "text/plain", Size: 3, SHA256: strings.Repeat("b", 64), Durability: intake.DurabilityFileSyncedDirectoryUnsupported}
+	artifactIdentity := strings.Repeat("c", 48)
+	if err := store.BindArtifact(context.Background(), intake.ArtifactBinding{StorageKey: storageKey, ArtifactID: reservation.ArtifactID, Identity: artifactIdentity}); err != nil {
+		t.Fatalf("BindArtifact() error = %v", err)
+	}
+	result := intake.Result{StorageKey: storageKey, ArtifactIdentity: artifactIdentity, OwnerID: bound.OwnerID(), Principal: bound, OriginalFilename: "a.txt", MIME: "text/plain", Size: 3, SHA256: strings.Repeat("b", 64), Durability: intake.DurabilityFileSyncedDirectoryUnsupported}
 	event := intake.AuditEvent{Action: intake.AuditCommitted, OwnerID: bound.OwnerID(), Principal: bound, StorageKey: storageKey, Size: 3, SHA256: result.SHA256}
 	if err := store.CommitWithAudit(context.Background(), result, event); !errors.Is(err, intake.ErrCommitAborted) {
 		t.Fatalf("CommitWithAudit() error = %v", err)
@@ -258,6 +338,9 @@ func TestIntakeCommitAuditRollbackAndFailedUploadRelease(t *testing.T) {
 	}
 	if failed == 0 || failedReleased != failed {
 		t.Fatalf("failed intakes=%d released=%d", failed, failedReleased)
+	}
+	if err := migrate.VerifyLiveSchema(context.Background(), environment.db, migrate.SQLite); err != nil {
+		t.Fatalf("VerifyLiveSchema(after bound upload failure) error = %v", err)
 	}
 }
 
@@ -322,7 +405,21 @@ func TestIntakeStartupRecoveryRollsBackWithSystemAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = service.Close() })
-	if err := service.ReconcileStartup(context.Background()); err != nil {
+	if err := service.ReconcileStartup(context.Background()); runtime.GOOS == "windows" {
+		if !errors.Is(err, intake.ErrPlacement) {
+			t.Fatalf("first ReconcileStartup() error = %v; want fail-closed placement error", err)
+		}
+		if closeErr := service.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		service, err = intake.New(root, store, capacity, environment.manager.IntakeAudit(), &intakeSequenceReader{}, intake.Options{})
+		if err != nil {
+			t.Fatalf("New(durability restart) error = %v", err)
+		}
+		if err := service.ReconcileStartup(context.Background()); err != nil {
+			t.Fatalf("second ReconcileStartup() error = %v", err)
+		}
+	} else if err != nil {
 		t.Fatalf("ReconcileStartup() error = %v", err)
 	}
 	var validStatus, missingStatus string
@@ -409,6 +506,269 @@ func TestIntakeFailureAndRecoveryAuditRollbackAtomically(t *testing.T) {
 				t.Fatalf("audit rollback state status=%q released=%v", status, released.Valid)
 			}
 		})
+	}
+}
+
+func TestIntakeCleanupPendingTransitionsAreAtomicAndIdempotent(t *testing.T) {
+	environment := newTestEnvironment(t, 6)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	bound, err := environment.manager.BindActor(context.Background(), session.Session.Actor, requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := environment.manager.IntakeStore()
+
+	for index, transition := range []string{"failure", "recovery"} {
+		t.Run(transition, func(t *testing.T) {
+			key := fmt.Sprintf("%064x", index+100)
+			reservation := intake.Reservation{
+				StorageKey: key, ArtifactID: intakeArtifactID(key), OwnerID: bound.OwnerID(), Principal: bound,
+				OriginalFilename: transition + ".txt", DeclaredMIME: "text/plain", ExpectedSize: 3,
+			}
+			if err := store.Reserve(context.Background(), reservation, reservationAudit(reservation)); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+				t.Fatal(err)
+			}
+			identity := strings.Repeat(fmt.Sprintf("%x", index+10), 48)
+			if err := store.BindArtifact(context.Background(), intake.ArtifactBinding{StorageKey: key, ArtifactID: reservation.ArtifactID, Identity: identity}); err != nil {
+				t.Fatal(err)
+			}
+
+			var original intake.RecoveryRecord
+			if transition == "failure" {
+				failure := intake.Failure{StorageKey: key, OwnerID: reservation.OwnerID, Principal: bound, Reason: "request_failed", ArtifactExpected: true, ArtifactIdentity: identity, CleanupPending: true}
+				event := intake.AuditEvent{Action: intake.AuditFailed, OwnerID: reservation.OwnerID, Principal: bound, StorageKey: key, Reason: failure.Reason}
+				if err := store.Fail(context.Background(), failure, event); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Fail(context.Background(), failure, event); err != nil {
+					t.Fatalf("idempotent Fail() error = %v", err)
+				}
+			} else {
+				original = intake.RecoveryRecord{StorageKey: key, ArtifactID: reservation.ArtifactID, OwnerID: reservation.OwnerID, OriginalFilename: reservation.OriginalFilename, DeclaredMIME: reservation.DeclaredMIME, ExpectedSize: reservation.ExpectedSize, Status: "reserved", ArtifactExpected: true, ArtifactIdentity: identity, CleanupPending: true}
+				if err := store.RollbackRecovery(context.Background(), original); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.RollbackRecovery(context.Background(), original); err != nil {
+					t.Fatalf("idempotent cleanup-pending RollbackRecovery() error = %v", err)
+				}
+			}
+
+			record, present, err := store.LookupRecovery(context.Background(), key)
+			if err != nil || !present {
+				t.Fatalf("LookupRecovery(cleanup pending) = %+v, %v, %v", record, present, err)
+			}
+			if record.Status != "failed" || !record.ArtifactExpected || !record.CleanupPending || record.ArtifactIdentity != identity {
+				t.Fatalf("cleanup-pending record = %+v", record)
+			}
+			var status string
+			var expected, released, failedAudits, recoveryAudits int64
+			if err := environment.db.QueryRow(`SELECT i.status, i.artifact_expected, COUNT(q.released_at), (SELECT COUNT(*) FROM m1_audit_events a WHERE a.target_id = i.storage_key AND a.action = 'upload.failed'), (SELECT COUNT(*) FROM m1_audit_events a WHERE a.target_id = i.storage_key AND a.action = 'upload.recovery_rolled_back') FROM m1_upload_intakes i JOIN m1_quota_reservations q ON q.intake_id = i.id WHERE i.storage_key = ? GROUP BY i.id`, key).Scan(&status, &expected, &released, &failedAudits, &recoveryAudits); err != nil {
+				t.Fatal(err)
+			}
+			if status != "failed" || expected != 1 || released != 1 || failedAudits+recoveryAudits != 1 {
+				t.Fatalf("pending SQL state status=%q expected=%d released=%d audits=%d/%d", status, expected, released, failedAudits, recoveryAudits)
+			}
+			if transition == "failure" && (failedAudits != 1 || recoveryAudits != 0) || transition == "recovery" && (failedAudits != 0 || recoveryAudits != 1) {
+				t.Fatalf("pending audit actions failed=%d recovery=%d", failedAudits, recoveryAudits)
+			}
+
+			if err := store.RollbackRecovery(context.Background(), record); err != nil {
+				t.Fatalf("RollbackRecovery(absence proof) error = %v", err)
+			}
+			if err := store.RollbackRecovery(context.Background(), record); err != nil {
+				t.Fatalf("idempotent RollbackRecovery(absence proof) error = %v", err)
+			}
+			if err := environment.db.QueryRow(`SELECT artifact_expected FROM m1_upload_intakes WHERE storage_key = ?`, key).Scan(&expected); err != nil || expected != 0 {
+				t.Fatalf("cleared artifact_expected = %d, %v; want 0", expected, err)
+			}
+			if _, present, err := store.LookupRecovery(context.Background(), key); err != nil || present {
+				t.Fatalf("LookupRecovery(cleared) present=%v error=%v", present, err)
+			}
+		})
+	}
+	if err := migrate.VerifyLiveSchema(context.Background(), environment.db, migrate.SQLite); err != nil {
+		t.Fatalf("VerifyLiveSchema() error = %v", err)
+	}
+	if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain() error = %v", err)
+	}
+}
+
+func TestIntakeFailureReplayRequiresExactTransition(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	bound, err := environment.manager.BindActor(context.Background(), session.Session.Actor, requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := environment.manager.IntakeStore()
+	key := strings.Repeat("9", 64)
+	reservation := intake.Reservation{
+		StorageKey: key, ArtifactID: intakeArtifactID(key), OwnerID: bound.OwnerID(), Principal: bound,
+		OriginalFilename: "replay.txt", DeclaredMIME: "text/plain", ExpectedSize: 3,
+	}
+	if err := store.Reserve(context.Background(), reservation, reservationAudit(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
+	}
+	identity := strings.Repeat("a", 48)
+	if err := store.BindArtifact(context.Background(), intake.ArtifactBinding{StorageKey: key, ArtifactID: reservation.ArtifactID, Identity: identity}); err != nil {
+		t.Fatal(err)
+	}
+	failure := intake.Failure{StorageKey: key, OwnerID: reservation.OwnerID, Principal: bound, Reason: "request_failed", ArtifactExpected: true, ArtifactIdentity: identity}
+	event := intake.AuditEvent{Action: intake.AuditFailed, OwnerID: reservation.OwnerID, Principal: bound, StorageKey: key, Reason: failure.Reason}
+	if err := store.Fail(context.Background(), failure, event); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Fail(context.Background(), failure, event); err != nil {
+		t.Fatalf("exact Fail() replay error = %v", err)
+	}
+
+	changedPrecondition := failure
+	changedPrecondition.ArtifactExpected = false
+	if err := store.Fail(context.Background(), changedPrecondition, event); err == nil {
+		t.Fatal("Fail() accepted a changed artifact precondition")
+	}
+	changedReason := failure
+	changedReason.Reason = "size_mismatch"
+	changedEvent := event
+	changedEvent.Reason = changedReason.Reason
+	if err := store.Fail(context.Background(), changedReason, changedEvent); err == nil {
+		t.Fatal("Fail() accepted a changed failure reason")
+	}
+	var audits int64
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE target_id = ? AND action = 'upload.failed'`, key).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("failure audits = %d, %v; want 1", audits, err)
+	}
+	if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain() error = %v", err)
+	}
+}
+
+func TestIntakeCleanupPendingAllowsRecoveryIdentityBinding(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	bound, err := environment.manager.BindActor(context.Background(), session.Session.Actor, requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := environment.manager.IntakeStore()
+	key := strings.Repeat("8", 64)
+	reservation := intake.Reservation{
+		StorageKey: key, ArtifactID: intakeArtifactID(key), OwnerID: bound.OwnerID(), Principal: bound,
+		OriginalFilename: "reappeared.txt", DeclaredMIME: "text/plain", ExpectedSize: 0,
+	}
+	if err := store.Reserve(context.Background(), reservation, reservationAudit(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
+	}
+	failure := intake.Failure{StorageKey: key, OwnerID: reservation.OwnerID, Principal: bound, Reason: "payload_io", ArtifactExpected: true, CleanupPending: true}
+	event := intake.AuditEvent{Action: intake.AuditFailed, OwnerID: reservation.OwnerID, Principal: bound, StorageKey: key, Reason: failure.Reason}
+	if err := store.Fail(context.Background(), failure, event); err != nil {
+		t.Fatal(err)
+	}
+	identity := strings.Repeat("b", 48)
+	if err := store.BindArtifact(context.Background(), intake.ArtifactBinding{StorageKey: key, ArtifactID: reservation.ArtifactID, Identity: identity}); err != nil {
+		t.Fatalf("BindArtifact(cleanup pending) error = %v", err)
+	}
+	record, present, err := store.LookupRecovery(context.Background(), key)
+	if err != nil || !present || record.Status != "failed" || !record.CleanupPending || record.ArtifactIdentity != identity {
+		t.Fatalf("LookupRecovery() = %+v, %v, %v", record, present, err)
+	}
+	if err := store.RollbackRecovery(context.Background(), record); err != nil {
+		t.Fatalf("RollbackRecovery() error = %v", err)
+	}
+}
+
+func TestIntakeRecoveryPaginationCoversMixedStates(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	bound, err := environment.manager.BindActor(context.Background(), session.Session.Actor, requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := environment.manager.IntakeStore()
+	want := make([]string, 0, 150)
+	for index := 0; index < 150; index++ {
+		key := fmt.Sprintf("%064x", index+1000)
+		reservation := intake.Reservation{
+			StorageKey: key, ArtifactID: intakeArtifactID(key), OwnerID: bound.OwnerID(), Principal: bound,
+			OriginalFilename: fmt.Sprintf("page-%03d.txt", index), DeclaredMIME: "text/plain", ExpectedSize: 3,
+		}
+		if err := store.Reserve(context.Background(), reservation, reservationAudit(reservation)); err != nil {
+			t.Fatalf("Reserve(%d) error = %v", index, err)
+		}
+		switch {
+		case index%31 == 0:
+			if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+				t.Fatal(err)
+			}
+			identity := fmt.Sprintf("%048x", index+1)
+			if err := store.BindArtifact(context.Background(), intake.ArtifactBinding{StorageKey: key, ArtifactID: reservation.ArtifactID, Identity: identity}); err != nil {
+				t.Fatal(err)
+			}
+			result := intake.Result{StorageKey: key, ArtifactIdentity: identity, OwnerID: bound.OwnerID(), Principal: bound, OriginalFilename: reservation.OriginalFilename, MIME: reservation.DeclaredMIME, Size: reservation.ExpectedSize, SHA256: strings.Repeat("a", 64), Durability: intake.DurabilityFileAndDirectorySynced}
+			event := intake.AuditEvent{Action: intake.AuditCommitted, OwnerID: bound.OwnerID(), Principal: bound, StorageKey: key, Size: result.Size, SHA256: result.SHA256}
+			if err := store.CommitWithAudit(context.Background(), result, event); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, key)
+		case index%17 == 0:
+			failure := intake.Failure{StorageKey: key, OwnerID: bound.OwnerID(), Principal: bound, Reason: "request_failed"}
+			event := intake.AuditEvent{Action: intake.AuditFailed, OwnerID: bound.OwnerID(), Principal: bound, StorageKey: key, Reason: failure.Reason}
+			if err := store.Fail(context.Background(), failure, event); err != nil {
+				t.Fatal(err)
+			}
+		case index%11 == 0:
+			if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+				t.Fatal(err)
+			}
+			failure := intake.Failure{StorageKey: key, OwnerID: bound.OwnerID(), Principal: bound, Reason: "request_failed", ArtifactExpected: true, CleanupPending: true}
+			event := intake.AuditEvent{Action: intake.AuditFailed, OwnerID: bound.OwnerID(), Principal: bound, StorageKey: key, Reason: failure.Reason}
+			if err := store.Fail(context.Background(), failure, event); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, key)
+		default:
+			want = append(want, key)
+		}
+	}
+
+	got := make([]string, 0, len(want))
+	query := intake.RecoveryQuery{IncludeStaged: true}
+	for {
+		records, err := store.ListRecovery(context.Background(), query)
+		if err != nil {
+			t.Fatalf("ListRecovery(after %q) error = %v", query.AfterStorageKey, err)
+		}
+		for _, record := range records {
+			got = append(got, record.StorageKey)
+		}
+		if len(records) < intake.RecoveryBatchSize {
+			break
+		}
+		query.AfterStorageKey = records[len(records)-1].StorageKey
+	}
+	match := len(got) == len(want)
+	for index := 0; match && index < len(got); index++ {
+		match = got[index] == want[index]
+	}
+	if !match {
+		t.Fatalf("paginated recovery keys = %d, want %d; first mismatch in mixed-state ordering", len(got), len(want))
+	}
+	if len(got) <= intake.RecoveryBatchSize {
+		t.Fatalf("paginated recovery returned %d records; test did not cross batch boundary", len(got))
 	}
 }
 

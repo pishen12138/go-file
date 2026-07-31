@@ -334,7 +334,7 @@ func (connector *leasedMySQLConnector) Connect(ctx context.Context) (driver.Conn
 	}
 	version, versionOK := mysqlDriverString(versionValues[0])
 	versionComment, commentOK := mysqlDriverString(versionValues[1])
-	_, compatibilityErr := migrate.ClassifyMySQLVersion(version, versionComment)
+	compatibility, compatibilityErr := migrate.ClassifyMySQLVersion(version, versionComment)
 	if !versionOK || !commentOK || compatibilityErr != nil {
 		_ = connection.Close()
 		return nil, errors.New("startup: unsupported MySQL server")
@@ -344,7 +344,7 @@ func (connector *leasedMySQLConnector) Connect(ctx context.Context) (driver.Conn
 		return nil, errors.New("startup: initialize MySQL character set")
 	}
 	sessionValues, err := queryMySQLDriverRow(ctx, queryer, mysqlSessionSQL, 14)
-	if err != nil || !validMySQLDriverSession(sessionValues) {
+	if err != nil || !validMySQLDriverSession(sessionValues, compatibility) {
 		_ = connection.Close()
 		return nil, errors.New("startup: verify MySQL session")
 	}
@@ -389,7 +389,7 @@ func mysqlDriverString(value driver.Value) (string, bool) {
 	}
 }
 
-func validMySQLDriverSession(values []driver.Value) bool {
+func validMySQLDriverSession(values []driver.Value, compatibility migrate.MySQLCompatibility) bool {
 	if len(values) != 14 || !mysqlDriverOne(values[1]) || !mysqlDriverOne(values[2]) || !mysqlDriverOne(values[8]) {
 		return false
 	}
@@ -403,6 +403,9 @@ func validMySQLDriverSession(values []driver.Value) bool {
 	syncBinlog, syncBinlogOK := mysqlDriverInteger(values[10])
 	doublewrite, doublewriteOK := mysqlDriverSetting(values[11])
 	flushMethod, flushMethodOK := mysqlDriverString(values[12])
+	if values[12] == nil {
+		flushMethodOK = migrate.RecoverableMySQLDefaultFlushMethod(compatibility)
+	}
 	compileOS, compileOSOK := mysqlDriverString(values[13])
 	return sqlModeOK && exactMySQLModes(sqlMode, "STRICT_TRANS_TABLES", "NO_ENGINE_SUBSTITUTION") &&
 		timeZoneOK && timeZone == "+00:00" &&
@@ -412,7 +415,7 @@ func validMySQLDriverSession(values []driver.Value) bool {
 		collationOK && strings.EqualFold(collation, "utf8mb4_bin") &&
 		logBinOK && syncBinlogOK && (logBin == 0 || syncBinlog == 1) &&
 		doublewriteOK && migrate.RecoverableMySQLDoublewrite(doublewrite) &&
-		flushMethodOK && compileOSOK && migrate.RecoverableMySQLFlushMethod(flushMethod, compileOS)
+		flushMethodOK && compileOSOK && (values[12] == nil || migrate.RecoverableMySQLFlushMethod(flushMethod, compileOS))
 }
 
 func exactMySQLModes(value string, expected ...string) bool {

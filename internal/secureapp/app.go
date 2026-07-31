@@ -28,9 +28,18 @@ type AuthService interface {
 	BootstrapNetwork(context.Context, authn.BootstrapNetworkRequest) (authn.User, error)
 	BeginLogin(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error)
 	Login(context.Context, authn.LoginRequest) (authn.SessionCredentials, error)
+	RecordAuthenticationDenial(context.Context, authn.AuthenticationDenialRequest) error
 	AuthenticateSession(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error)
 	VerifyCSRF(context.Context, authn.Actor, string) error
 	Logout(context.Context, authn.Actor, authn.AuditMetadata) error
+	ChangePassword(context.Context, authn.Actor, authn.ChangePasswordRequest) (authn.SessionCredentials, error)
+	CreateUser(context.Context, authn.Actor, authn.CreateUserRequest) (authn.User, error)
+	ResetPassword(context.Context, authn.Actor, authn.ResetUserPasswordRequest) error
+	RevokeUserCredentials(context.Context, authn.Actor, authn.UserMutationRequest) error
+	SetUserRole(context.Context, authn.Actor, authn.SetUserRoleRequest) (authn.SessionCredentials, error)
+	SetUserStatus(context.Context, authn.Actor, authn.SetUserStatusRequest) (authn.SessionCredentials, error)
+	RequirePasswordReset(context.Context, authn.Actor, authn.UserMutationRequest) error
+	InvalidateAllSessions(context.Context, authn.Actor, authn.AuditMetadata) (int64, error)
 	AuthenticateToken(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error)
 	CreateToken(context.Context, authn.Actor, authn.CreateTokenRequest) (authn.TokenCredentials, error)
 	RevokeToken(context.Context, authn.Actor, int64, authn.AuditMetadata) error
@@ -94,8 +103,16 @@ var routeInventory = []routeSpec{
 	{method: http.MethodPost, path: "/auth/login/begin", handler: (*app).beginLogin},
 	{method: http.MethodPost, path: "/auth/login", handler: (*app).login},
 	{method: http.MethodPost, path: "/auth/logout", handler: (*app).logout},
+	{method: http.MethodPut, path: "/auth/password", handler: (*app).changePassword},
+	{method: http.MethodPost, path: "/auth/sessions/invalidate-all", handler: (*app).invalidateAllSessions},
 	{method: http.MethodPost, path: "/auth/tokens", handler: (*app).createToken},
 	{method: http.MethodDelete, path: "/auth/tokens/:tokenID", handler: (*app).revokeToken},
+	{method: http.MethodPost, path: "/users", handler: (*app).createUser},
+	{method: http.MethodPut, path: "/users/:userID/password", handler: (*app).resetUserPassword},
+	{method: http.MethodPut, path: "/users/:userID/role", handler: (*app).setUserRole},
+	{method: http.MethodPut, path: "/users/:userID/status", handler: (*app).setUserStatus},
+	{method: http.MethodPut, path: "/users/:userID/reset-required", handler: (*app).requireUserPasswordReset},
+	{method: http.MethodPost, path: "/users/:userID/credentials/revoke", handler: (*app).revokeUserCredentials},
 	{method: http.MethodPost, path: "/intakes", handler: (*app).upload},
 }
 

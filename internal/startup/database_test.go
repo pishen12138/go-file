@@ -279,6 +279,16 @@ func TestMySQLDriverIntegerRejectsUint64Overflow(t *testing.T) {
 	}
 }
 
+func TestValidMySQLDriverSessionAcceptsNullFlushMethodOnlyOn84OrNewer(t *testing.T) {
+	values := []driver.Value{[]byte("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"), int64(1), int64(1), []byte("+00:00"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4_bin"), int64(1), int64(1), int64(1), int64(1), nil, []byte("Linux")}
+	if !validMySQLDriverSession(values, migrate.MySQLCompatibility{Major: 8, Minor: 4}) {
+		t.Fatal("MySQL 8.4 documented NULL flush-method default was rejected")
+	}
+	if validMySQLDriverSession(values, migrate.MySQLCompatibility{Major: 8, Minor: 0}) {
+		t.Fatal("MySQL 8.0 NULL flush method was accepted")
+	}
+}
+
 type fakeLeaseConnector struct {
 	version, comment string
 	value            driver.Value

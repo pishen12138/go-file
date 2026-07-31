@@ -336,4 +336,52 @@ var initialCatalog = []Migration{
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
 		},
 	},
+	{
+		version: 2,
+		name:    "m1_api_token_expiry_required",
+		sqlite: []string{
+			`UPDATE m1_api_tokens SET expires_at = created_at, revoked_at = COALESCE(revoked_at, created_at) WHERE expires_at IS NULL`,
+			`DROP INDEX m1_api_tokens_user_id_idx`,
+			`DROP INDEX m1_api_tokens_expires_at_idx`,
+			`ALTER TABLE m1_api_tokens RENAME TO m1_api_tokens_v1`,
+			`CREATE TABLE m1_api_tokens (
+    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    lookup_id BLOB NOT NULL UNIQUE,
+    secret_hmac BLOB NOT NULL,
+    key_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    auth_version INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    scopes TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    last_used_at INTEGER,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES m1_users(id) ON DELETE CASCADE
+)`,
+			`INSERT INTO m1_api_tokens (id, lookup_id, secret_hmac, key_id, user_id, auth_version, name, scopes, expires_at, revoked_at, last_used_at, created_at)
+SELECT id, lookup_id, secret_hmac, key_id, user_id, auth_version, name, scopes, expires_at, revoked_at, last_used_at, created_at FROM m1_api_tokens_v1`,
+			`DROP TABLE m1_api_tokens_v1`,
+			`CREATE INDEX m1_api_tokens_user_id_idx ON m1_api_tokens(user_id)`,
+			`CREATE INDEX m1_api_tokens_expires_at_idx ON m1_api_tokens(expires_at)`,
+		},
+		mysql: []string{
+			`UPDATE m1_api_tokens SET expires_at = created_at, revoked_at = COALESCE(revoked_at, created_at) WHERE expires_at IS NULL`,
+			`ALTER TABLE m1_api_tokens MODIFY expires_at BIGINT NOT NULL`,
+		},
+	},
+	{
+		version: 3,
+		name:    "m1_upload_intake_artifact_expected",
+		sqlite: []string{
+			`ALTER TABLE m1_upload_intakes ADD COLUMN artifact_expected INTEGER NOT NULL DEFAULT 0 CHECK (artifact_expected IN (0, 1))`,
+			`ALTER TABLE m1_upload_intakes ADD COLUMN artifact_identity TEXT`,
+			`UPDATE m1_upload_intakes SET artifact_expected = 1 WHERE status IN ('reserved', 'staged')`,
+		},
+		mysql: []string{
+			`ALTER TABLE m1_upload_intakes ADD COLUMN artifact_expected ENUM('0', '1') CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '0'`,
+			`ALTER TABLE m1_upload_intakes ADD COLUMN artifact_identity CHAR(48) CHARACTER SET ascii COLLATE ascii_bin NULL`,
+			`UPDATE m1_upload_intakes SET artifact_expected = '1' WHERE status IN ('reserved', 'staged')`,
+		},
+	},
 }

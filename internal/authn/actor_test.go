@@ -22,7 +22,7 @@ func TestActorOwnershipScopeAdminAndStaleness(t *testing.T) {
 
 	userToken := createToken(t, environment, userSession.Session.Actor, "upload", []Scope{ScopeUpload}, nil)
 	userTokenPrincipal := authenticateToken(t, environment, userToken.Token, ScopeUpload)
-	if _, err := environment.manager.CreateToken(context.Background(), userTokenPrincipal.Actor, CreateTokenRequest{Name: "nested", Scopes: []Scope{ScopeUpload}, Audit: requestAudit(SourceAPI)}); !errors.Is(err, ErrPermissionDenied) {
+	if _, err := environment.manager.CreateToken(context.Background(), userTokenPrincipal.Actor, CreateTokenRequest{Name: "nested", Scopes: []Scope{ScopeUpload}, ExpiresAt: environment.clock.Now().Add(time.Hour), Audit: requestAudit(SourceAPI)}); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("token actor creation error = %v", err)
 	}
 	revocable := createToken(t, environment, userSession.Session.Actor, "revocable", []Scope{ScopeUpload}, nil)
@@ -32,7 +32,7 @@ func TestActorOwnershipScopeAdminAndStaleness(t *testing.T) {
 	if err := environment.manager.RevokeToken(context.Background(), userSession.Session.Actor, createToken(t, environment, otherSession.Session.Actor, "other", []Scope{ScopeUpload}, nil).Metadata.ID, requestAudit(SourceWeb)); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("cross-user revoke error = %v", err)
 	}
-	if err := environment.manager.ChangePassword(context.Background(), userTokenPrincipal.Actor, ChangePasswordRequest{NewPassword: []byte("not from token actor"), Audit: requestAudit(SourceAPI)}); !errors.Is(err, ErrPermissionDenied) {
+	if _, err := environment.manager.ChangePassword(context.Background(), userTokenPrincipal.Actor, ChangePasswordRequest{NewPassword: []byte("not from token actor"), Audit: requestAudit(SourceAPI)}); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("token password change error = %v", err)
 	}
 	if err := environment.manager.DisableUser(context.Background(), userSession.Session.Actor, UserMutationRequest{UserID: other.ID, Audit: requestAudit(SourceWeb)}); !errors.Is(err, ErrPermissionDenied) {
@@ -51,7 +51,7 @@ func TestActorOwnershipScopeAdminAndStaleness(t *testing.T) {
 	if _, err := environment.manager.AuthenticateToken(context.Background(), userToken.Token, requestAudit(SourceAPI)); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("reset-required token error = %v", err)
 	}
-	if _, err := environment.manager.CreateToken(context.Background(), userSession.Session.Actor, CreateTokenRequest{Name: "stale", Scopes: []Scope{ScopeUpload}, Audit: requestAudit(SourceWeb)}); !errors.Is(err, ErrUnauthenticated) {
+	if _, err := environment.manager.CreateToken(context.Background(), userSession.Session.Actor, CreateTokenRequest{Name: "stale", Scopes: []Scope{ScopeUpload}, ExpiresAt: environment.clock.Now().Add(time.Hour), Audit: requestAudit(SourceWeb)}); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("stale session token creation error = %v", err)
 	}
 	resetPassword := []byte("alice reset secure password")
@@ -66,7 +66,7 @@ func TestActorOwnershipScopeAdminAndStaleness(t *testing.T) {
 	if err := environment.manager.DisableUser(context.Background(), adminSession.Session.Actor, UserMutationRequest{UserID: other.ID, Audit: requestAudit(SourceWeb)}); err != nil {
 		t.Fatalf("admin DisableUser() error = %v", err)
 	}
-	if _, err := environment.manager.CreateToken(context.Background(), otherSession.Session.Actor, CreateTokenRequest{Name: "disabled", Scopes: []Scope{ScopeUpload}, Audit: requestAudit(SourceWeb)}); !errors.Is(err, ErrUnauthenticated) {
+	if _, err := environment.manager.CreateToken(context.Background(), otherSession.Session.Actor, CreateTokenRequest{Name: "disabled", Scopes: []Scope{ScopeUpload}, ExpiresAt: environment.clock.Now().Add(time.Hour), Audit: requestAudit(SourceWeb)}); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("disabled actor creation error = %v", err)
 	}
 	_ = admin
@@ -83,12 +83,13 @@ func TestPasswordChangeTokenCreateRace(t *testing.T) {
 	go func() {
 		defer wait.Done()
 		<-start
-		results <- environment.manager.ChangePassword(context.Background(), session.Session.Actor, ChangePasswordRequest{NewPassword: []byte("replacement secure password"), Audit: requestAudit(SourceWeb)})
+		_, err := environment.manager.ChangePassword(context.Background(), session.Session.Actor, ChangePasswordRequest{NewPassword: []byte("replacement secure password"), Audit: requestAudit(SourceWeb)})
+		results <- err
 	}()
 	go func() {
 		defer wait.Done()
 		<-start
-		_, err := environment.manager.CreateToken(context.Background(), session.Session.Actor, CreateTokenRequest{Name: "racing", Scopes: []Scope{ScopeUpload}, Audit: requestAudit(SourceWeb)})
+		_, err := environment.manager.CreateToken(context.Background(), session.Session.Actor, CreateTokenRequest{Name: "racing", Scopes: []Scope{ScopeUpload}, ExpiresAt: environment.clock.Now().Add(time.Hour), Audit: requestAudit(SourceWeb)})
 		results <- err
 	}()
 	close(start)
@@ -117,7 +118,8 @@ func TestLastLoginAdministratorInvariant(t *testing.T) {
 			return manager.DisableUser(context.Background(), actor, UserMutationRequest{UserID: userID, Audit: requestAudit(SourceWeb)})
 		}},
 		{name: "demote", apply: func(manager *Manager, actor Actor, userID int64) error {
-			return manager.DemoteUser(context.Background(), actor, UserMutationRequest{UserID: userID, Audit: requestAudit(SourceWeb)})
+			_, err := manager.DemoteUser(context.Background(), actor, UserMutationRequest{UserID: userID, Audit: requestAudit(SourceWeb)})
+			return err
 		}},
 		{name: "require password reset", apply: func(manager *Manager, actor Actor, userID int64) error {
 			return manager.RequirePasswordReset(context.Background(), actor, UserMutationRequest{UserID: userID, Audit: requestAudit(SourceWeb)})
@@ -201,6 +203,31 @@ func TestLastLoginAdministratorInvariant(t *testing.T) {
 	}
 }
 
+func TestSelfDemotionRotatesToUserSession(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	admin := bootstrapAdmin(t, environment)
+	addUser(t, environment, "backup-admin", RoleAdmin)
+	session := beginAndLogin(t, environment, admin.Username, testPassword, SourceWeb)
+	replacement, err := environment.manager.DemoteUser(context.Background(), session.Session.Actor, UserMutationRequest{UserID: admin.ID, Audit: requestAudit(SourceWeb)})
+	if err != nil {
+		t.Fatalf("DemoteUser() error = %v", err)
+	}
+	if replacement.Session.Role != RoleUser || replacement.Session.AuthVersion != session.Session.AuthVersion+1 ||
+		!replacement.Session.CreatedAt.Equal(session.Session.CreatedAt) || !replacement.Session.AbsoluteExpiresAt.Equal(session.Session.AbsoluteExpiresAt) {
+		t.Fatalf("replacement session = %+v", replacement.Session)
+	}
+	if _, err := environment.manager.AuthenticateSession(context.Background(), session.Cookie.Value, requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("old administrator session error = %v", err)
+	}
+	principal, err := environment.manager.AuthenticateSession(context.Background(), replacement.Cookie.Value, requestAudit(SourceWeb))
+	if err != nil || principal.Role != RoleUser {
+		t.Fatalf("replacement principal = %+v, %v", principal, err)
+	}
+	if _, err := environment.manager.InvalidateAllSessions(context.Background(), replacement.Session.Actor, requestAudit(SourceWeb)); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("demoted actor retained administrator permission: %v", err)
+	}
+}
+
 func TestChangePasswordHashesBeforeMutationLocksAndRevalidatesActor(t *testing.T) {
 	environment := newTestEnvironment(t, 4)
 	bootstrapAdmin(t, environment)
@@ -214,7 +241,8 @@ func TestChangePasswordHashesBeforeMutationLocksAndRevalidatesActor(t *testing.T
 
 	passwordResult := make(chan error, 1)
 	go func() {
-		passwordResult <- environment.manager.ChangePassword(context.Background(), session.Session.Actor, ChangePasswordRequest{NewPassword: []byte("replacement secure password"), Audit: requestAudit(SourceWeb)})
+		_, err := environment.manager.ChangePassword(context.Background(), session.Session.Actor, ChangePasswordRequest{NewPassword: []byte("replacement secure password"), Audit: requestAudit(SourceWeb)})
+		passwordResult <- err
 	}()
 	select {
 	case <-reader.started:

@@ -75,7 +75,7 @@ M0-B 决策记录：`docs/decisions/m0b-platform-decision.md`。其中 `LOCAL_IM
 
 | Gate ID | 名称 | 通过条件 | 关联需求 |
 |---|---|---|---|
-| G-M1-TESTBED | 测试基础 | 真实单元+路由测试 harness + 双数据库测试 + 迁移 ledger；`[no test files]` 不算通过 | — |
+| G-M1-TESTBED | 测试基础 | 真实单元+路由测试 harness + 双数据库测试 + 迁移 ledger；`[no test files]` 不算通过 | REQ-MIG-001 |
 | G-M1-BOOTSTRAP | 首启初始化 | 无固定默认密码；仅 loopback/一次性高熵 secret；原子且不可重开；并发只一成功 | REQ-AUTH-001 |
 | G-M1-PWHASH | 密码安全 | 新密码和当前 hash 仅使用 Argon2id；bcrypt 只识别历史 hash 且成功验证后立即重哈希；无明文；空/缺字段服务端拒绝；参数升级重哈希；改密后撤销会话 | REQ-AUTH-002 |
 | G-M1-SESSION | 会话生命周期 | 安全随机 Session ID；Cookie 为 Host-only 且设置 HttpOnly、Secure、SameSite=Lax 或更严格策略；登录/提权/降权/改密轮换；封禁/删除立即失效；CSRF+Origin 校验 | REQ-AUTH-003 |
@@ -83,7 +83,7 @@ M0-B 决策记录：`docs/decisions/m0b-platform-decision.md`。其中 `LOCAL_IM
 | G-M1-HEADERS | 安全响应头 | nosniff/CSP/CORP/受控 CORS/Referrer-Policy；可信代理；日志脱敏 | REQ-UPLOAD-002 |
 | G-M1-UPLOAD-SKEL | 上传接收骨架 | 流式接收、临时目录不可 Web 服务、配额预留、原子落盘、失败补偿基础 | REQ-UPLOAD-001 |
 | G-M1-MIGRATE | 版本化迁移框架 | 版本+校验和+迁移锁+dry-run+重入；SQLite/MySQL 同语义集成测试；失败阻止启动 | REQ-MIG-001 |
-| G-M1-AUDIT | 审计事件管道 | 追加写、结构化事件、关键操作写入失败即失败关闭 | REQ-AUDIT-001 |
+| G-M1-AUDIT | 审计事件管道 | M1 认证、用户/权限、Token 和上传操作写追加式结构化事件；关键操作写入失败即失败关闭 | REQ-AUDIT-001 |
 
 ### M2-M6 交付 Gate
 
@@ -91,8 +91,8 @@ M0-B 决策记录：`docs/decisions/m0b-platform-decision.md`。其中 `LOCAL_IM
 |---|---|---|---|
 | G-M2-MODEL | Resource/Share 模型 | Resource/Share 字段、状态和默认拒绝不变量在 SQLite/MySQL 同语义 | REQ-DOM-001, REQ-DOM-002 |
 | G-M2-AUTHZ | 统一对象授权 | 所有文件、图片、缩略图、HEAD/Range、旧 URL 和 API 入口使用同一授权决策 | REQ-DOM-002, REQ-DOM-004 |
-| G-M2-SHARE | Share 生命周期 | token、密码 grant、时间、撤销和策略版本在全部入口一致生效 | REQ-AUTH-005, REQ-SHARE-001, REQ-SHARE-002 |
-| G-M2-DELETE | 删除生命周期 | 默认软删除、Share 撤销、幂等 GC、quarantine 和 DB/FS 对账通过 | REQ-UPLOAD-004 |
+| G-M2-SHARE | Share 生命周期 | token、密码 grant、时间、撤销和策略版本在全部入口一致生效 | REQ-AUTH-005, REQ-SHARE-001, REQ-SHARE-002, REQ-AUDIT-001 |
+| G-M2-DELETE | 删除生命周期 | 默认软删除、Share 撤销、幂等 GC、quarantine 和 DB/FS 对账通过 | REQ-UPLOAD-004, REQ-AUDIT-001 |
 | G-M2-MIGRATE | 历史迁移 | 双库 dry-run/重入/故障恢复通过；未知 owner/resource 默认 quarantine | REQ-MIG-002 |
 | G-M3A-COUNT | 权威下载计数 | 并发许可、实际响应字节和 max_downloads 原子性通过 | REQ-SHARE-003 |
 | G-M3A-PERM | 命名权限 | own/any 权限矩阵覆盖 UI/API 且无散落角色整数旁路 | REQ-PERM-001 |
@@ -106,7 +106,7 @@ M0-B 决策记录：`docs/decisions/m0b-platform-decision.md`。其中 `LOCAL_IM
 | G-M5-PRIV | 隐私最小化 | IP/Referer/路径最小化、HMAC 假名化、留存和删除规则通过 | REQ-PRIV-001 |
 | G-M5-AUDIT | 审计完整性 | 事件类别/字段完整，追加写或完整性链可验证，查看/导出/清理自身也被审计 | REQ-AUDIT-001 |
 | G-M5-OBS | 可观测性 | startup/liveness/readiness 和低基数指标在依赖故障下语义正确 | REQ-OBS-001 |
-| G-M6-BACKUP | 备份恢复 | 加密异机备份、隔离恢复、完整性/撤销状态对账满足 RPO/RTO | REQ-BACKUP-001 |
+| G-M6-BACKUP | 备份恢复 | 加密异机备份、隔离恢复、完整性/撤销状态对账满足 RPO/RTO | REQ-BACKUP-001, REQ-AUDIT-001 |
 | G-M6-PERF | 性能基线 | SQLite/MySQL 分别满足固定规模、并发、RSS、p95 和错误率预算 | REQ-PERF-001 |
 | G-M6-TIER1 | Tier 1 支持矩阵 | 清装、升级、恢复、回滚、HTTPS、依赖故障和安全验收全部完成 | REQ-SUPPLY-003 |
 | G-RELEASE-EVIDENCE | Release 供应链证据 | 候选 SHA-256、SBOM、许可证、签名、验证命令、provenance、容器扫描和漏洞/VEX 政策全部通过 | REQ-SUPPLY-002 |

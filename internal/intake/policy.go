@@ -6,9 +6,15 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
+
+const ParserTimeLimit = 5 * time.Second
+
+const maxDeclaredMIMELength = 1024
 
 var activeExtensions = map[string]bool{
 	".html":  true,
@@ -104,7 +110,7 @@ var longestActiveMarker = func() int {
 }()
 
 func normalizeDeclaredMIME(value string) (string, error) {
-	if strings.TrimSpace(value) == "" {
+	if strings.TrimSpace(value) == "" || len(value) > maxDeclaredMIMELength {
 		return "", fmt.Errorf("%w: declared MIME is required", ErrInvalidRequest)
 	}
 	mediaType, _, err := mime.ParseMediaType(value)
@@ -117,6 +123,63 @@ func normalizeDeclaredMIME(value string) (string, error) {
 type streamValidator interface {
 	Write([]byte) (int, error)
 	Finalize() error
+}
+
+type parserBudget struct {
+	wallNow       func() time.Time
+	cpuNow        func() (time.Duration, error)
+	wallRemaining time.Duration
+	cpuRemaining  time.Duration
+}
+
+func newParserBudget(wallNow func() time.Time, cpuNow func() (time.Duration, error)) *parserBudget {
+	return &parserBudget{
+		wallNow:       wallNow,
+		cpuNow:        cpuNow,
+		wallRemaining: ParserTimeLimit,
+		cpuRemaining:  ParserTimeLimit,
+	}
+}
+
+func (b *parserBudget) run(operation func() error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	wallStarted := b.wallNow()
+	cpuStarted, cpuErr := b.cpuNow()
+	if cpuErr != nil {
+		return ErrParserLimit
+	}
+	err := operation()
+	wallElapsed := b.wallNow().Sub(wallStarted)
+	cpuFinished, cpuErr := b.cpuNow()
+	if cpuErr != nil {
+		return ErrParserLimit
+	}
+	cpuElapsed := cpuFinished - cpuStarted
+	if wallElapsed < 0 || cpuElapsed < 0 || wallElapsed >= b.wallRemaining || cpuElapsed >= b.cpuRemaining {
+		return ErrParserLimit
+	}
+	b.wallRemaining -= wallElapsed
+	b.cpuRemaining -= cpuElapsed
+	return err
+}
+
+type budgetedValidator struct {
+	validator streamValidator
+	budget    *parserBudget
+}
+
+func (v budgetedValidator) Write(data []byte) (written int, err error) {
+	err = v.budget.run(func() error {
+		var validateErr error
+		written, validateErr = v.validator.Write(data)
+		return validateErr
+	})
+	return written, err
+}
+
+func (v budgetedValidator) Finalize() error {
+	return v.budget.run(v.validator.Finalize)
 }
 
 // validateType establishes the only currently enabled complete policy. Other

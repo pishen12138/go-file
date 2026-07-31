@@ -64,7 +64,8 @@ func verifyDatabaseSettingsConn(ctx context.Context, conn *sql.Conn, dialect Dia
 		return nil
 
 	case MySQL:
-		var version, versionComment, sqlMode, timeZone, doublewrite, flushMethod, compileOS string
+		var version, versionComment, sqlMode, timeZone, doublewrite, compileOS string
+		var flushMethod sql.NullString
 		var charsetClient, charsetConnection, charsetResults, collationConnection string
 		var foreignKeyChecks, autocommit, flushLog, logBin, syncBinlog int
 		if err := conn.QueryRowContext(ctx,
@@ -74,7 +75,7 @@ func verifyDatabaseSettingsConn(ctx context.Context, conn *sql.Conn, dialect Dia
 				Dialect: MySQL, Setting: "session semantics", Expected: "MySQL 5.7.x, 8.x, or 9.x; strict SQL mode; foreign_key_checks=1; autocommit=1", Actual: "unavailable", Cause: err,
 			}
 		}
-		_, err := ClassifyMySQLVersion(version, versionComment)
+		compatibility, err := ClassifyMySQLVersion(version, versionComment)
 		if err != nil {
 			return err
 		}
@@ -123,9 +124,13 @@ func verifyDatabaseSettingsConn(ctx context.Context, conn *sql.Conn, dialect Dia
 				Dialect: MySQL, Setting: "@@GLOBAL.innodb_doublewrite", Expected: "ON or DETECT_AND_RECOVER", Actual: doublewrite,
 			}
 		}
-		if !RecoverableMySQLFlushMethod(flushMethod, compileOS) {
+		if flushMethod.Valid && !RecoverableMySQLFlushMethod(flushMethod.String, compileOS) || !flushMethod.Valid && !RecoverableMySQLDefaultFlushMethod(compatibility) {
+			actual := flushMethod.String
+			if !flushMethod.Valid {
+				actual = "NULL (server default)"
+			}
 			return &DatabaseSettingsError{
-				Dialect: MySQL, Setting: "@@GLOBAL.innodb_flush_method", Expected: "fsync-capable method", Actual: flushMethod,
+				Dialect: MySQL, Setting: "@@GLOBAL.innodb_flush_method", Expected: "fsync-capable method", Actual: actual,
 			}
 		}
 		return nil
@@ -157,6 +162,12 @@ func RecoverableMySQLFlushMethod(value, compileOS string) bool {
 	default:
 		return false
 	}
+}
+
+// RecoverableMySQLDefaultFlushMethod reports whether SQL NULL denotes the
+// platform-selected fsync-capable default introduced by Oracle MySQL 8.4.
+func RecoverableMySQLDefaultFlushMethod(compatibility MySQLCompatibility) bool {
+	return compatibility.Major > 8 || compatibility.Major == 8 && compatibility.Minor >= 4
 }
 
 func verifyMySQLVersion(version string) error {

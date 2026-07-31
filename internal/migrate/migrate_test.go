@@ -15,11 +15,11 @@ import (
 
 func TestCatalogIsDetachedAndChecksumsAreDialectSpecific(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 1 {
-		t.Fatalf("catalog length = %d, want 1", len(catalog))
+	if len(catalog) != 3 {
+		t.Fatalf("catalog length = %d, want 3", len(catalog))
 	}
-	if catalog[0].Version() != 1 || catalog[0].Name() == "" {
-		t.Fatalf("unexpected migration descriptor: version=%d name=%q", catalog[0].Version(), catalog[0].Name())
+	if catalog[0].Version() != 1 || catalog[0].Name() == "" || catalog[1].Version() != 2 || catalog[1].Name() == "" || catalog[2].Version() != 3 || catalog[2].Name() != "m1_upload_intake_artifact_expected" {
+		t.Fatalf("unexpected migration descriptors: %d/%q, %d/%q, %d/%q", catalog[0].Version(), catalog[0].Name(), catalog[1].Version(), catalog[1].Name(), catalog[2].Version(), catalog[2].Name())
 	}
 
 	sqliteStatements, err := catalog[0].Statements(SQLite)
@@ -62,6 +62,238 @@ func TestCatalogIsDetachedAndChecksumsAreDialectSpecific(t *testing.T) {
 	}
 	if changedChecksum == sqliteChecksum {
 		t.Fatal("migration name was not included in checksum")
+	}
+}
+
+func TestMigrationV1ChecksumsRemainImmutable(t *testing.T) {
+	want := map[Dialect]string{
+		SQLite: "bac85ea874755dc21bcd5cbfed239d7600fcc18ccb8c0b62139ec260f3c3ae8b",
+		MySQL:  "fd86bcc96ab014d1b421402024a00e0907b0e1490e720f54a46afa9774eb0dad",
+	}
+	for dialect, expected := range want {
+		checksum, err := Catalog()[0].Checksum(dialect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checksum != expected {
+			t.Fatalf("migration v1 %s checksum = %s, want %s", dialect, checksum, expected)
+		}
+	}
+}
+
+func TestLaterMigrationChecksumsRemainImmutable(t *testing.T) {
+	want := map[int]map[Dialect]string{
+		1: {SQLite: "5b103d3db1785ad67156c67e3bc67f43f7a24d85caa98ceaac9789a3d1a607db", MySQL: "4971ad8f623266ae3daaa76cc67df7052dc9b79c2af8d23c452ff3d5ccd873a0"},
+		2: {SQLite: "14a3de4c3ff310845b1c3485b1b1923dc336cd873da3e3850b0abf2872c3ab07", MySQL: "f2e998a5240f1c38c06010341cdef9c1c0c3d40cfe4ec2072927791f63241d96"},
+	}
+	for index, dialects := range want {
+		for dialect, expected := range dialects {
+			checksum, err := Catalog()[index].Checksum(dialect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if checksum != expected {
+				t.Fatalf("migration v%d %s checksum = %s, want %s", index+1, dialect, checksum, expected)
+			}
+		}
+	}
+}
+
+func TestSQLiteTokenExpiryMigrationRevokesIndefiniteTokens(t *testing.T) {
+	db := openSQLite(t)
+	ctx := context.Background()
+	if _, err := db.Exec(sqliteLockSQL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migration_lock (id) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(sqliteLedgerSQL); err != nil {
+		t.Fatal(err)
+	}
+	v1 := Catalog()[0]
+	statements, err := v1.Statements(SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checksum, err := v1.Checksum(SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (1, ?, ?, 0, 1)`, v1.Name(), checksum); err != nil {
+		t.Fatal(err)
+	}
+	result, err := db.Exec(`INSERT INTO m1_users (username, password_hash, reset_required, role, status, auth_version, created_at, updated_at) VALUES ('migration-user', X'01', 0, 'user', 'active', 1, 10, 10)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO m1_api_tokens (lookup_id, secret_hmac, key_id, user_id, auth_version, name, scopes, expires_at, created_at) VALUES (X'01', X'02', 'key', ?, 1, 'finite', 'upload', 100, 10), (X'03', X'04', 'key', ?, 1, 'indefinite', 'upload', NULL, 20)`, userID, userID); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Plan(ctx, db, SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan) != 2 || plan[0].Version != 2 || plan[1].Version != 3 {
+		t.Fatalf("upgrade plan = %+v, want versions 2 and 3", plan)
+	}
+	if err := Apply(ctx, db, SQLite); err != nil {
+		t.Fatal(err)
+	}
+	var finiteExpiry int64
+	var finiteRevoked sql.NullInt64
+	if err := db.QueryRow(`SELECT expires_at, revoked_at FROM m1_api_tokens WHERE name = 'finite'`).Scan(&finiteExpiry, &finiteRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if finiteExpiry != 100 || finiteRevoked.Valid {
+		t.Fatalf("finite token changed: expiry=%d revoked=%v", finiteExpiry, finiteRevoked.Valid)
+	}
+	var indefiniteExpiry, indefiniteRevoked int64
+	if err := db.QueryRow(`SELECT expires_at, revoked_at FROM m1_api_tokens WHERE name = 'indefinite'`).Scan(&indefiniteExpiry, &indefiniteRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if indefiniteExpiry != 20 || indefiniteRevoked != 20 {
+		t.Fatalf("indefinite token expiry/revocation = %d/%d, want 20/20", indefiniteExpiry, indefiniteRevoked)
+	}
+	rows, err := db.Query(`PRAGMA table_info(m1_api_tokens)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	foundNotNull := false
+	for rows.Next() {
+		var cid, notNull, primary int
+		var name, dataType string
+		var defaultValue interface{}
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primary); err != nil {
+			t.Fatal(err)
+		}
+		if name == "expires_at" {
+			foundNotNull = notNull == 1
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !foundNotNull {
+		t.Fatal("m1_api_tokens.expires_at remained nullable")
+	}
+}
+
+func TestSQLiteArtifactExpectationMigrationBackfillsActiveRows(t *testing.T) {
+	db := openSQLite(t)
+	ctx := context.Background()
+	if _, err := db.Exec(sqliteLockSQL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migration_lock (id) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(sqliteLedgerSQL); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range Catalog()[:2] {
+		statements, err := migration.Statements(SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checksum, err := migration.Checksum(SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, ?, ?, 0, ?)`, migration.Version(), migration.Name(), checksum, migration.Version()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for index, status := range []string{"reserved", "staged", "failed"} {
+		key := fmt.Sprintf("%064x", index+1)
+		artifact := fmt.Sprintf("%064x", index+11)
+		if _, err := db.Exec(`INSERT INTO m1_upload_intakes (lookup_id, original_filename, storage_key, artifact_id, content_type, expected_size, received_size, status, created_at, updated_at) VALUES (?, 'migration.txt', ?, ?, 'text/plain', 1, 0, ?, 1, 1)`, []byte{byte(index + 1)}, key, artifact, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := Plan(ctx, db, SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan) != 1 || plan[0].Version != 3 {
+		t.Fatalf("upgrade plan = %+v, want only version 3", plan)
+	}
+	if err := Apply(ctx, db, SQLite); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		status string
+		want   int64
+	}{{"reserved", 1}, {"staged", 1}, {"failed", 0}} {
+		var actual int64
+		if err := db.QueryRow(`SELECT artifact_expected FROM m1_upload_intakes WHERE status = ?`, test.status).Scan(&actual); err != nil {
+			t.Fatal(err)
+		}
+		if actual != test.want {
+			t.Fatalf("%s artifact_expected = %d, want %d", test.status, actual, test.want)
+		}
+	}
+	var identities int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM m1_upload_intakes WHERE artifact_identity IS NOT NULL`).Scan(&identities); err != nil || identities != 0 {
+		t.Fatalf("backfilled artifact identities = %d, %v; want 0", identities, err)
+	}
+	if _, err := db.Exec(`INSERT INTO m1_upload_intakes (lookup_id, original_filename, storage_key, artifact_id, content_type, expected_size, received_size, status, created_at, updated_at) VALUES (X'09', 'default.txt', ?, ?, 'text/plain', 1, 0, 'failed', 1, 1)`, strings.Repeat("9", 64), strings.Repeat("8", 64)); err != nil {
+		t.Fatal(err)
+	}
+	var defaultValue int64
+	if err := db.QueryRow(`SELECT artifact_expected FROM m1_upload_intakes WHERE original_filename = 'default.txt'`).Scan(&defaultValue); err != nil || defaultValue != 0 {
+		t.Fatalf("default artifact_expected = %d, %v; want 0", defaultValue, err)
+	}
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET artifact_expected = 2 WHERE original_filename = 'default.txt'`); err == nil {
+		t.Fatal("schema accepted artifact_expected outside 0/1")
+	}
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET artifact_expected = NULL WHERE original_filename = 'default.txt'`); err == nil {
+		t.Fatal("schema accepted NULL artifact_expected")
+	}
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET artifact_identity = ? WHERE original_filename = 'default.txt'`, strings.Repeat("a", 48)); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyLiveSchema(ctx, db, SQLite); err != nil {
+		t.Fatalf("VerifyLiveSchema(terminal retained identity) error = %v", err)
+	}
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET artifact_expected = 0, artifact_identity = NULL WHERE original_filename = 'default.txt'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET artifact_expected = 0, artifact_identity = ? WHERE status = 'reserved'`, strings.Repeat("a", 48)); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyLiveSchema(ctx, db, SQLite); !errors.Is(err, ErrSchemaDrift) {
+		t.Fatalf("VerifyLiveSchema(identity without expectation) error = %v; want ErrSchemaDrift", err)
+	}
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET artifact_expected = 1, artifact_identity = NULL WHERE status = 'reserved'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET artifact_identity = 'ABC' WHERE status = 'reserved'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyLiveSchema(ctx, db, SQLite); !errors.Is(err, ErrSchemaDrift) {
+		t.Fatalf("VerifyLiveSchema(malformed identity) error = %v; want ErrSchemaDrift", err)
+	}
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET artifact_identity = NULL WHERE status = 'reserved'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyLiveSchema(ctx, db, SQLite); err != nil {
+		t.Fatalf("VerifyLiveSchema() error = %v", err)
 	}
 }
 
@@ -286,8 +518,8 @@ func TestApplyAndReentry(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*), MAX(applied_at) FROM schema_migrations`).Scan(&count, &secondAppliedAt); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 || secondAppliedAt != appliedAt {
-		t.Fatalf("repeat Apply mutated ledger: count=%d applied_at=%d, want count=1 applied_at=%d", count, secondAppliedAt, appliedAt)
+	if count != int64(len(Catalog())) || secondAppliedAt < appliedAt {
+		t.Fatalf("repeat Apply mutated ledger: count=%d applied_at=%d, want count=%d and applied_at >= %d", count, secondAppliedAt, len(Catalog()), appliedAt)
 	}
 	plan, err := Plan(ctx, db, SQLite)
 	if err != nil {
@@ -378,8 +610,8 @@ func TestConcurrentApplyIsSerialized(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 1 {
-		t.Fatalf("ledger rows = %d, want 1", rows)
+	if rows != len(Catalog()) {
+		t.Fatalf("ledger rows = %d, want %d", rows, len(Catalog()))
 	}
 }
 
@@ -595,6 +827,12 @@ func TestMySQLSafetyValueClassification(t *testing.T) {
 	if !RecoverableMySQLFlushMethod("normal", "Win64") || RecoverableMySQLFlushMethod("normal", "Linux") {
 		t.Fatal("normal flush mode was not limited to Windows MySQL")
 	}
+	if !RecoverableMySQLDefaultFlushMethod(MySQLCompatibility{Major: 8, Minor: 4}) || !RecoverableMySQLDefaultFlushMethod(MySQLCompatibility{Major: 9}) {
+		t.Fatal("Oracle MySQL 8.4+ default flush method was rejected")
+	}
+	if RecoverableMySQLDefaultFlushMethod(MySQLCompatibility{Major: 8, Minor: 0}) || RecoverableMySQLDefaultFlushMethod(MySQLCompatibility{Major: 5, Minor: 7}) {
+		t.Fatal("pre-8.4 NULL flush method was accepted")
+	}
 	for _, test := range []struct {
 		currentUser string
 		want        string
@@ -672,7 +910,8 @@ func TestVerifyLiveSQLiteSchemaRejectsDrift(t *testing.T) {
     content_type TEXT NOT NULL, expected_size INTEGER NOT NULL CHECK (expected_size >= 0),
     received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0), content_sha256 BLOB,
     status TEXT NOT NULL CHECK (status IN ('reserved', 'staged', 'failed')), expires_at INTEGER,
-    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+	    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+	    artifact_expected INTEGER NOT NULL DEFAULT 0 CHECK (artifact_expected IN (0, 1)),
     FOREIGN KEY (user_id) REFERENCES m1_users(id) ON DELETE SET NULL
 )`)
 		if err := VerifyLiveSchema(context.Background(), db, SQLite); !errors.Is(err, ErrSchemaDrift) {
@@ -746,7 +985,8 @@ func TestNewerVersionFailsClosed(t *testing.T) {
 	if err := Apply(context.Background(), db, SQLite); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (2, 'future', 'future', 0, 1)`); err != nil {
+	futureVersion := Catalog()[len(Catalog())-1].Version() + 1
+	if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, 'future', 'future', 0, 1)`, futureVersion); err != nil {
 		t.Fatal(err)
 	}
 	if err := Apply(context.Background(), db, SQLite); !errors.Is(err, ErrNewerVersion) {

@@ -282,7 +282,7 @@ M0-A 分两个证据批次：
 
 ### Tier 1 目标
 
-Linux amd64 Docker + MySQL 8.0 + Redis 7 + Caddy HTTPS。
+Linux amd64 Docker + Oracle MySQL 8.4 LTS + Redis 7 + Caddy HTTPS。
 
 ### 工作项
 

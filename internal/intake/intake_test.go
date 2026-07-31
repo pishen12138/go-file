@@ -1,3 +1,5 @@
+//go:build linux || windows
+
 package intake
 
 import (
@@ -14,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -210,6 +213,168 @@ func TestActiveContentIsScannedAcrossTheCompleteStream(t *testing.T) {
 	}
 }
 
+func TestParserProcessingBudgetIsCumulativeAndDeterministic(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		wallDurations []time.Duration
+		cpuDurations  []time.Duration
+	}{
+		{name: "wall clock", wallDurations: []time.Duration{0, 3 * time.Second, 2 * time.Second}},
+		{name: "CPU", cpuDurations: []time.Duration{0, 3 * time.Second, 2 * time.Second}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			wall := &scriptedParserClock{durations: test.wallDurations}
+			cpu := &scriptedParserClock{durations: test.cpuDurations}
+			service.parserNow = wall.Now
+			service.parserCPU = func() (time.Duration, error) { return cpu.Elapsed(), nil }
+			payload := []byte("ordinary passive text")
+
+			_, err := service.Upload(context.Background(), textRequest("owner-1", "note.txt", payload, bytes.NewReader(payload)))
+			if !errors.Is(err, ErrParserLimit) {
+				t.Fatalf("Upload() error = %v; want ErrParserLimit", err)
+			}
+			if reason := store.failedReason(); reason != "parser_limit" {
+				t.Fatalf("failure audit reason = %q; want parser_limit", reason)
+			}
+			assertFailedAndClean(t, store, root)
+		})
+	}
+}
+
+func TestParserBudgetExcludesPayloadTransferTime(t *testing.T) {
+	store := newFakeStore()
+	service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+	clock := &manualParserClock{}
+	service.parserNow = clock.Now
+	service.parserCPU = func() (time.Duration, error) { return 0, nil }
+	payload := bytes.Repeat([]byte("ordinary passive text\n"), 100)
+	reader := &advancingReader{reader: bytes.NewReader(payload), clock: clock, advance: ParserTimeLimit}
+
+	if _, err := service.Upload(context.Background(), textRequest("owner-1", "note.txt", payload, reader)); err != nil {
+		t.Fatalf("Upload() error = %v; transfer time was charged to parser budget", err)
+	}
+	if clock.Elapsed() < 2*ParserTimeLimit {
+		t.Fatalf("simulated transfer time = %v; want at least %v", clock.Elapsed(), 2*ParserTimeLimit)
+	}
+}
+
+func TestPayloadWriteAndSyncFailuresCompensateAndReleaseQuota(t *testing.T) {
+	writeFailure := errors.New("injected payload write failure")
+	for _, test := range []struct {
+		name   string
+		fault  error
+		inject func(*Service, error)
+		reset  func(*Service)
+	}{
+		{
+			name: "write failure", fault: writeFailure,
+			inject: func(service *Service, fault error) {
+				service.payloadWriter = func(writer io.Writer) io.Writer {
+					return &failAfterWriter{writer: writer, remaining: 4, err: fault}
+				}
+			},
+			reset: func(service *Service) {
+				service.payloadWriter = func(writer io.Writer) io.Writer { return writer }
+			},
+		},
+		{
+			name: "disk full during write", fault: syscall.ENOSPC,
+			inject: func(service *Service, fault error) {
+				service.payloadWriter = func(writer io.Writer) io.Writer {
+					return &failAfterWriter{writer: writer, remaining: 4, err: fault}
+				}
+			},
+			reset: func(service *Service) {
+				service.payloadWriter = func(writer io.Writer) io.Writer { return writer }
+			},
+		},
+		{
+			name: "disk full during artifact binding sync", fault: syscall.ENOSPC,
+			inject: func(service *Service, fault error) {
+				service.syncArtifact = func(*os.File) error { return fault }
+			},
+			reset: func(service *Service) {
+				service.syncArtifact = syncVerifiedPrivateFile
+			},
+		},
+		{
+			name: "disk full during payload sync", fault: syscall.ENOSPC,
+			inject: func(service *Service, fault error) {
+				service.syncPayload = func(*os.File) error { return fault }
+			},
+			reset: func(service *Service) {
+				service.syncPayload = func(file *os.File) error { return file.Sync() }
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			test.inject(service, test.fault)
+			payload := []byte("passive payload long enough to fail")
+
+			_, err := service.Upload(context.Background(), textRequest("owner-1", "note.txt", payload, bytes.NewReader(payload)))
+			if !errors.Is(err, ErrPayloadIO) || !errors.Is(err, test.fault) {
+				t.Fatalf("Upload() error = %v; want ErrPayloadIO wrapping %v", err, test.fault)
+			}
+			if service.pending != 0 || service.pendingFiles != 0 {
+				t.Fatalf("pending quota = %d bytes/%d files; want released", service.pending, service.pendingFiles)
+			}
+			if reason := store.failedReason(); reason != "payload_io" {
+				t.Fatalf("failure audit reason = %q; want payload_io", reason)
+			}
+			assertFailedAndClean(t, store, root)
+
+			test.reset(service)
+			if runtime.GOOS == "windows" {
+				if _, err := service.Upload(context.Background(), textRequest("owner-1", "blocked.txt", payload, bytes.NewReader(payload))); !errors.Is(err, ErrUnsafeStorage) {
+					t.Fatalf("Upload() before cleanup-confirming restart error = %v; want ErrUnsafeStorage", err)
+				}
+				if err := service.Close(); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				service, err = New(root, store, goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+				if err != nil {
+					t.Fatalf("New(cleanup-confirming restart) error = %v", err)
+				}
+				t.Cleanup(func() { _ = service.Close() })
+				if err := service.ReconcileStartup(context.Background()); err != nil {
+					t.Fatalf("ReconcileStartup(cleanup-confirming restart) error = %v", err)
+				}
+			}
+			if _, err := service.Upload(context.Background(), textRequest("owner-1", "retry.txt", payload, bytes.NewReader(payload))); err != nil {
+				t.Fatalf("Upload() after compensation error = %v", err)
+			}
+		})
+	}
+}
+
+func TestArtifactFileIsSyncedBeforeDatabaseBinding(t *testing.T) {
+	store := newFakeStore()
+	service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+	artifactSyncs := 0
+	service.syncArtifact = func(file *os.File) error {
+		artifactSyncs++
+		return file.Sync()
+	}
+	store.bindHook = func() {
+		if artifactSyncs != 1 {
+			t.Fatalf("artifact syncs before BindArtifact = %d; want 1", artifactSyncs)
+		}
+	}
+	payload := []byte("artifact binding durability")
+
+	if _, err := service.Upload(context.Background(), textRequest("owner-1", "binding.txt", payload, bytes.NewReader(payload))); err != nil {
+		t.Fatalf("Upload() error = %v", err)
+	}
+	if artifactSyncs != 1 {
+		t.Fatalf("total artifact syncs = %d; want 1", artifactSyncs)
+	}
+}
+
 func TestFormatsWithoutCompleteValidatorsAreDisabled(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -303,6 +468,21 @@ func TestExtensionMIMEAndMagicMismatchIsRejected(t *testing.T) {
 			}
 			assertFailedAndClean(t, store, root)
 		})
+	}
+}
+
+func TestDeclaredMIMEIsBoundedBeforeReservation(t *testing.T) {
+	store := newFakeStore()
+	service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("passive text")
+	request := textRequest("owner-1", "note.txt", payload, panicReader{})
+	request.DeclaredMIME = "text/plain; x=" + strings.Repeat("a", maxDeclaredMIMELength)
+
+	if _, err := service.Upload(context.Background(), request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("Upload() error = %v; want ErrInvalidRequest", err)
+	}
+	if store.reserveCalls != 0 {
+		t.Fatalf("Reserve calls = %d; oversized MIME reached reservation", store.reserveCalls)
 	}
 }
 
@@ -699,6 +879,13 @@ func TestStorePanicsReleaseTransitionAndStopIntake(t *testing.T) {
 				},
 			},
 			{
+				name: "expect artifact", method: "ExpectArtifact",
+				operation: func(t *testing.T, service *Service, _ *fakeStore) {
+					payload := []byte("expect panic")
+					_, _ = service.Upload(context.Background(), textRequest("owner-1", "expect.txt", payload, bytes.NewReader(payload)))
+				},
+			},
+			{
 				name: "commit", method: "CommitWithAudit",
 				operation: func(t *testing.T, service *Service, _ *fakeStore) {
 					payload := []byte("commit panic")
@@ -741,6 +928,91 @@ func TestStorePanicsReleaseTransitionAndStopIntake(t *testing.T) {
 				assertPanickingStoreStopsService(t, service, panicValue, func() { test.operation(t, service, store) })
 			})
 		}
+	}
+}
+
+func TestArtifactExpectationFailureNeverCreatesOrReadsPayload(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		expectErr     error
+		expectThenErr bool
+		wantFailed    int
+		wantReserved  int
+	}{
+		{name: "known no-side-effect failure", expectErr: errors.New("expect rejected"), wantFailed: 1},
+		{name: "unknown outcome without transition", expectErr: ErrExpectArtifactUnknown, wantReserved: 1},
+		{name: "unknown outcome after transition", expectErr: ErrExpectArtifactUnknown, expectThenErr: true, wantReserved: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			store.expectErr = test.expectErr
+			store.expectThenErr = test.expectThenErr
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			payload := []byte("must not be read")
+			_, err := service.Upload(context.Background(), textRequest("owner-1", "expect.txt", payload, panicReader{}))
+			if !errors.Is(err, ErrStore) || !errors.Is(err, test.expectErr) {
+				t.Fatalf("Upload() error = %v; want store error wrapping %v", err, test.expectErr)
+			}
+			if store.failedCount() != test.wantFailed || store.reservedCount() != test.wantReserved {
+				t.Fatalf("states failed=%d reserved=%d; want %d/%d", store.failedCount(), store.reservedCount(), test.wantFailed, test.wantReserved)
+			}
+			assertDirectoryEmpty(t, filepath.Join(root, TempDirectoryName))
+			assertDirectoryEmpty(t, filepath.Join(root, StagedDirectoryName))
+		})
+	}
+}
+
+func TestArtifactBindingFailuresRemainRestartRecoverable(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		bindErr     error
+		bindThenErr bool
+	}{
+		{name: "known outcome", bindErr: errors.New("binding rejected")},
+		{name: "unknown outcome before transition", bindErr: ErrBindArtifactUnknown},
+		{name: "unknown outcome after transition", bindErr: ErrBindArtifactUnknown, bindThenErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := newFakeStore()
+			store.bindErr = test.bindErr
+			store.bindThenErr = test.bindThenErr
+			service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+			payload := []byte("binding recovery payload")
+
+			_, err := service.Upload(context.Background(), textRequest("owner-1", "binding.txt", payload, bytes.NewReader(payload)))
+			if !errors.Is(err, ErrStore) || !errors.Is(err, test.bindErr) {
+				t.Fatalf("Upload() error = %v; want store error wrapping %v", err, test.bindErr)
+			}
+			if store.reservedCount() != 1 || store.failedCount() != 0 || store.failCalls != 0 {
+				t.Fatalf("binding failure states reserved=%d failed=%d fail_calls=%d; want 1/0/0", store.reservedCount(), store.failedCount(), store.failCalls)
+			}
+			reservation := store.reservations()[0]
+			path := filepath.Join(root, TempDirectoryName, reservation.StorageKey+".upload")
+			if _, err := os.Lstat(path); err != nil {
+				t.Fatalf("recoverable bound artifact missing: %v", err)
+			}
+			if _, err := service.Upload(context.Background(), textRequest("owner-1", "blocked.txt", payload, bytes.NewReader(payload))); !errors.Is(err, ErrUnsafeStorage) {
+				t.Fatalf("Upload() after binding uncertainty error = %v; want ErrUnsafeStorage", err)
+			}
+
+			if err := service.Close(); err != nil {
+				t.Fatal(err)
+			}
+			store.bindErr = nil
+			store.bindThenErr = false
+			restarted, err := New(root, store, goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+			if err != nil {
+				t.Fatalf("New(restart) error = %v", err)
+			}
+			t.Cleanup(func() { _ = restarted.Close() })
+			restarted = reconcileStartupAfterDurabilityRestart(t, restarted, root, store)
+			if store.reservedCount() != 0 || store.failedCount() != 1 {
+				t.Fatalf("recovered binding states reserved=%d failed=%d; want 0/1", store.reservedCount(), store.failedCount())
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("recovered bound artifact remains: %v", err)
+			}
+		})
 	}
 }
 
@@ -821,16 +1093,65 @@ func TestStartupReconciliationRollsBackValidStagedUpload(t *testing.T) {
 	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(root, StagedDirectoryName, key)
-	writeBoundArtifact(t, path, payload, reservation.ArtifactID)
-	if err := service.ReconcileStartup(context.Background()); err != nil {
-		t.Fatalf("ReconcileStartup() error = %v", err)
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
 	}
+	path := filepath.Join(root, StagedDirectoryName, key)
+	artifactIdentity := writeBoundArtifact(t, path, payload, reservation.ArtifactID)
+	if err := store.BindArtifact(context.Background(), ArtifactBinding{StorageKey: reservation.StorageKey, ArtifactID: reservation.ArtifactID, Identity: artifactIdentity}); err != nil {
+		t.Fatal(err)
+	}
+	service = reconcileStartupAfterDurabilityRestart(t, service, root, store)
 	if store.committedCount() != 0 || store.failedCount() != 1 || store.reservedCount() != 0 {
 		t.Fatalf("reconciled states committed=%d failed=%d reserved=%d", store.committedCount(), store.failedCount(), store.reservedCount())
 	}
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("interrupted staged blob remains after rollback: %v", err)
+	}
+}
+
+func TestRecoverySyncsMarkerBeforeBindingIdentity(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	key := strings.Repeat("0", keyBytes*2)
+	reservation := Reservation{
+		StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"),
+		OriginalFilename: "recovered-binding.txt", DeclaredMIME: "text/plain", ExpectedSize: 0,
+	}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
+	}
+	tempName := key + ".upload"
+	path := filepath.Join(root, TempDirectoryName, tempName)
+	writeBoundArtifact(t, path, nil, reservation.ArtifactID)
+	artifactSyncs := 0
+	service.syncArtifact = func(file *os.File) error {
+		artifactSyncs++
+		return file.Sync()
+	}
+	store.bindHook = func() {
+		if artifactSyncs != 1 {
+			t.Fatalf("artifact syncs before recovery BindArtifact = %d; want 1", artifactSyncs)
+		}
+	}
+	record := RecoveryRecord{
+		StorageKey: key, ArtifactID: reservation.ArtifactID, OwnerID: reservation.OwnerID,
+		OriginalFilename: reservation.OriginalFilename, DeclaredMIME: reservation.DeclaredMIME,
+		ExpectedSize: reservation.ExpectedSize, Status: "reserved", ArtifactExpected: true,
+	}
+	removed, err := service.removeRecoveryEntry(context.Background(), service.tempStorage, tempName, &record, false)
+	if runtime.GOOS == "windows" {
+		if !errors.Is(err, errCleanupDurabilityPending) {
+			t.Fatalf("removeRecoveryEntry() error = %v; want cleanup durability pending", err)
+		}
+	} else if err != nil || !removed {
+		t.Fatalf("removeRecoveryEntry() = %v, %v; want removed", removed, err)
+	}
+	if artifactSyncs != 1 || record.ArtifactIdentity == "" {
+		t.Fatalf("recovery artifact syncs/identity = %d/%q", artifactSyncs, record.ArtifactIdentity)
 	}
 }
 
@@ -843,6 +1164,9 @@ func TestCrashAfterReservationAndTempCreationBeforeBindingIsRecovered(t *testing
 		OriginalFilename: "interrupted.txt", DeclaredMIME: "text/plain", ExpectedSize: 12,
 	}
 	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
 		t.Fatal(err)
 	}
 	tempPath := filepath.Join(root, TempDirectoryName, key+".upload")
@@ -869,11 +1193,9 @@ func TestCrashAfterReservationAndTempCreationBeforeBindingIsRecovered(t *testing
 		t.Fatalf("New(restart) error = %v", err)
 	}
 	t.Cleanup(func() { _ = restarted.Close() })
-	if err := restarted.ReconcileStartup(context.Background()); err != nil {
-		t.Fatalf("ReconcileStartup() error = %v", err)
-	}
+	restarted = reconcileStartupAfterDurabilityRestart(t, restarted, root, store)
 	if _, err := os.Lstat(tempPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unbound crash temp remains: %v", err)
+		t.Fatalf("unbound crash temp remains after rollback: %v", err)
 	}
 	if store.reservedCount() != 0 || store.failedCount() != 1 {
 		t.Fatalf("recovery states reserved=%d failed=%d", store.reservedCount(), store.failedCount())
@@ -951,6 +1273,138 @@ func TestStartupReconciliationFailsMissingReservationAndRejectsOrphans(t *testin
 	}
 }
 
+func TestStartupExpectedMissingArtifactIsRecovered(t *testing.T) {
+	store := newFakeStore()
+	service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+	key := strings.Repeat("6", keyBytes*2)
+	reservation := Reservation{
+		StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"),
+		OriginalFilename: "missing-after-expect.txt", DeclaredMIME: "text/plain", ExpectedSize: 7,
+	}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ReconcileStartup(context.Background()); err != nil {
+		t.Fatalf("ReconcileStartup() error = %v", err)
+	}
+	if store.failedCount() != 1 || store.reservedCount() != 0 {
+		t.Fatalf("states failed=%d reserved=%d; want 1/0", store.failedCount(), store.reservedCount())
+	}
+}
+
+func TestStartupRecoveryAdoptsBoundArtifactIdentityBeforeRollback(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	key := strings.Repeat("3", keyBytes*2)
+	reservation := Reservation{
+		StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"),
+		OriginalFilename: "bound-before-crash.txt", DeclaredMIME: "text/plain", ExpectedSize: 7,
+	}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, TempDirectoryName, key+".upload")
+	writeBoundArtifact(t, path, []byte("partial"), reservation.ArtifactID)
+
+	service = reconcileStartupAfterDurabilityRestart(t, service, root, store)
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("bound crash artifact remains: %v", err)
+	}
+	if store.failedCount() != 1 || store.reservedCount() != 0 {
+		t.Fatalf("states failed=%d reserved=%d; want 1/0", store.failedCount(), store.reservedCount())
+	}
+}
+
+func TestStartupRecoveryReplaysAfterCleanupBeforeRollbackFailure(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	key := strings.Repeat("4", keyBytes*2)
+	reservation := Reservation{
+		StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"),
+		OriginalFilename: "cleanup-replay.txt", DeclaredMIME: "text/plain", ExpectedSize: 7,
+	}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, TempDirectoryName, key+".upload")
+	identity := writeBoundArtifact(t, path, []byte("partial"), reservation.ArtifactID)
+	if err := store.BindArtifact(context.Background(), ArtifactBinding{StorageKey: key, ArtifactID: reservation.ArtifactID, Identity: identity}); err != nil {
+		t.Fatal(err)
+	}
+	store.recoverErr = errors.New("rollback unavailable")
+	if err := service.ReconcileStartup(context.Background()); !errors.Is(err, ErrStore) {
+		t.Fatalf("first ReconcileStartup() error = %v; want ErrStore", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cleanup did not complete before rollback failure: %v", err)
+	}
+	store.recoverErr = nil
+	if runtime.GOOS == "windows" {
+		if err := service.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		service, err = New(root, store, goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+		if err != nil {
+			t.Fatalf("New(replay restart) error = %v", err)
+		}
+		t.Cleanup(func() { _ = service.Close() })
+	}
+	if err := service.ReconcileStartup(context.Background()); err != nil {
+		t.Fatalf("replayed ReconcileStartup() error = %v", err)
+	}
+	if store.failedCount() != 1 || store.reservedCount() != 0 {
+		t.Fatalf("replayed states failed=%d reserved=%d; want 1/0", store.failedCount(), store.reservedCount())
+	}
+}
+
+func TestStartupRecoveryBackfillsLegacyStagedIdentity(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("legacy staged\n")
+	key := strings.Repeat("5", keyBytes*2)
+	reservation := Reservation{
+		StorageKey: key, ArtifactID: testArtifactID(key), OwnerID: "owner-1", Principal: principal("owner-1"),
+		OriginalFilename: "legacy.txt", DeclaredMIME: "text/plain", ExpectedSize: int64(len(payload)),
+	}
+	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, StagedDirectoryName, key)
+	writeBoundArtifact(t, path, payload, reservation.ArtifactID)
+	digest := sha256.Sum256(payload)
+	store.mu.Lock()
+	store.states[key].status = "committed"
+	store.states[key].result = Result{StorageKey: key, Size: int64(len(payload)), SHA256: hex.EncodeToString(digest[:])}
+	store.states[key].audit = AuditEvent{Action: AuditCommitted}
+	store.mu.Unlock()
+
+	if err := service.ReconcileStartup(context.Background()); err != nil {
+		t.Fatalf("ReconcileStartup() error = %v", err)
+	}
+	store.mu.Lock()
+	identity := store.states[key].artifactIdentity
+	store.mu.Unlock()
+	if identity == "" {
+		t.Fatal("legacy staged native identity was not backfilled")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("legacy staged payload = %q, %v", got, err)
+	}
+}
+
 func TestStartupRecoveryPreservesArtifactWithWrongIdentity(t *testing.T) {
 	store := newFakeStore()
 	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
@@ -986,6 +1440,9 @@ func TestStartupCleanupFailureLeavesReservationOutstanding(t *testing.T) {
 	if err := store.Reserve(context.Background(), reservation, reservedEvent(reservation)); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(root, StagedDirectoryName, key), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -1011,7 +1468,7 @@ func TestCompensationCleanupFailureDoesNotReleaseReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := service.compensate(reservation, blocked, "", ErrPayloadIO)
+	err := service.compensate(reservation, key+".upload", "", ErrPayloadIO)
 	if !errors.Is(err, ErrUnsafeStorage) || store.failCalls != 0 || store.reservedCount() != 1 {
 		t.Fatalf("compensate() error=%v failCalls=%d reserved=%d", err, store.failCalls, store.reservedCount())
 	}
@@ -1035,7 +1492,7 @@ func TestTempCreationFailureStopsFurtherIntakeUntilRestart(t *testing.T) {
 	payload := []byte("blocked")
 
 	_, err = service.Upload(context.Background(), textRequest("owner-1", "blocked.txt", payload, panicReader{}))
-	if !errors.Is(err, ErrPayloadIO) || store.reservedCount() != 0 || store.failedCount() != 1 || store.failCalls != 1 {
+	if !errors.Is(err, ErrPayloadIO) || store.reservedCount() != 1 || store.failedCount() != 0 || store.failCalls != 0 {
 		t.Fatalf("first Upload() error=%v reserved=%d failCalls=%d", err, store.reservedCount(), store.failCalls)
 	}
 	reserveCalls := store.reserveCalls
@@ -1072,7 +1529,7 @@ func TestTempCreationConflictDoesNotDeleteRegularFile(t *testing.T) {
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("colliding regular file = %q, %v; want unchanged", got, err)
 	}
-	if store.failedCount() != 1 || store.reservedCount() != 0 {
+	if store.failedCount() != 0 || store.reservedCount() != 1 {
 		t.Fatalf("collision state failed=%d reserved=%d", store.failedCount(), store.reservedCount())
 	}
 }
@@ -1142,7 +1599,7 @@ func TestFailStopPreventsAdmittedUploadFromCommitting(t *testing.T) {
 	if err := <-firstDone; !errors.Is(err, ErrUnsafeStorage) {
 		t.Fatalf("first Upload() error = %v; want fail-stop ErrUnsafeStorage", err)
 	}
-	if store.commitCalls != 0 || store.reservedCount() != 0 || store.failedCount() != 2 {
+	if store.commitCalls != 0 || store.reservedCount() != 1 || store.failedCount() != 1 {
 		t.Fatalf("transition state commits=%d reserved=%d failed=%d", store.commitCalls, store.reservedCount(), store.failedCount())
 	}
 	got, err := os.ReadFile(conflictPath)
@@ -1215,6 +1672,94 @@ func TestNewCapabilityProbeCleansArtifactsAndPreservesConflicts(t *testing.T) {
 	} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("failed New left generated probe %q: %v", path, err)
+		}
+	}
+}
+
+func TestNewRecoversKnownStaleCapabilityProbeStates(t *testing.T) {
+	const sourceID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const conflictID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	tests := []struct {
+		name       string
+		directory  string
+		entry      string
+		artifactID string
+		unbound    bool
+	}{
+		{name: "source before binding", directory: TempDirectoryName, entry: probeSourceName, unbound: true},
+		{name: "bound source", directory: TempDirectoryName, entry: probeSourceName, artifactID: sourceID},
+		{name: "bound conflict", directory: StagedDirectoryName, entry: probeConflictName, artifactID: conflictID},
+		{name: "renamed target", directory: StagedDirectoryName, entry: probeTargetName, artifactID: sourceID},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := privateTestRoot(t)
+			service, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := service.Close(); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, test.directory, test.entry)
+			file, err := openExclusivePrivate(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !test.unbound {
+				if err := bindPrivateArtifact(file, test.artifactID); err != nil {
+					_ = file.Close()
+					t.Fatal(err)
+				}
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			restarted, err := New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+			if runtime.GOOS == "windows" {
+				if restarted != nil || !errors.Is(err, errCleanupDurabilityPending) {
+					t.Fatalf("first New(stale probe) = %v, %v; want cleanup durability pending", restarted, err)
+				}
+				restarted, err = New(root, newFakeStore(), goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+			}
+			if err != nil {
+				t.Fatalf("New(stale probe) error = %v", err)
+			}
+			if err := restarted.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stale probe remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestCleanupFreshRootRetainsMarkerWhenPrivateDirectoryIsNotEmpty(t *testing.T) {
+	root := privateTestRoot(t)
+	if err := os.WriteFile(filepath.Join(root, rootMarkerName), []byte(rootMarkerContents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, rootLeaseName), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	temp := filepath.Join(root, TempDirectoryName)
+	if err := os.Mkdir(temp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(temp, "retained"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, StagedDirectoryName), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupFreshIntakeRoot(root); err == nil {
+		t.Fatal("cleanupFreshIntakeRoot(nonempty) succeeded")
+	}
+	for _, name := range []string{rootMarkerName, rootLeaseName} {
+		if _, err := os.Lstat(filepath.Join(root, name)); err != nil {
+			t.Fatalf("fresh-root metadata %q was removed after child cleanup failure: %v", name, err)
 		}
 	}
 }
@@ -1407,6 +1952,32 @@ func newTestService(t *testing.T, store *fakeStore, capacity CapacityChecker, op
 	return service, root, audit
 }
 
+func reconcileStartupAfterDurabilityRestart(t *testing.T, service *Service, root string, store *fakeStore) *Service {
+	t.Helper()
+	err := service.ReconcileStartup(context.Background())
+	if runtime.GOOS != "windows" {
+		if err != nil {
+			t.Fatalf("ReconcileStartup() error = %v", err)
+		}
+		return service
+	}
+	if !errors.Is(err, errCleanupDurabilityPending) {
+		t.Fatalf("first ReconcileStartup() error = %v; want cleanup durability pending", err)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatalf("Close(before durability restart) error = %v", err)
+	}
+	restarted, err := New(root, store, goodCapacity(), newFakeAudit(), &sequenceReader{}, Options{})
+	if err != nil {
+		t.Fatalf("New(durability restart) error = %v", err)
+	}
+	t.Cleanup(func() { _ = restarted.Close() })
+	if err := restarted.ReconcileStartup(context.Background()); err != nil {
+		t.Fatalf("ReconcileStartup(after durability restart) error = %v", err)
+	}
+	return restarted
+}
+
 func privateTestRoot(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "intake")
@@ -1425,7 +1996,7 @@ func testArtifactID(storageKey string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func writeBoundArtifact(t *testing.T, path string, payload []byte, artifactID string) {
+func writeBoundArtifact(t *testing.T, path string, payload []byte, artifactID string) string {
 	t.Helper()
 	file, err := openExclusivePrivate(path)
 	if err != nil {
@@ -1446,6 +2017,17 @@ func writeBoundArtifact(t *testing.T, path string, payload []byte, artifactID st
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
+	file, err = openPrivateForVerification(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := capturePrivateFileIdentity(file)
+	if closeErr := file.Close(); err != nil {
+		t.Fatal(err)
+	} else if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	return identity.String()
 }
 
 func goodCapacity() CapacityChecker {
@@ -1550,26 +2132,89 @@ func capturePanic(operation func()) (value interface{}, panicked bool) {
 }
 
 type fakeState struct {
-	reservation Reservation
-	result      Result
-	audit       AuditEvent
-	status      string
+	reservation      Reservation
+	result           Result
+	failure          Failure
+	audit            AuditEvent
+	status           string
+	artifactExpected bool
+	artifactIdentity string
+	cleanupPending   bool
 }
 
 type fakeStore struct {
 	mu             sync.Mutex
 	states         map[string]*fakeState
 	reserveCalls   int
+	expectCalls    int
 	commitCalls    int
 	failCalls      int
 	reserveErr     error
+	expectErr      error
+	expectThenErr  bool
 	commitErr      error
 	commitAuditErr error
 	commitThenErr  bool
+	bindErr        error
+	bindThenErr    bool
+	bindHook       func()
 	panicMethod    string
 	panicValue     interface{}
 	failErr        error
 	recoverErr     error
+	commitHook     func()
+	expectHook     func()
+	confirmHook    func()
+}
+
+func (s *fakeStore) ExpectArtifact(_ context.Context, reservation Reservation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expectCalls++
+	s.panicIf("ExpectArtifact")
+	if s.expectHook != nil {
+		s.expectHook()
+	}
+	state := s.states[reservation.StorageKey]
+	if state == nil || state.status != "reserved" || state.reservation != reservation {
+		return errors.New("not reserved")
+	}
+	if s.expectErr != nil {
+		if s.expectThenErr {
+			state.artifactExpected = true
+		}
+		return s.expectErr
+	}
+	state.artifactExpected = true
+	return nil
+}
+
+func (s *fakeStore) BindArtifact(_ context.Context, binding ArtifactBinding) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.panicIf("BindArtifact")
+	if s.bindHook != nil {
+		s.bindHook()
+	}
+	state := s.states[binding.StorageKey]
+	validPhase := state != nil && (state.status == "reserved" || state.status == "committed" || state.status == "failed" && state.artifactExpected && state.cleanupPending)
+	if !validPhase || state.reservation.ArtifactID != binding.ArtifactID {
+		return errors.New("artifact is not expected")
+	}
+	if state.artifactIdentity != "" && state.artifactIdentity != binding.Identity {
+		return ErrUnsafeStorage
+	}
+	if s.bindErr != nil {
+		if s.bindThenErr {
+			state.artifactIdentity = binding.Identity
+		}
+		return s.bindErr
+	}
+	state.artifactIdentity = binding.Identity
+	if state.status == "committed" {
+		state.result.ArtifactIdentity = binding.Identity
+	}
+	return nil
 }
 
 func newFakeStore() *fakeStore {
@@ -1596,9 +2241,21 @@ func (s *fakeStore) CommitWithAudit(_ context.Context, result Result, audit Audi
 	defer s.mu.Unlock()
 	s.commitCalls++
 	s.panicIf("CommitWithAudit")
+	if s.commitHook != nil {
+		s.commitHook()
+	}
 	state, exists := s.states[result.StorageKey]
-	if !exists || state.status != "reserved" {
+	if !exists {
 		return errors.New("not reserved")
+	}
+	if state.status == "committed" && state.result == result && state.audit == audit {
+		return nil
+	}
+	if state.status != "reserved" || !state.artifactExpected {
+		return errors.New("not reserved")
+	}
+	if state.artifactIdentity == "" || state.artifactIdentity != result.ArtifactIdentity {
+		return errors.New("artifact identity changed")
 	}
 	if s.commitAuditErr != nil {
 		return fmt.Errorf("%w: audit insert: %v", ErrCommitAborted, s.commitAuditErr)
@@ -1614,6 +2271,7 @@ func (s *fakeStore) CommitWithAudit(_ context.Context, result Result, audit Audi
 	state.result = result
 	state.audit = audit
 	state.status = "committed"
+	state.artifactIdentity = result.ArtifactIdentity
 	return nil
 }
 
@@ -1627,13 +2285,28 @@ func (s *fakeStore) Fail(_ context.Context, failure Failure, audit AuditEvent) e
 	}
 	state, exists := s.states[failure.StorageKey]
 	if !exists {
-		state = &fakeState{reservation: Reservation{StorageKey: failure.StorageKey, OwnerID: failure.OwnerID}}
-		s.states[failure.StorageKey] = state
+		return errors.New("missing reservation")
+	}
+	if state.status == "failed" && sameFailure(state.failure, failure) && state.artifactIdentity == failure.ArtifactIdentity && state.artifactExpected == failure.CleanupPending && state.audit == audit {
+		return nil
+	}
+	if state.status != "reserved" || state.artifactExpected != failure.ArtifactExpected || state.artifactIdentity != failure.ArtifactIdentity || failure.CleanupPending && !failure.ArtifactExpected {
+		return errors.New("reservation phase changed")
 	}
 	state.status = "failed"
+	state.failure = failure
+	state.artifactExpected = failure.CleanupPending
+	state.cleanupPending = failure.CleanupPending
 	state.result = Result{}
 	state.audit = audit
 	return nil
+}
+
+func sameFailure(left, right Failure) bool {
+	return left.StorageKey == right.StorageKey && left.OwnerID == right.OwnerID && left.Reason == right.Reason &&
+		left.ArtifactExpected == right.ArtifactExpected && left.ArtifactIdentity == right.ArtifactIdentity && left.CleanupPending == right.CleanupPending &&
+		left.Principal != nil && right.Principal != nil && left.Principal.OwnerID() == right.Principal.OwnerID() &&
+		left.Principal.AuthMethod() == right.Principal.AuthMethod() && left.Principal.RequestSource() == right.Principal.RequestSource()
 }
 
 func (s *fakeStore) ListRecovery(_ context.Context, query RecoveryQuery) ([]RecoveryRecord, error) {
@@ -1650,14 +2323,19 @@ func (s *fakeStore) ListRecovery(_ context.Context, query RecoveryQuery) ([]Reco
 	records := make([]RecoveryRecord, 0, len(keys))
 	for _, key := range keys {
 		state := s.states[key]
-		if state.status != "reserved" && !(query.IncludeStaged && state.status == "committed") {
+		if state.status != "reserved" && !(query.IncludeStaged && state.status == "committed") && !(state.status == "failed" && state.artifactExpected) {
 			continue
 		}
-		record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved"}
+		record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved", ArtifactExpected: state.artifactExpected, ArtifactIdentity: state.artifactIdentity}
 		if state.status == "committed" {
 			record.Status = "staged"
 			record.ReceivedSize = state.result.Size
 			record.SHA256 = state.result.SHA256
+			record.ArtifactIdentity = state.artifactIdentity
+		}
+		if state.status == "failed" {
+			record.Status = "failed"
+			record.CleanupPending = state.cleanupPending
 		}
 		records = append(records, record)
 		if len(records) == RecoveryBatchSize {
@@ -1672,14 +2350,19 @@ func (s *fakeStore) LookupRecovery(_ context.Context, key string) (RecoveryRecor
 	defer s.mu.Unlock()
 	s.panicIf("LookupRecovery")
 	state := s.states[key]
-	if state == nil || (state.status != "reserved" && state.status != "committed") {
+	if state == nil || (state.status != "reserved" && state.status != "committed" && !(state.status == "failed" && state.artifactExpected)) {
 		return RecoveryRecord{}, false, nil
 	}
-	record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved"}
+	record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved", ArtifactExpected: state.artifactExpected, ArtifactIdentity: state.artifactIdentity}
 	if state.status == "committed" {
 		record.Status = "staged"
 		record.ReceivedSize = state.result.Size
 		record.SHA256 = state.result.SHA256
+		record.ArtifactIdentity = state.artifactIdentity
+	}
+	if state.status == "failed" {
+		record.Status = "failed"
+		record.CleanupPending = state.cleanupPending
 	}
 	return record, true, nil
 }
@@ -1688,6 +2371,9 @@ func (s *fakeStore) ConfirmCommit(_ context.Context, result Result) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.panicIf("ConfirmCommit")
+	if s.confirmHook != nil {
+		s.confirmHook()
+	}
 	if s.recoverErr != nil {
 		return s.recoverErr
 	}
@@ -1707,9 +2393,34 @@ func (s *fakeStore) RollbackRecovery(_ context.Context, record RecoveryRecord) e
 	}
 	state := s.states[record.StorageKey]
 	if state == nil {
+		return errors.New("missing reservation")
+	}
+	if state.artifactIdentity != record.ArtifactIdentity {
+		return errors.New("reservation phase changed")
+	}
+	if state.status == "failed" {
+		if !state.artifactExpected {
+			return nil
+		}
+		if record.Status == "reserved" && record.ArtifactExpected && record.CleanupPending {
+			return nil
+		}
+		if !state.cleanupPending || record.Status != "failed" || !record.ArtifactExpected || !record.CleanupPending {
+			return errors.New("cleanup is not pending")
+		}
+		state.artifactExpected = false
+		state.cleanupPending = false
 		return nil
 	}
+	if state.status != "reserved" {
+		return errors.New("reservation phase changed")
+	}
+	if state.artifactExpected != record.ArtifactExpected {
+		return errors.New("reservation phase changed")
+	}
 	state.status = "failed"
+	state.artifactExpected = record.CleanupPending
+	state.cleanupPending = record.CleanupPending
 	state.result = Result{}
 	state.audit = AuditEvent{Action: AuditFailed, OwnerID: record.OwnerID, StorageKey: record.StorageKey}
 	return nil
@@ -1790,6 +2501,10 @@ func (s *fakeStore) commitAudit(key string) AuditEvent {
 func (s *fakeStore) reservations() []Reservation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.reservationsLocked()
+}
+
+func (s *fakeStore) reservationsLocked() []Reservation {
 	reservations := make([]Reservation, 0)
 	for _, state := range s.states {
 		if state.status == "reserved" {
@@ -1797,6 +2512,17 @@ func (s *fakeStore) reservations() []Reservation {
 		}
 	}
 	return reservations
+}
+
+func (s *fakeStore) failedReason() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, state := range s.states {
+		if state.status == "failed" {
+			return state.audit.Reason
+		}
+	}
+	return ""
 }
 
 func (s *fakeStore) hasCommitAudit(key string) bool {
@@ -1849,6 +2575,87 @@ func (a *fakeAudit) actions() []AuditAction {
 
 type sequenceReader struct {
 	next byte
+}
+
+type scriptedParserClock struct {
+	mu        sync.Mutex
+	current   time.Duration
+	durations []time.Duration
+	calls     int
+}
+
+type manualParserClock struct {
+	mu      sync.Mutex
+	current time.Duration
+}
+
+func (c *manualParserClock) Advance(elapsed time.Duration) {
+	c.mu.Lock()
+	c.current += elapsed
+	c.mu.Unlock()
+}
+
+func (c *manualParserClock) Elapsed() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.current
+}
+
+func (c *manualParserClock) Now() time.Time {
+	return time.Unix(0, 0).Add(c.Elapsed())
+}
+
+type advancingReader struct {
+	reader  io.Reader
+	clock   *manualParserClock
+	advance time.Duration
+}
+
+func (r *advancingReader) Read(buffer []byte) (int, error) {
+	r.clock.Advance(r.advance)
+	return r.reader.Read(buffer)
+}
+
+func (c *scriptedParserClock) Elapsed() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	value := c.current
+	if c.calls%2 == 1 {
+		index := c.calls / 2
+		if index < len(c.durations) {
+			c.current += c.durations[index]
+		}
+		value = c.current
+	}
+	c.calls++
+	return value
+}
+
+func (c *scriptedParserClock) Now() time.Time {
+	return time.Unix(0, 0).Add(c.Elapsed())
+}
+
+type failAfterWriter struct {
+	writer    io.Writer
+	remaining int
+	err       error
+}
+
+func (w *failAfterWriter) Write(data []byte) (int, error) {
+	if w.remaining <= 0 {
+		return 0, w.err
+	}
+	if len(data) <= w.remaining {
+		written, err := w.writer.Write(data)
+		w.remaining -= written
+		return written, err
+	}
+	written, err := w.writer.Write(data[:w.remaining])
+	w.remaining -= written
+	if err != nil {
+		return written, err
+	}
+	return written, w.err
 }
 
 func (r *sequenceReader) Read(buffer []byte) (int, error) {

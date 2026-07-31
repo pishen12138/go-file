@@ -18,6 +18,7 @@ import (
 	"go-file/internal/migrate"
 	"go-file/internal/password"
 
+	"github.com/go-sql-driver/mysql"
 	_ "github.com/mattn/go-sqlite3"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -127,7 +128,11 @@ func addUser(t *testing.T, environment testEnvironment, username, role string) (
 
 func createToken(t *testing.T, environment testEnvironment, actor Actor, name string, scopes []Scope, expiry *time.Time) TokenCredentials {
 	t.Helper()
-	credentials, err := environment.manager.CreateToken(context.Background(), actor, CreateTokenRequest{Name: name, Scopes: scopes, ExpiresAt: expiry, Audit: requestAudit(SourceWeb)})
+	expiresAt := environment.clock.Now().Add(time.Hour)
+	if expiry != nil {
+		expiresAt = *expiry
+	}
+	credentials, err := environment.manager.CreateToken(context.Background(), actor, CreateTokenRequest{Name: name, Scopes: scopes, ExpiresAt: expiresAt, Audit: requestAudit(SourceWeb)})
 	if err != nil {
 		t.Fatalf("CreateToken() error = %v", err)
 	}
@@ -215,6 +220,72 @@ func TestBootstrapConsoleNetworkConcurrencyAndRestart(t *testing.T) {
 			t.Fatalf("restart bootstrap error = %v", err)
 		}
 	})
+}
+
+func TestBootstrapDenialsFormAValidPreinstallAuditChain(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	request := BootstrapNetworkRequest{BootstrapRequest: BootstrapRequest{Username: "admin", Password: testPassword, Audit: requestAudit(SourceWeb)}}
+	for _, secret := range [][]byte{nil, bytes.Repeat([]byte{0x7b}, 32)} {
+		request.Secret = secret
+		if _, err := environment.manager.BootstrapNetwork(context.Background(), request); !errors.Is(err, ErrBootstrapDenied) {
+			t.Fatalf("BootstrapNetwork(wrong secret) error = %v", err)
+		}
+	}
+	if count, err := environment.manager.VerifyAuditChain(context.Background()); err != nil || count != 2 {
+		t.Fatalf("VerifyAuditChain(preinstall) = %d, %v; want 2, nil", count, err)
+	}
+	restarted := secondManager(t, environment)
+	if count, err := restarted.VerifyAuditChain(context.Background()); err != nil || count != 2 {
+		t.Fatalf("restarted VerifyAuditChain(preinstall) = %d, %v", count, err)
+	}
+	request.Secret = environment.secret
+	if _, err := environment.manager.BootstrapNetwork(context.Background(), request); err != nil {
+		t.Fatalf("BootstrapNetwork(correct secret) error = %v", err)
+	}
+	if count, err := environment.manager.VerifyAuditChain(context.Background()); err != nil || count != 3 {
+		t.Fatalf("VerifyAuditChain(installed) = %d, %v; want 3, nil", count, err)
+	}
+	var bootstraps, denials int64
+	if err := environment.db.QueryRow(`SELECT SUM(action = 'install.bootstrap'), SUM(action = 'auth.denied') FROM m1_audit_events`).Scan(&bootstraps, &denials); err != nil {
+		t.Fatal(err)
+	}
+	if bootstraps != 1 || denials != 2 {
+		t.Fatalf("bootstrap/denial events = %d/%d, want 1/2", bootstraps, denials)
+	}
+}
+
+func TestChangePasswordAtomicallyRotatesSession(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	token := createToken(t, environment, session.Session.Actor, "before-password-change", []Scope{ScopeUpload}, nil)
+	newPassword := []byte("replacement secure password")
+	replacement, err := environment.manager.ChangePassword(context.Background(), session.Session.Actor, ChangePasswordRequest{NewPassword: newPassword, Audit: requestAudit(SourceWeb)})
+	if err != nil {
+		t.Fatalf("ChangePassword() error = %v", err)
+	}
+	if replacement.Cookie.Value == "" || replacement.CSRFToken == "" || replacement.Cookie.Value == session.Cookie.Value {
+		t.Fatal("ChangePassword() did not return replacement session credentials")
+	}
+	if !replacement.Session.CreatedAt.Equal(session.Session.CreatedAt) || !replacement.Session.AbsoluteExpiresAt.Equal(session.Session.AbsoluteExpiresAt) || replacement.Session.AuthVersion != session.Session.AuthVersion+1 {
+		t.Fatalf("replacement session lifetime/version = %+v, original = %+v", replacement.Session, session.Session)
+	}
+	if _, err := environment.manager.AuthenticateSession(context.Background(), session.Cookie.Value, requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("old session error = %v", err)
+	}
+	if _, err := environment.manager.AuthenticateToken(context.Background(), token.Token, requestAudit(SourceAPI)); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("old token error = %v", err)
+	}
+	if _, err := environment.manager.AuthenticateSession(context.Background(), replacement.Cookie.Value, requestAudit(SourceWeb)); err != nil {
+		t.Fatalf("replacement session error = %v", err)
+	}
+	beginAndLogin(t, environment, "admin", newPassword, SourceWeb)
+	for action, want := range map[string]int64{"user.password.change": 1, "session.rotate": 1} {
+		var count int64
+		if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = ?`, action).Scan(&count); err != nil || count != want {
+			t.Fatalf("%s audit count = %d, %v; want %d", action, count, err, want)
+		}
+	}
 }
 
 func TestPreAuthLoginFixationCSRFAndDeniedAudit(t *testing.T) {
@@ -431,7 +502,7 @@ func TestSensitiveMutationAuditFailureRollsBack(t *testing.T) {
 	if _, err := environment.db.Exec(`CREATE TRIGGER reject_password_audit BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'user.password.change' BEGIN SELECT RAISE(ABORT, 'reject'); END`); err != nil {
 		t.Fatal(err)
 	}
-	err := environment.manager.ChangePassword(context.Background(), session.Session.Actor, ChangePasswordRequest{NewPassword: []byte("replacement secure password"), Audit: requestAudit(SourceWeb)})
+	_, err := environment.manager.ChangePassword(context.Background(), session.Session.Actor, ChangePasswordRequest{NewPassword: []byte("replacement secure password"), Audit: requestAudit(SourceWeb)})
 	if !errors.Is(err, ErrAudit) {
 		t.Fatalf("ChangePassword() error = %v, want ErrAudit", err)
 	}
@@ -526,5 +597,48 @@ func TestPasswordVerificationCapacityDoesNotBlockEstablishedCredentials(t *testi
 	}
 	if _, err := environment.manager.AuthenticateToken(context.Background(), token.Token, requestAudit(SourceAPI), ScopeUpload); err != nil {
 		t.Fatalf("AuthenticateToken() while login slots full = %v", err)
+	}
+}
+
+func TestCreateUserDistinguishesConflictFromDatabaseFailure(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	request := CreateUserRequest{Username: "ordinary", Password: []byte("ordinary secure password"), Audit: requestAudit(SourceWeb)}
+	if _, err := environment.manager.CreateUser(context.Background(), session.Session.Actor, request); err != nil {
+		t.Fatalf("CreateUser() error = %v", err)
+	}
+	if _, err := environment.manager.CreateUser(context.Background(), session.Session.Actor, request); !errors.Is(err, ErrNoChange) {
+		t.Fatalf("duplicate CreateUser() error = %v; want ErrNoChange", err)
+	}
+	if _, err := environment.db.Exec(`CREATE TRIGGER reject_user_insert BEFORE INSERT ON m1_users WHEN NEW.username = 'broken' BEGIN SELECT RAISE(ABORT, 'storage failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	request.Username = "broken"
+	if _, err := environment.manager.CreateUser(context.Background(), session.Session.Actor, request); !errors.Is(err, ErrInternal) {
+		t.Fatalf("failed CreateUser() error = %v; want ErrInternal", err)
+	}
+}
+
+func TestMySQLDuplicateKeyClassification(t *testing.T) {
+	if !mysqlDuplicateKeyError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry for key 'm1_users_username_uq'"}, "m1_users_username_uq") {
+		t.Fatal("expected MySQL username unique index was not classified as a duplicate key")
+	}
+	if !mysqlDuplicateKeyError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry 'ordinary' for key 'm1_users.m1_users_username_uq'"}, "m1_users_username_uq") {
+		t.Fatal("qualified MySQL username unique index was not classified as a duplicate key")
+	}
+	for _, index := range []string{"m1_upload_intakes_lookup_id_uq", "m1_upload_intakes_storage_key_uq", "m1_upload_intakes_artifact_id_uq"} {
+		if !mysqlDuplicateKeyError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry for key '" + index + "'"}, "m1_upload_intakes_lookup_id_uq", "m1_upload_intakes_storage_key_uq", "m1_upload_intakes_artifact_id_uq") {
+			t.Fatalf("expected MySQL intake unique index %q was not classified as a duplicate key", index)
+		}
+	}
+	if mysqlDuplicateKeyError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry for key 'PRIMARY'"}, "m1_users_username_uq", "m1_upload_intakes_lookup_id_uq", "m1_upload_intakes_storage_key_uq", "m1_upload_intakes_artifact_id_uq") ||
+		mysqlDuplicateKeyError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry for key 'other_unique_index'"}, "m1_users_username_uq", "m1_upload_intakes_lookup_id_uq", "m1_upload_intakes_storage_key_uq", "m1_upload_intakes_artifact_id_uq") ||
+		mysqlDuplicateKeyError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry for key 'm1_users_username_uq_backup'"}, "m1_users_username_uq") ||
+		mysqlDuplicateKeyError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry for key 'other_m1_users_username_uq'"}, "m1_users_username_uq") ||
+		mysqlDuplicateKeyError(&mysql.MySQLError{Number: 1062, Message: "duplicate text without a key marker"}, "m1_users_username_uq") ||
+		mysqlDuplicateKeyError(&mysql.MySQLError{Number: 1205, Message: "lock timeout"}, "m1_users_username_uq") ||
+		mysqlDuplicateKeyError(errors.New("duplicate text only"), "m1_users_username_uq") {
+		t.Fatal("unrelated error was classified as the username duplicate")
 	}
 }

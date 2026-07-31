@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -52,6 +54,27 @@ type loginInput struct {
 	Redirect *string     `json:"redirect,omitempty"`
 }
 
+type passwordInput struct {
+	NewPassword secretBytes `json:"new_password"`
+}
+
+type createUserInput struct {
+	Username string      `json:"username"`
+	Password secretBytes `json:"password"`
+}
+
+type roleInput struct {
+	Role string `json:"role"`
+}
+
+type statusInput struct {
+	Status string `json:"status"`
+}
+
+type resetRequiredInput struct {
+	ResetRequired bool `json:"reset_required"`
+}
+
 type optionalRFC3339 struct {
 	present bool
 	value   time.Time
@@ -74,7 +97,7 @@ func (value *optionalRFC3339) UnmarshalJSON(data []byte) error {
 type createTokenInput struct {
 	Name      string          `json:"name"`
 	Scopes    []authn.Scope   `json:"scopes"`
-	ExpiresAt optionalRFC3339 `json:"expires_at,omitempty"`
+	ExpiresAt optionalRFC3339 `json:"expires_at"`
 }
 
 type userOutput struct {
@@ -90,7 +113,7 @@ type tokenMetadataOutput struct {
 	ID         int64         `json:"id"`
 	Name       string        `json:"name"`
 	Scopes     []authn.Scope `json:"scopes"`
-	ExpiresAt  *time.Time    `json:"expires_at,omitempty"`
+	ExpiresAt  time.Time     `json:"expires_at"`
 	RevokedAt  *time.Time    `json:"revoked_at,omitempty"`
 	LastUsedAt *time.Time    `json:"last_used_at,omitempty"`
 	CreatedAt  time.Time     `json:"created_at"`
@@ -113,14 +136,14 @@ func (a *app) bootstrap(c *gin.Context) {
 		return
 	}
 	if err := requireNoCredentials(c.Request); err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
+		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodBootstrap, "bootstrap_request_rejected", err), false)
 		return
 	}
 	var input bootstrapInput
 	if err := decodeJSON(c.Request, &input, 4<<10); err != nil {
 		erase(input.Password)
 		erase(input.BootstrapSecret)
-		writeMappedError(c.Writer, c.Request, err, false)
+		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodBootstrap, "bootstrap_request_rejected", err), false)
 		return
 	}
 	defer erase(input.Password)
@@ -129,7 +152,7 @@ func (a *app) bootstrap(c *gin.Context) {
 	n, err := base64.RawURLEncoding.Strict().Decode(secret, input.BootstrapSecret)
 	if err != nil || n != 32 {
 		erase(secret)
-		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodBootstrap, "bootstrap_request_rejected", errInvalidRequest), false)
 		return
 	}
 	secret = secret[:n]
@@ -138,7 +161,7 @@ func (a *app) bootstrap(c *gin.Context) {
 	base64.RawURLEncoding.Encode(canonical, secret)
 	if !bytes.Equal(canonical, input.BootstrapSecret) {
 		erase(canonical)
-		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodBootstrap, "bootstrap_request_rejected", errInvalidRequest), false)
 		return
 	}
 	erase(canonical)
@@ -160,7 +183,7 @@ func (a *app) bootstrap(c *gin.Context) {
 
 func (a *app) beginLogin(c *gin.Context) {
 	if err := a.origin.Validate(c.Request); err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
+		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodPassword, "origin_rejected", err), false)
 		return
 	}
 	if err := a.allow(c.Request, RateLimitBeginLogin); err != nil {
@@ -169,7 +192,7 @@ func (a *app) beginLogin(c *gin.Context) {
 	}
 	state, inspectErr := inspectCredentials(c.Request)
 	if inspectErr != nil || state.authorization || state.sessionCount > 1 {
-		writeMappedError(c.Writer, c.Request, authn.ErrUnauthenticated, false)
+		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodPassword, "ambiguous_credentials", authn.ErrUnauthenticated), false)
 		return
 	}
 	replaceStaleCookie := false
@@ -207,7 +230,7 @@ func (a *app) beginLogin(c *gin.Context) {
 
 func (a *app) login(c *gin.Context) {
 	if err := a.origin.Validate(c.Request); err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
+		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodPassword, "origin_rejected", err), false)
 		return
 	}
 	if err := a.allow(c.Request, RateLimitPasswordLogin); err != nil {
@@ -221,7 +244,11 @@ func (a *app) login(c *gin.Context) {
 		if clearable {
 			clearSessionCookie(c.Writer)
 		}
-		writeMappedError(c.Writer, c.Request, err, false)
+		reason := "credentials_missing"
+		if inspectErr != nil {
+			reason = "ambiguous_credentials"
+		}
+		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodPassword, reason, err), false)
 		return
 	}
 	csrf, present, err := strictHeader(c.Request, "X-CSRF-Token")
@@ -229,7 +256,7 @@ func (a *app) login(c *gin.Context) {
 		if clearable {
 			clearSessionCookie(c.Writer)
 		}
-		writeMappedError(c.Writer, c.Request, authn.ErrCSRF, false)
+		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodPassword, "csrf_rejected", authn.ErrCSRF), false)
 		return
 	}
 	var input loginInput
@@ -297,6 +324,201 @@ func (a *app) logout(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+func (a *app) changePassword(c *gin.Context) {
+	authenticated, err := a.authenticate(c.Request, nil, true, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	var input passwordInput
+	if err := decodeJSON(c.Request, &input, 8<<10); err != nil {
+		erase(input.NewPassword)
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	defer erase(input.NewPassword)
+	credentials, err := a.auth.ChangePassword(c.Request.Context(), authenticated.actor, authn.ChangePasswordRequest{NewPassword: []byte(input.NewPassword), Audit: auditMetadata(c.Request, authn.SourceWeb)})
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if !setCoreSessionCookie(c.Writer, credentials.Cookie) {
+		clearSessionCookie(c.Writer)
+		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusOK, struct {
+		User      userOutput `json:"user"`
+		CSRFToken string     `json:"csrf_token"`
+	}{User: userOutput{ID: credentials.Session.UserID, Username: credentials.Session.Username, Role: credentials.Session.Role, Status: authn.UserStatusActive}, CSRFToken: credentials.CSRFToken})
+}
+
+func (a *app) createUser(c *gin.Context) {
+	authenticated, err := a.authenticate(c.Request, nil, true, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	var input createUserInput
+	if err := decodeJSON(c.Request, &input, 8<<10); err != nil {
+		erase(input.Password)
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	defer erase(input.Password)
+	user, err := a.auth.CreateUser(c.Request.Context(), authenticated.actor, authn.CreateUserRequest{Username: input.Username, Password: []byte(input.Password), Audit: auditMetadata(c.Request, authn.SourceWeb)})
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusCreated, struct {
+		User userOutput `json:"user"`
+	}{User: userOutput{ID: user.ID, Username: user.Username, Role: user.Role, Status: user.Status, ResetRequired: user.ResetRequired, CreatedAt: &user.CreatedAt}})
+}
+
+func (a *app) resetUserPassword(c *gin.Context) {
+	authenticated, userID, ok := a.authenticateUserMutation(c)
+	if !ok {
+		return
+	}
+	var input passwordInput
+	if err := decodeJSON(c.Request, &input, 8<<10); err != nil {
+		erase(input.NewPassword)
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	defer erase(input.NewPassword)
+	if err := a.auth.ResetPassword(c.Request.Context(), authenticated.actor, authn.ResetUserPasswordRequest{UserID: userID, NewPassword: []byte(input.NewPassword), Audit: auditMetadata(c.Request, authn.SourceWeb)}); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if userID == authenticated.actor.UserID() {
+		clearSessionCookie(c.Writer)
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) setUserRole(c *gin.Context) {
+	authenticated, userID, ok := a.authenticateUserMutation(c)
+	if !ok {
+		return
+	}
+	var input roleInput
+	if err := decodeJSON(c.Request, &input, 2<<10); err != nil || input.Role != authn.RoleAdmin && input.Role != authn.RoleUser {
+		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+		return
+	}
+	credentials, err := a.auth.SetUserRole(c.Request.Context(), authenticated.actor, authn.SetUserRoleRequest{UserID: userID, Role: input.Role, Audit: auditMetadata(c.Request, authn.SourceWeb)})
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if userID != authenticated.actor.UserID() {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	if !setCoreSessionCookie(c.Writer, credentials.Cookie) {
+		clearSessionCookie(c.Writer)
+		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusOK, struct {
+		User      userOutput `json:"user"`
+		CSRFToken string     `json:"csrf_token"`
+	}{User: userOutput{ID: credentials.Session.UserID, Username: credentials.Session.Username, Role: credentials.Session.Role, Status: authn.UserStatusActive}, CSRFToken: credentials.CSRFToken})
+}
+
+func (a *app) setUserStatus(c *gin.Context) {
+	authenticated, userID, ok := a.authenticateUserMutation(c)
+	if !ok {
+		return
+	}
+	var input statusInput
+	if err := decodeJSON(c.Request, &input, 2<<10); err != nil || input.Status != authn.UserStatusActive && input.Status != authn.UserStatusDisabled {
+		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+		return
+	}
+	if _, err := a.auth.SetUserStatus(c.Request.Context(), authenticated.actor, authn.SetUserStatusRequest{UserID: userID, Status: input.Status, Audit: auditMetadata(c.Request, authn.SourceWeb)}); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if userID == authenticated.actor.UserID() {
+		clearSessionCookie(c.Writer)
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) requireUserPasswordReset(c *gin.Context) {
+	authenticated, userID, ok := a.authenticateUserMutation(c)
+	if !ok {
+		return
+	}
+	var input resetRequiredInput
+	if err := decodeJSON(c.Request, &input, 2<<10); err != nil || !input.ResetRequired {
+		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+		return
+	}
+	if err := a.auth.RequirePasswordReset(c.Request.Context(), authenticated.actor, authn.UserMutationRequest{UserID: userID, Audit: auditMetadata(c.Request, authn.SourceWeb)}); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if userID == authenticated.actor.UserID() {
+		clearSessionCookie(c.Writer)
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) revokeUserCredentials(c *gin.Context) {
+	authenticated, userID, ok := a.authenticateUserMutation(c)
+	if !ok {
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := a.auth.RevokeUserCredentials(c.Request.Context(), authenticated.actor, authn.UserMutationRequest{UserID: userID, Audit: auditMetadata(c.Request, authn.SourceWeb)}); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if userID == authenticated.actor.UserID() {
+		clearSessionCookie(c.Writer)
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) invalidateAllSessions(c *gin.Context) {
+	authenticated, err := a.authenticate(c.Request, nil, true, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if _, err := a.auth.InvalidateAllSessions(c.Request.Context(), authenticated.actor, auditMetadata(c.Request, authn.SourceWeb)); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	clearSessionCookie(c.Writer)
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) authenticateUserMutation(c *gin.Context) (authenticated, int64, bool) {
+	authenticated, err := a.authenticate(c.Request, nil, true, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return authenticated, 0, false
+	}
+	userID, err := canonicalPositiveDecimal(c.Param("userID"))
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return authenticated, 0, false
+	}
+	return authenticated, userID, true
+}
+
 func (a *app) createToken(c *gin.Context) {
 	authenticated, err := a.authenticate(c.Request, nil, true, true)
 	if err != nil {
@@ -312,13 +534,12 @@ func (a *app) createToken(c *gin.Context) {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	var expires *time.Time
-	if input.ExpiresAt.present {
-		value := input.ExpiresAt.value
-		expires = &value
+	if !input.ExpiresAt.present {
+		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+		return
 	}
 	credentials, err := a.auth.CreateToken(c.Request.Context(), authenticated.actor, authn.CreateTokenRequest{
-		Name: input.Name, Scopes: input.Scopes, ExpiresAt: expires,
+		Name: input.Name, Scopes: input.Scopes, ExpiresAt: input.ExpiresAt.value,
 		Audit: auditMetadata(c.Request, authn.SourceWeb),
 	})
 	if err != nil {
@@ -372,22 +593,18 @@ func (a *app) upload(c *gin.Context) {
 		writeMappedError(c.Writer, c.Request, err, bearerAttempt(c.Request))
 		return
 	}
-	expected, err := exactContentLength(c.Request, a.maxUpload)
+	contentType, present, err := strictHeader(c.Request, "Content-Type")
+	if err != nil || !present {
+		writeMappedError(c.Writer, c.Request, a.recordUploadRejection(c.Request.Context(), authenticated.actor, intake.ErrTypeMismatch, intake.ErrInvalidRequest), false)
+		return
+	}
+	expected, filename, declaredMIME, payload, err := a.uploadPayload(c.Writer, c.Request, contentType)
 	if err != nil {
 		auditReason := err
 		if errors.Is(err, errLengthRequired) {
 			auditReason = intake.ErrExpectedSize
 		}
-		writeMappedError(c.Writer, c.Request, a.recordUploadRejection(c.Request.Context(), authenticated.actor, err, auditReason), false)
-		return
-	}
-	contentType, present, err := strictHeader(c.Request, "Content-Type")
-	if err != nil || !present || contentType != "text/plain" {
-		auditReason := error(intake.ErrTypeMismatch)
-		if err != nil {
-			auditReason = intake.ErrInvalidRequest
-		}
-		rejection := a.recordUploadRejection(c.Request.Context(), authenticated.actor, intake.ErrTypeMismatch, auditReason)
+		rejection := a.recordUploadRejection(c.Request.Context(), authenticated.actor, err, auditReason)
 		if errors.Is(rejection, intake.ErrTypeMismatch) {
 			writeError(c.Writer, c.Request, http.StatusUnsupportedMediaType, "unsupported_media_type", "content type is not supported", false)
 		} else {
@@ -395,15 +612,9 @@ func (a *app) upload(c *gin.Context) {
 		}
 		return
 	}
-	filename, err := attachmentFilename(c.Request)
-	if err != nil {
-		writeMappedError(c.Writer, c.Request, a.recordUploadRejection(c.Request.Context(), authenticated.actor, err, intake.ErrInvalidRequest), false)
-		return
-	}
-	body := http.MaxBytesReader(c.Writer, c.Request.Body, a.maxUpload+1)
 	result, err := a.intake.Upload(c.Request.Context(), intake.Request{
-		Principal: authenticated.actor, OriginalFilename: filename, DeclaredMIME: contentType,
-		ExpectedSize: &expected, Payload: body,
+		Principal: authenticated.actor, OriginalFilename: filename, DeclaredMIME: declaredMIME,
+		ExpectedSize: &expected, Payload: payload,
 	})
 	if err != nil {
 		if errors.Is(err, intake.ErrCommitUnknown) {
@@ -429,6 +640,193 @@ func (a *app) upload(c *gin.Context) {
 		StorageKey: result.StorageKey, OriginalFilename: result.OriginalFilename, ContentType: result.MIME,
 		Size: result.Size, SHA256: result.SHA256, Durability: result.Durability,
 	})
+}
+
+func (a *app) uploadPayload(w http.ResponseWriter, r *http.Request, contentType string) (int64, string, string, io.Reader, error) {
+	if contentType == "text/plain" {
+		expected, err := exactContentLength(r, a.maxUpload)
+		if err != nil {
+			return 0, "", "", nil, err
+		}
+		filename, err := attachmentFilename(r)
+		if err != nil {
+			return 0, "", "", nil, intake.ErrInvalidRequest
+		}
+		return expected, filename, contentType, http.MaxBytesReader(w, r.Body, a.maxUpload+1), nil
+	}
+
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "multipart/form-data" || len(params) != 1 || params["boundary"] == "" {
+		return 0, "", "", nil, intake.ErrTypeMismatch
+	}
+	requestSize, err := exactContentLength(r, a.maxUpload+intake.RequestMetadataAllowance)
+	if err != nil {
+		return 0, "", "", nil, err
+	}
+	expected, err := canonicalFileSizeHeader(r, a.maxUpload)
+	if err != nil {
+		return 0, "", "", nil, err
+	}
+	if requestSize < expected || requestSize-expected > intake.RequestMetadataAllowance {
+		return 0, "", "", nil, intake.ErrFileTooLarge
+	}
+	if _, present, err := strictHeader(r, "Content-Disposition"); err != nil || present {
+		return 0, "", "", nil, intake.ErrInvalidRequest
+	}
+
+	tracker := newMultipartTailReader(http.MaxBytesReader(w, r.Body, a.maxUpload+intake.RequestMetadataAllowance+1), len(params["boundary"])+8)
+	metadata := &multipartMetadataReader{reader: tracker, remaining: intake.RequestMetadataAllowance}
+	reader := multipart.NewReader(metadata, params["boundary"])
+	part, err := reader.NextRawPart()
+	if err != nil {
+		if errors.Is(err, errMultipartMetadataTooLarge) {
+			return 0, "", "", nil, intake.ErrFileTooLarge
+		}
+		return 0, "", "", nil, intake.ErrInvalidRequest
+	}
+	filename, err := strictMultipartFilePart(part)
+	if err != nil {
+		return 0, "", "", nil, err
+	}
+	metadata.unlimited = true
+	payload := &multipartPayload{
+		part: part, reader: reader, tracker: tracker, metadata: metadata, requestSize: requestSize,
+		finalBoundary: []byte("\r\n--" + params["boundary"] + "--\r\n"),
+	}
+	return expected, filename, "text/plain", payload, nil
+}
+
+func canonicalFileSizeHeader(r *http.Request, maximum int64) (int64, error) {
+	value, present, err := strictHeader(r, "X-File-Size")
+	if err != nil || !present || value == "" || len(value) > 1 && value[0] == '0' {
+		return 0, intake.ErrExpectedSize
+	}
+	size, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || size < 0 || strconv.FormatInt(size, 10) != value {
+		return 0, intake.ErrExpectedSize
+	}
+	if size > maximum {
+		return 0, intake.ErrFileTooLarge
+	}
+	return size, nil
+}
+
+func strictMultipartFilePart(part *multipart.Part) (string, error) {
+	if len(part.Header) != 2 || len(part.Header.Values("Content-Disposition")) != 1 || len(part.Header.Values("Content-Type")) != 1 || part.Header.Get("Content-Type") != "text/plain" {
+		return "", intake.ErrInvalidRequest
+	}
+	disposition := part.Header.Get("Content-Disposition")
+	if strings.Contains(strings.ToLower(disposition), "filename*") {
+		return "", intake.ErrInvalidRequest
+	}
+	mediaType, params, err := mime.ParseMediaType(disposition)
+	if err != nil || mediaType != "form-data" || len(params) != 2 || params["name"] != "file" {
+		return "", intake.ErrInvalidRequest
+	}
+	filename := params["filename"]
+	if validateUploadFilename(filename) != nil {
+		return "", intake.ErrInvalidRequest
+	}
+	return filename, nil
+}
+
+func validateUploadFilename(filename string) error {
+	if filename == "" || len(filename) > 1024 || strings.TrimSpace(filename) != filename || !utf8.ValidString(filename) || strings.ContainsAny(filename, "/\\\x00") {
+		return errInvalidRequest
+	}
+	for _, character := range filename {
+		if unicode.IsControl(character) {
+			return errInvalidRequest
+		}
+	}
+	return nil
+}
+
+type multipartPayload struct {
+	part          *multipart.Part
+	reader        *multipart.Reader
+	tracker       *multipartTailReader
+	metadata      *multipartMetadataReader
+	requestSize   int64
+	finalBoundary []byte
+	complete      bool
+}
+
+func (p *multipartPayload) Read(buffer []byte) (int, error) {
+	if p.complete {
+		return 0, io.EOF
+	}
+	n, err := p.part.Read(buffer)
+	if err == nil || n > 0 {
+		return n, nil
+	}
+	if !errors.Is(err, io.EOF) {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return 0, intake.ErrFileTooLarge
+		}
+		return 0, fmt.Errorf("%w: malformed multipart file", intake.ErrInvalidRequest)
+	}
+	if err := p.part.Close(); err != nil {
+		return 0, fmt.Errorf("%w: close multipart file", intake.ErrInvalidRequest)
+	}
+	p.metadata.unlimited = false
+	p.metadata.remaining = int64(len(p.finalBoundary))
+	next, err := p.reader.NextRawPart()
+	if next != nil {
+		return 0, fmt.Errorf("%w: multipart request has extra parts", intake.ErrInvalidRequest)
+	}
+	if !errors.Is(err, io.EOF) || p.tracker.read != p.requestSize || !bytes.HasSuffix(p.tracker.tail, p.finalBoundary) {
+		return 0, fmt.Errorf("%w: malformed multipart trailer", intake.ErrInvalidRequest)
+	}
+	p.complete = true
+	return 0, io.EOF
+}
+
+type multipartTailReader struct {
+	reader io.Reader
+	tail   []byte
+	limit  int
+	read   int64
+}
+
+var errMultipartMetadataTooLarge = errors.New("multipart metadata too large")
+
+type multipartMetadataReader struct {
+	reader    io.Reader
+	remaining int64
+	unlimited bool
+}
+
+func (r *multipartMetadataReader) Read(buffer []byte) (int, error) {
+	if r.unlimited {
+		return r.reader.Read(buffer)
+	}
+	if r.remaining == 0 {
+		return 0, errMultipartMetadataTooLarge
+	}
+	if int64(len(buffer)) > r.remaining {
+		buffer = buffer[:r.remaining]
+	}
+	n, err := r.reader.Read(buffer)
+	r.remaining -= int64(n)
+	return n, err
+}
+
+func newMultipartTailReader(reader io.Reader, limit int) *multipartTailReader {
+	return &multipartTailReader{reader: reader, limit: limit}
+}
+
+func (r *multipartTailReader) Read(buffer []byte) (int, error) {
+	n, err := r.reader.Read(buffer)
+	if n > 0 {
+		r.read += int64(n)
+		r.tail = append(r.tail, buffer[:n]...)
+		if len(r.tail) > r.limit {
+			r.tail = append(r.tail[:0], r.tail[len(r.tail)-r.limit:]...)
+		}
+	}
+	return n, err
 }
 
 func (a *app) recordUploadRejection(ctx context.Context, principal intake.Principal, responseErr, auditReason error) error {
@@ -496,15 +894,15 @@ func (a *app) authenticate(r *http.Request, scopes []authn.Scope, sessionOnly, c
 		return authenticated{}, limitErr
 	}
 	if err != nil {
-		return authenticated{}, err
+		return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "ambiguous_credentials", err)
 	}
 	if state.authorization {
 		if sessionOnly {
-			return authenticated{}, authn.ErrUnauthenticated
+			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodAPIToken, "authentication_method_rejected", authn.ErrUnauthenticated)
 		}
 		raw, err := httpsecurity.ParseBearerAuthorization(r)
 		if err != nil {
-			return authenticated{}, authn.ErrUnauthenticated
+			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodAPIToken, "authentication_method_rejected", authn.ErrUnauthenticated)
 		}
 		principal, err := a.auth.AuthenticateToken(r.Context(), raw, auditMetadata(r, authn.SourceAPI), scopes...)
 		if err != nil {
@@ -513,11 +911,11 @@ func (a *app) authenticate(r *http.Request, scopes []authn.Scope, sessionOnly, c
 		return authenticated{actor: principal.Actor, bearer: true}, nil
 	}
 	if state.sessionCount != 1 || state.sessionValue == "" {
-		return authenticated{}, authn.ErrUnauthenticated
+		return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "credentials_missing", authn.ErrUnauthenticated)
 	}
 	if csrf {
 		if err := a.origin.Validate(r); err != nil {
-			return authenticated{}, err
+			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "origin_rejected", err)
 		}
 	}
 	principal, err := a.auth.AuthenticateSession(r.Context(), state.sessionValue, auditMetadata(r, authn.SourceWeb))
@@ -527,13 +925,24 @@ func (a *app) authenticate(r *http.Request, scopes []authn.Scope, sessionOnly, c
 	if csrf {
 		token, present, err := strictHeader(r, "X-CSRF-Token")
 		if err != nil || !present {
-			return authenticated{}, authn.ErrCSRF
+			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "csrf_rejected", authn.ErrCSRF)
 		}
 		if err := a.auth.VerifyCSRF(r.Context(), principal.Actor, token); err != nil {
-			return authenticated{}, err
+			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "csrf_rejected", err)
 		}
 	}
 	return authenticated{actor: principal.Actor, session: true}, nil
+}
+
+func (a *app) boundaryDenial(r *http.Request, method authn.AuthMethod, reason string, responseErr error) error {
+	source := authn.SourceWeb
+	if method == authn.AuthMethodAPIToken || method == authn.AuthMethodBootstrap {
+		source = authn.SourceAPI
+	}
+	if err := a.auth.RecordAuthenticationDenial(r.Context(), authn.AuthenticationDenialRequest{Method: method, Reason: reason, Audit: auditMetadata(r, source)}); err != nil {
+		return err
+	}
+	return responseErr
 }
 
 func (a *app) allow(r *http.Request, operation RateLimitOperation) error {
@@ -627,14 +1036,8 @@ func attachmentFilename(r *http.Request) (string, error) {
 		return "", errInvalidRequest
 	}
 	filename, ok := params["filename"]
-	if !ok || filename == "" || len(filename) > 1024 || strings.TrimSpace(filename) != filename || !utf8.ValidString(filename) ||
-		strings.ContainsAny(filename, "/\\\x00") {
+	if !ok || validateUploadFilename(filename) != nil {
 		return "", errInvalidRequest
-	}
-	for _, r := range filename {
-		if unicode.IsControl(r) {
-			return "", errInvalidRequest
-		}
 	}
 	return filename, nil
 }

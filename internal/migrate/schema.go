@@ -17,7 +17,7 @@ var schemaColumns = map[string][]string{
 	"m1_api_tokens":         {"id", "lookup_id", "secret_hmac", "key_id", "user_id", "auth_version", "name", "scopes", "expires_at", "revoked_at", "last_used_at", "created_at"},
 	"m1_audit_head":         {"id", "last_event_id", "last_event_hash", "anchor_hmac", "updated_at"},
 	"m1_audit_events":       {"event_id", "occurred_at", "actor_user_id", "auth_method", "target_type", "target_id", "action", "result", "reason", "request_id", "source_channel", "before_json", "after_json", "previous_hash", "event_hash"},
-	"m1_upload_intakes":     {"id", "lookup_id", "user_id", "original_filename", "storage_key", "artifact_id", "content_type", "expected_size", "received_size", "content_sha256", "status", "expires_at", "created_at", "updated_at"},
+	"m1_upload_intakes":     {"id", "lookup_id", "user_id", "original_filename", "storage_key", "artifact_id", "content_type", "expected_size", "received_size", "content_sha256", "status", "expires_at", "created_at", "updated_at", "artifact_expected", "artifact_identity"},
 	"m1_quota_reservations": {"id", "intake_id", "user_id", "reserved_bytes", "expires_at", "released_at", "created_at"},
 }
 
@@ -46,7 +46,7 @@ var requiredCheckFragments = map[string][]string{
 	"m1_install_state":      {"id=1"},
 	"m1_audit_head":         {"id=1"},
 	"m1_users":              {"reset_requiredin(0,1)", "rolein('admin','user')", "statusin('active','disabled')"},
-	"m1_upload_intakes":     {"expected_size>=0", "received_size>=0", "statusin('reserved','staged','failed')"},
+	"m1_upload_intakes":     {"expected_size>=0", "received_size>=0", "statusin('reserved','staged','failed')", "artifact_expectedin(0,1)"},
 	"m1_quota_reservations": {"reserved_bytes>=0"},
 }
 
@@ -98,6 +98,9 @@ func verifySQLiteSchema(ctx context.Context, db *sql.DB) error {
 	if err := verifySQLiteTableDefinitions(ctx, db); err != nil {
 		return err
 	}
+	if err := verifySQLiteChecks(ctx, db); err != nil {
+		return err
+	}
 	if err := verifySQLiteIndexInventory(ctx, db); err != nil {
 		return err
 	}
@@ -112,7 +115,31 @@ func verifySQLiteSchema(ctx context.Context, db *sql.DB) error {
 	if rows.Next() {
 		return &SchemaDriftError{Object: "foreign keys", Detail: "existing rows violate a foreign key"}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return verifySQLiteDataDomains(ctx, db)
+}
+
+func verifySQLiteDataDomains(ctx context.Context, db *sql.DB) error {
+	checks := []struct {
+		object string
+		query  string
+	}{
+		{object: "m1_upload_intakes.artifact_expected", query: `SELECT 1 FROM m1_upload_intakes WHERE artifact_expected NOT IN (0, 1) OR status = 'staged' AND artifact_expected <> 1 LIMIT 1`},
+		{object: "m1_upload_intakes.artifact_identity", query: `SELECT 1 FROM m1_upload_intakes WHERE artifact_identity IS NOT NULL AND (length(artifact_identity) <> 48 OR artifact_identity GLOB '*[^0-9a-f]*' OR status <> 'failed' AND artifact_expected <> 1) LIMIT 1`},
+	}
+	for _, check := range checks {
+		var present int
+		err := db.QueryRowContext(ctx, check.query).Scan(&present)
+		if err == nil {
+			return &SchemaDriftError{Object: check.object, Detail: "existing row is outside the supported domain"}
+		}
+		if err != sql.ErrNoRows {
+			return schemaQueryError(check.object+" domain", err)
+		}
+	}
+	return nil
 }
 
 func verifyMySQLSchema(ctx context.Context, db *sql.DB) error {
@@ -210,14 +237,32 @@ func verifySQLiteTableDefinitions(ctx context.Context, db *sql.DB) error {
 		"schema_migrations":     sqliteLedgerSQL,
 		"schema_migration_lock": sqliteLockSQL,
 	}
-	statements, err := Catalog()[0].Statements(SQLite)
-	if err != nil {
-		return schemaQueryError("SQLite catalog", err)
-	}
-	for _, statement := range statements {
-		for table := range schemaColumns {
-			if strings.HasPrefix(statement, "CREATE TABLE "+table+" ") {
-				expected[table] = statement
+	for _, migration := range Catalog() {
+		statements, err := migration.Statements(SQLite)
+		if err != nil {
+			return schemaQueryError("SQLite catalog", err)
+		}
+		for _, statement := range statements {
+			for table := range schemaColumns {
+				if strings.HasPrefix(statement, "CREATE TABLE "+table+" ") {
+					expected[table] = statement
+					continue
+				}
+				prefix := "ALTER TABLE " + table + " ADD COLUMN "
+				if strings.HasPrefix(statement, prefix) {
+					definition, ok := expected[table]
+					if !ok {
+						return &SchemaDriftError{Object: table, Detail: "add-column migration precedes table creation"}
+					}
+					insertion := strings.LastIndex(definition, "\n    FOREIGN KEY")
+					if insertion < 0 {
+						insertion = strings.LastIndex(definition, ")")
+					}
+					if insertion < 0 {
+						return &SchemaDriftError{Object: table, Detail: "catalog table definition is malformed"}
+					}
+					expected[table] = definition[:insertion] + "\n    " + strings.TrimPrefix(statement, prefix) + "," + definition[insertion:]
+				}
 			}
 		}
 	}
@@ -794,6 +839,8 @@ func verifyMySQLDataDomains(ctx context.Context, db *sql.DB) error {
 		{object: "m1_users.role", query: `SELECT 1 FROM m1_users WHERE role NOT IN ('admin', 'user') LIMIT 1`},
 		{object: "m1_users.status", query: `SELECT 1 FROM m1_users WHERE status NOT IN ('active', 'disabled') LIMIT 1`},
 		{object: "m1_upload_intakes.status", query: `SELECT 1 FROM m1_upload_intakes WHERE status NOT IN ('reserved', 'staged', 'failed') LIMIT 1`},
+		{object: "m1_upload_intakes.artifact_expected", query: `SELECT 1 FROM m1_upload_intakes WHERE artifact_expected NOT IN ('0', '1') OR status = 'staged' AND artifact_expected <> '1' LIMIT 1`},
+		{object: "m1_upload_intakes.artifact_identity", query: `SELECT 1 FROM m1_upload_intakes WHERE artifact_identity IS NOT NULL AND (CHAR_LENGTH(artifact_identity) <> 48 OR artifact_identity <> LOWER(artifact_identity) OR artifact_identity REGEXP '[^0-9a-f]' OR status <> 'failed' AND artifact_expected <> '1') LIMIT 1`},
 		{object: "m1_upload_intakes.expected_size", query: `SELECT 1 FROM m1_upload_intakes WHERE expected_size > 9223372036854775807 LIMIT 1`},
 		{object: "m1_upload_intakes.received_size", query: `SELECT 1 FROM m1_upload_intakes WHERE received_size > 9223372036854775807 LIMIT 1`},
 		{object: "m1_quota_reservations.reserved_bytes", query: `SELECT 1 FROM m1_quota_reservations WHERE reserved_bytes > 9223372036854775807 LIMIT 1`},
