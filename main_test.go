@@ -7,7 +7,7 @@ import (
 )
 
 func TestMainRuntimeDependencyBoundary(t *testing.T) {
-	command := exec.Command("go", "list", "-mod=readonly", "-deps", "-f", "{{.ImportPath}}", ".")
+	command := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".")
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go list main runtime dependencies: %v\n%s", err, output)

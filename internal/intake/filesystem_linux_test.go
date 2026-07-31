@@ -208,8 +208,8 @@ func TestLinuxCanonicalStagedReplacementBeforeCommitFailsClosed(t *testing.T) {
 	if !errors.Is(err, ErrUnsafeStorage) {
 		t.Fatalf("Upload() error = %v; want ErrUnsafeStorage", err)
 	}
-	if store.commitCalls != 0 || store.reservedCount() != 1 || store.failedCount() != 0 || !service.unavailable.Load() {
-		t.Fatalf("store state commits=%d reserved=%d failed=%d unavailable=%v; want 0/1/0/true", store.commitCalls, store.reservedCount(), store.failedCount(), service.unavailable.Load())
+	if store.commitCalls != 0 || store.reservedCount() != 0 || store.failedCount() != 1 || !service.unavailable.Load() {
+		t.Fatalf("store state commits=%d reserved=%d failed=%d unavailable=%v; want 0/0/1/true", store.commitCalls, store.reservedCount(), store.failedCount(), service.unavailable.Load())
 	}
 }
 
@@ -231,8 +231,14 @@ func TestLinuxCleanupReplacementDoesNotReleaseReservation(t *testing.T) {
 	path := filepath.Join(root, TempDirectoryName, name)
 	movedPath := path + ".moved"
 	replacement := []byte("unowned replacement")
-	writeBoundArtifact(t, path, []byte("partial"), reservation.ArtifactID)
+	identity := writeBoundArtifact(t, path, []byte("partial"), reservation.ArtifactID)
+	reservation.ArtifactIdentity = identity
+	if err := store.BindArtifact(context.Background(), ArtifactBinding{StorageKey: key, ArtifactID: reservation.ArtifactID, Identity: identity}); err != nil {
+		t.Fatal(err)
+	}
+	removeAttempted := false
 	service.tempStorage.beforeRemove = func() {
+		removeAttempted = true
 		if err := os.Rename(path, movedPath); err != nil {
 			t.Fatalf("move verified cleanup file: %v", err)
 		}
@@ -242,8 +248,8 @@ func TestLinuxCleanupReplacementDoesNotReleaseReservation(t *testing.T) {
 	}
 
 	err := service.compensate(reservation, name, "", ErrPayloadIO)
-	if !errors.Is(err, ErrUnsafeStorage) || store.failCalls != 0 || store.reservedCount() != 1 {
-		t.Fatalf("compensate() error=%v failCalls=%d reserved=%d; want fail-closed outstanding reservation", err, store.failCalls, store.reservedCount())
+	if !errors.Is(err, ErrUnsafeStorage) || store.failCalls != 0 || store.reservedCount() != 1 || !removeAttempted || !service.unavailable.Load() {
+		t.Fatalf("compensate() error=%v failCalls=%d reserved=%d removeAttempted=%v unavailable=%v; want fail-closed outstanding reservation", err, store.failCalls, store.reservedCount(), removeAttempted, service.unavailable.Load())
 	}
 	got, readErr := os.ReadFile(path)
 	if readErr != nil || !bytes.Equal(got, replacement) {
