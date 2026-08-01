@@ -95,12 +95,12 @@
 |---|---|---|
 | `G-M0B-SPIKE` | `IN_PROGRESS` | 架构比较已冻结；双库实现证据在 M1 形成后才能独立验收 |
 | `G-M0B-DECISION` | `APPROVED_FOR_LOCAL_IMPLEMENTATION` | OWNER 允许新核心的本地隔离实施；不等于阶段聚合 GO |
-| `G-M0B-SUPPLY` | `IN_PROGRESS` | 当前工作树已固定 Go/Actions/builder/最小 Debian 动态 runtime，收紧 build context，并实现专用 MySQL CA；候选 Docker/ELF/SBOM/漏洞扫描、真实 Oracle MySQL 8.4、系统包/runner 身份、源码绑定和正式证据尚未完成 |
+| `G-M0B-SUPPLY` | `IN_PROGRESS` | 本轮候选已固定 Go/Actions/builder/最小 Debian 动态 runtime，收紧 build context，并实现专用 MySQL CA；候选 Docker/ELF/SBOM/漏洞扫描、真实 Oracle MySQL 8.4、系统包/runner 身份、源码绑定和正式证据尚未完成 |
 | `G-M0B-SECRET` | `PROVEN_FAIL` | 当前树硬编码值已删除并有固定 Gitleaks 工作流，但历史 Token 的凭据 owner 有效性/轮换确认仍缺失 |
 | `G-M0B-LICENSE` | `PROVEN_FAIL` | QRious、ECharts、unproven artwork 和 unsafe helper 已移除，保留组件 notices 已建，但干净候选和 AUD 复核尚未完成 |
 | `G-M0B-VERSION` | `PROVEN_FAIL` | 正式 buildartifact 入口和运行时已加入版本失败关闭，但 Docker 未在本机运行，受控 Docker/CI wrapper 的正式证明尚未完成；裸 `go build` 不属于正式产物入口 |
 
-上述 `PROVEN_FAIL` 是正式 Gate 状态，不是本地实现进度。外部 `20260729T085933Z-m1-remediation` 证据绑定的是既有 `ed93d1b9a8f070820a0b3786dd6e7095e482418c`/`a905244823ae7d36b67db25ee1ab781efe45e258`，不覆盖本工作树新增的前端、治理和构建改动；当前仍为部署、生产数据、push、tag、Release `NO-GO`。
+上述非通过状态是正式 Gate 状态，不等于本地实现进度。外部 `20260729T085933Z-m1-remediation` 证据只绑定既有 `ed93d1b9a8f070820a0b3786dd6e7095e482418c`/`a905244823ae7d36b67db25ee1ab781efe45e258`，不覆盖本轮候选中的前端、治理、构建和供应链改动；当前仍为部署、生产数据、push、tag、Release `NO-GO`。
 
 M1 可以继续本地实现，因为旧应用不作为新核心运行边界且用户已明确授权源码修改；当前先完成 M1/M0-B 单一候选收口。M1 不得宣称完成正式阶段 Gate，M2 新范围保持 `NOT_EXECUTED`；M0-B 未通过项必须在任何部署候选、生产数据迁移或 Release 之前全部关闭。
 

@@ -135,7 +135,7 @@ M0-A 分两个证据批次：
 - 新核心使用显式 allowlist router，M1 不注册任何旧文件路径、旧 API、下载或静态上传目录。
 - `G-M0B-SUPPLY`、`G-M0B-SECRET`、`G-M0B-LICENSE`、`G-M0B-VERSION` 保持非通过，不能被架构决策替代。
 
-当前工作树已进入这些 M0-B 修复项的 `IN_PROGRESS`：构建输入、秘密扫描、前端许可证处置、版本失败关闭、固定 digest Debian 动态 runtime 和专用 MySQL CA 均已有未提交实现或本地测试。本机从固定 `govulncheck` v1.1.4 module-cache 源码构建的工具曾在 `golang.org/x/sys` v0.18.0 Windows 调用链发现可达 `GO-2026-5024`；当前工作树已将 `x/sys` 升级到 v0.44.0，Windows 目标复扫为零条可达漏洞，Linux `CGO_ENABLED=0` 交叉分析同样为零。正式 Linux 产物要求 `CGO_ENABLED=1`，其漏洞扫描因本机没有可用的 Linux C 交叉工具链而未执行，必须在授权 Linux runner 对候选动态二进制重跑。上述观察未绑定冻结候选、原始 evidence manifest 或 AUD，只能作为修复输入，不能推导 M0-B `GO`；候选 Docker/ELF/SBOM/漏洞扫描、真实 Oracle MySQL 8.4、系统包/runner 身份、历史凭据 owner 决策、单一干净候选、外部 closure overlay/manifest 和独立 AUD/OWNER 尚未完成。
+本轮候选已包含这些 M0-B 修复项的实现：固定构建输入、秘密扫描、前端许可证处置、版本失败关闭、固定 digest Debian 动态 runtime 和专用 MySQL CA。本机从固定 `govulncheck` v1.1.4 module-cache 源码构建的工具曾在 `golang.org/x/sys` v0.18.0 Windows 调用链发现可达 `GO-2026-5024`；候选已将 `x/sys` 升级到 v0.44.0，Windows 目标复扫为零条可达漏洞，Linux `CGO_ENABLED=0` 交叉分析同样为零。正式 Linux 产物要求 `CGO_ENABLED=1`，其漏洞扫描因本机没有可用的 Linux C 交叉工具链而未执行，必须在授权 Linux runner 对候选动态二进制重跑。上述本机结果尚未进入绑定冻结候选的外部 evidence manifest 或 AUD，只能作为修复和取证输入，不能推导 M0-B `GO`；候选 Docker/ELF/SBOM/漏洞扫描、真实 Oracle MySQL 8.4、系统包/runner 身份、历史凭据 owner 撤销或轮换证明、外部 closure overlay/manifest 和独立 AUD/OWNER 尚未完成。
 
 ### 工作项
 
