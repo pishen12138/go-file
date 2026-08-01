@@ -56,22 +56,16 @@
                                 </div>
                                 <div class="actions">
                                     {{if $.username}}
-                                    <span onclick="deleteFile({{$file.Id}}, '{{$file.Link}}')">
-                                        <img src="/public/icon/delete.svg"/>
-                                    </span>
+                                    <button type="button" class="button is-small is-light"
+                                            onclick="deleteFile({{$file.Id}}, '{{$file.Link}}')">删除</button>
                                     {{end}}
-                                    <span onclick="showQRCode('/upload/{{$file.Link}}')">
-                                        <img src="/public/icon/qrcode.svg"/>
-                                    </span>
-                                    <span onclick="copyLink('/upload/{{$file.Link}}')">
-                                        <img src="/public/icon/copy.svg"/>
-                                    </span>
-                                    <a target="_blank" href="/upload/{{$file.Link}}">
-                                        <img src="/public/icon/play.svg"/>
-                                    </a>
-                                    <a download="{{$file.Filename}}" href="/upload/{{$file.Link}}" onclick="updateDownloadCounter('counter-{{$file.Id}}')">
-                                        <img src="/public/icon/download.svg"/>
-                                    </a>
+                                    <button type="button" class="button is-small is-light"
+                                            onclick="copyLink('/upload/{{$file.Link}}')">复制链接</button>
+                                    <a class="button is-small is-light" target="_blank"
+                                       href="/upload/{{$file.Link}}">打开</a>
+                                    <a class="button is-small is-light" download="{{$file.Filename}}"
+                                       href="/upload/{{$file.Link}}"
+                                       onclick="updateDownloadCounter('counter-{{$file.Id}}')">下载</a>
                                 </div>
                             </div>
                         </div>

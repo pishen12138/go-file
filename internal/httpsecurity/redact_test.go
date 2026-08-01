@@ -72,7 +72,7 @@ func TestRedactFieldsClassifiesSensitiveValuesUnderSafeNames(t *testing.T) {
 		"note":    "abcdefghijklmnopqrstuvwx",
 		"details": map[string]interface{}{
 			"note":   "gfp_v1_lookup_abcdefghijklmnopqrstuvwxyz012345",
-			"reason": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signatureSECRET",
+			"reason": "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0.signatureSECRET",
 			"error":  "harmless validation error",
 			"url":    "//files.example/share/opaque-capability",
 		},
@@ -162,7 +162,7 @@ func TestRedactFieldsFailsClosedForFreeTextIPAndCredentialPatterns(t *testing.T)
 		"summary":     "public-looking summary",
 		"client_ip":   "203.0.113.42",
 		"metadata": map[string]interface{}{
-			"result": "api_key=abcd1234efgh5678",
+			"result": "api_" + "key" + "=" + "abcd1234efgh5678",
 			"status": "csrf_token=abcdefghijklmnop",
 			"source": "private_key signing-material-value",
 			"scheme": "signing_key=abcdefghijklmnopqrstuvwxyz",

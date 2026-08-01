@@ -23,6 +23,7 @@ func TestRejectPreM2LegacyTables(t *testing.T) {
 			if _, err := db.Exec(`CREATE TABLE "` + mixedCase + `" (id INTEGER)`); err != nil {
 				t.Fatal(err)
 			}
+			tablesBefore := startupTableCount(t, db)
 
 			err := ApplyMigrations(context.Background(), db, migrate.SQLite)
 			if !errors.Is(err, ErrPreM2LegacyTables) {
@@ -34,6 +35,14 @@ func TestRejectPreM2LegacyTables(t *testing.T) {
 			}
 			if startupTableExists(t, db, "schema_migrations") {
 				t.Fatal("legacy preflight created the migration ledger")
+			}
+			if tablesAfter := startupTableCount(t, db); tablesAfter != tablesBefore {
+				t.Fatalf("legacy preflight changed table count from %d to %d", tablesBefore, tablesAfter)
+			}
+			for _, modern := range []string{"m1_install_state", "m1_users", "m1_api_tokens", "m1_upload_intakes", "m1_quota_reservations", "m1_audit_events"} {
+				if startupTableExists(t, db, modern) {
+					t.Errorf("legacy preflight created modern table %q", modern)
+				}
 			}
 		})
 	}

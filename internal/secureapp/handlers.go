@@ -904,6 +904,9 @@ func (a *app) authenticate(r *http.Request, scopes []authn.Scope, sessionOnly, c
 		if err != nil {
 			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodAPIToken, "authentication_method_rejected", authn.ErrUnauthenticated)
 		}
+		if !strings.HasPrefix(raw, "gfp_v1_") {
+			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodAPIToken, "authentication_method_rejected", authn.ErrUnauthenticated)
+		}
 		principal, err := a.auth.AuthenticateToken(r.Context(), raw, auditMetadata(r, authn.SourceAPI), scopes...)
 		if err != nil {
 			return authenticated{}, err

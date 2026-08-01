@@ -1,7 +1,7 @@
 # go-file-platform v1.0 需求基线
 
-- 文档版本：v1.1
-- 生效状态：Draft（已本地提交；由仓库外证明绑定精确治理 SHA，且 OWNER 正式批准前不构成已生效基线）
+- 文档版本：v1.2
+- 生效状态：Draft（拟形成仓库内单一冻结候选；由仓库外 closure overlay、manifest、AUD 与 OWNER 记录绑定精确治理 SHA，且 OWNER 正式批准前不构成已生效基线）
 - 原始输入：`file-sharing-platform-requirements.md` v1.0
 - 需求优先级：P0 必须、P1 期望、P2 后续
 - 状态词汇遵循 `docs/development-plan-v1.md` §1.1 真值表；未明确映射、未测试或非 `PROVEN_PASS` 的 P0 和安全需求不得发布
@@ -73,13 +73,16 @@ Resource 不得通过物理路径直接公开。`/upload`、`/image`、`/explore
 - 支持参数升级后的登录重哈希。
 - 修改密码和管理员重置后撤销该用户全部会话。
 
+M1 的 bcrypt 路径只验证安全核心中已存在的受控 hash 兼容能力，不读取或导入旧 `User` 账号；历史账号实际导入统一由 M2 的 REQ-MIG-002 处理。
+
 ### REQ-AUTH-003 会话生命周期 [P0]
 
 - Session ID 使用安全随机数。
 - Cookie 为 Host-only，并设置 `HttpOnly`、`Secure`、`SameSite=Lax` 或更严格策略。
 - 登录、提权、降权和密码修改后轮换 Session。
-- 默认空闲超时不超过 30 分钟，绝对超时不超过 24 小时；可配置但不得无限期。
-- 普通登出立即撤销当前 Session；封禁、删除、降权和全局安全事件立即撤销该用户全部旧 Session。
+- 默认和允许的最大空闲超时为 30 分钟，默认和允许的最大绝对超时为 24 小时；两者不得无限期。
+- 空闲和绝对超时必须可分别通过启动配置调低；值必须为正且有限，空闲超时不得大于绝对超时，缺失时使用默认值，非法值必须阻止启动。
+- 普通登出立即撤销当前 Session；封禁、降权和全局安全事件立即撤销该用户全部旧 Session。用户删除的凭据失效属于 M2 的 REQ-AUTH-006。
 - 浏览器 Cookie 认证的状态变更接口必须校验 CSRF token，并校验 Origin/Sec-Fetch-Site。
 - 登录和其他跳转目标只允许本站规范化路径，外部或协议相对目标一律拒绝。
 
@@ -96,6 +99,12 @@ Resource 不得通过物理路径直接公开。`/upload`、`/image`、`/explore
 
 Share 密码只能通过 POST 提交。验证成功后签发短期、仅绑定该 Share、策略版本和允许动作的 grant。grant 不包含原密码，不能跨 Share、跨用户或跨域复用。改密、撤销、资源停用、到期和次数耗尽后立即失效。
 
+### REQ-AUTH-006 用户删除生命周期 [P0]
+
+- 用户删除在 M2 实施；删除开始时必须在同一事务中禁用账号、撤销全部 Session 和 API Token，并写入失败关闭的审计事件。
+- 用户记录在其 Resource、Share、intake、配额和审计引用得到明确处置前不得物理删除；不得自动转移所有权，无法证明处置的对象保持 `quarantined/disabled`。
+- 删除最后一个有效管理员必须拒绝；并发删除或降权后仍须至少保留一个有效管理员。
+
 ## 4. 文件和上传安全
 
 ### REQ-UPLOAD-001 统一上传流水线 [P0]
@@ -106,7 +115,9 @@ Share 密码只能通过 POST 提交。验证成功后签发短期、仅绑定�
 
 ### REQ-UPLOAD-002 主动内容隔离 [P0]
 
-不可信上传内容使用独立且不承载认证 Cookie 的内容 Origin。无法分离 Origin 时，HTML、SVG、脚本及其他主动内容必须强制附件下载，并设置 `X-Content-Type-Options: nosniff`、严格 CSP、CORP 和受控 CORS。不得把该控制降级为加分项。
+M1 intake 必须主动拒绝 HTML、SVG、JavaScript、可执行脚本、已知主动 MIME 和不允许的 polyglot；拒绝后不得生成 staged blob、配额占用或可访问 URL。M1 不提供任何上传内容的 inline 读取或预览路由。
+
+M2 引入内容读取边界时，不可信内容必须使用独立且不发送、接收或作用域覆盖认证 Cookie 的内容 Origin。Origin/Cookie 隔离未满足时不得 inline 提供主动内容；若策略允许下载，只能强制附件，并同时设置 `X-Content-Type-Options: nosniff`、严格 CSP、CORP 和受控 CORS。不得把这些控制降级为加分项。
 
 ### REQ-UPLOAD-003 资源消耗 [P0]
 
@@ -194,6 +205,8 @@ Share token 至少 192 bit 安全随机性，URL 中使用 secret，数据库只
 
 迁移 dry-run 不写数据库或文件，输出源记录、候选 owner、旧 URL、目标状态、重复、缺文件、孤儿和冲突。
 
+历史账号只在 M2 通过显式账号导入 ledger 处理。旧明文密码、Session 和 `User.Token` 不得导入为有效凭据；导入账号默认 `reset_required`，角色、状态和 owner 映射逐条可审计。用户名冲突不得自动合并、提权或接管既有账号，无法确定的账号保持 disabled/quarantined。
+
 ### REQ-BACKUP-001 一致备份和恢复 [P0]
 
 - 目标 RPO 不超过 24 小时，目标 RTO 不超过 4 小时；生产部署可配置更严格目标。
@@ -206,7 +219,7 @@ Share token 至少 192 bit 安全随机性，URL 中使用 secret，数据库只
 
 ### REQ-PERF-001 最低验收环境 [P0]
 
-最低 VPS 基线为 2 vCPU、2 GiB RAM 和 SSD。v1.0 候选至少验证：10 万 Resource 元数据、1 万 Share、10 个并发下载、2 个并发上传、1 GiB 单文件流式传输；应用峰值 RSS 不超过 512 MiB，首页 p95 不超过 500 ms，授权后的首字节 p95 不超过 1 s，错误率低于 1%。具体结果必须分别记录 SQLite 和 MySQL。
+最低 VPS 基线为 2 vCPU、2 GiB RAM 和 SSD。v1.0 候选至少验证：10 万 Resource 元数据、1 万 Share、10 个并发下载、2 个并发上传、1 GiB 单文件流式传输；应用峰值 RSS 不超过 512 MiB，首页 p95 不超过 500 ms，授权后的首字节 p95 不超过 1 s，错误率低于 1%。具体结果必须分别记录 SQLite 和 Oracle MySQL 8.4 LTS。
 
 ### REQ-OBS-001 可观测性 [P0]
 
@@ -220,9 +233,15 @@ Share token 至少 192 bit 安全随机性，URL 中使用 secret，数据库只
 
 ### REQ-SUPPLY-001 可复现输入 [P0]
 
-固定 Go 工具链、GitHub Actions 完整 commit SHA、Docker 基础镜像 digest 和关键系统包。Docker 构建上下文排除 `.git`、审计资料、凭据和本地数据；checkout 不持久化发布凭据。
+固定 Go 工具链、GitHub Actions 完整 commit SHA、Docker 基础镜像 digest 和关键系统包。正式 Linux 容器必须使用固定 digest 的最小 Debian 动态 runtime，保留并验证所需 ELF interpreter/动态库，不得使用 `scratch` 或以未验证静态链接替代该运行时边界。Docker 构建上下文排除 `.git`、审计资料、凭据和本地数据；checkout 不持久化发布凭据。
 
-当前树和全部可达历史执行脱敏 secret scan；硬编码凭据或形似真实凭据不得进入发布源码。对 Go、嵌入前端、图标/artwork、脚本、容器和 CI action 形成组件级 SBOM/许可证清单，任何 `NOASSERTION`、强 copyleft 或缺失 notice 均须替换或有批准的法律处置。所有构建入口必须要求非空、合法且绑定源码身份的版本输入，缺失时失败关闭。
+Oracle MySQL 8.4 LTS 连接必须从 operator-supplied 专用 CA 文件建立独立信任池，不得继承或回退到宿主/镜像的系统公共 CA。CA 缺失、不可读、为空、格式错误或服务端证书主机名/链验证失败时必须阻止启动。
+
+专用 CA 由绝对路径环境变量 `GFP_MYSQL_CA_FILE` 指定，不打入镜像。Linux 生产路径必须位于 root/service-owned 且不可被其他用户替换的目录链中；文件必须为 root/service-owned、单链接、只读普通文件，并只包含一个或多个有效 CA `CERTIFICATE` PEM block。正式 Oracle MySQL 8.4 证据还必须用 `GFP_MYSQL_CONTAINER_ID` 将 DSN 地址绑定到固定 digest 的实际运行容器，并从空数据库证明首次迁移，不能只信任期望 digest 字符串。
+
+当前树和全部可达历史执行脱敏 secret scan；硬编码凭据或形似真实凭据不得进入发布源码。对 Go、嵌入前端、图标/artwork、脚本、容器和 CI action 形成组件级 SBOM/许可证清单，任何 `NOASSERTION`、强 copyleft 或缺失 notice 均须替换或有批准的法律处置。所有正式产物构建入口必须要求非空、合法且绑定源码身份的版本输入，缺失时失败关闭。
+
+`cmd/buildartifact` 及调用它的受控 Docker/CI wrapper 是正式 buildartifact 边界。裸 `go build` 只允许用于本地编译、测试和静态分析信号；其输出没有合格的版本/源码绑定，不得打包、提升、签名、发布或作为正式产物门禁证据。
 
 ### REQ-SUPPLY-002 发布证据 [P0]
 
@@ -244,7 +263,7 @@ Share token 至少 192 bit 安全随机性，URL 中使用 secret，数据库只
 8. `max_downloads=1` 的并发测试最多一个请求获得许可。
 9. API Token scope、过期、撤销、用户禁用和浏览器/API 配额一致性通过。
 10. 上传路径穿越、符号链接、主动内容、MIME polyglot、像素炸弹、磁盘满、中断和并发超配额测试通过。
-11. SQLite/MySQL 迁移可重复，历史未知资源不扩大可见性。
+11. SQLite/Oracle MySQL 8.4 LTS 迁移可重复，历史未知资源不扩大可见性。
 12. 空环境恢复后文件 hash、所有权、Share、Token 撤销、统计和审计数据一致。
 13. Tier 1 环境完成 HTTPS、可信代理、Redis 故障、升级、回滚和负载验收。
 14. 无未关闭 Critical 或可利用 High；其他 High/Medium 均有未过期 VEX 或已关闭；SBOM、许可证、校验和、签名和 provenance 齐全。
@@ -278,8 +297,9 @@ Share token 至少 192 bit 安全随机性，URL 中使用 secret，数据库只
 |---|---|
 | Session ID 熵 | ≥ 128 bit CSPRNG |
 | Cookie 属性 | `HttpOnly`、`Secure`、`SameSite=Lax`、Host-only |
-| 空闲超时 | 30 分钟 |
-| 绝对超时 | 24 小时 |
+| 空闲超时 | 默认及硬上限 30 分钟；启动配置可调低 |
+| 绝对超时 | 默认及硬上限 24 小时；启动配置可调低 |
+| 超时配置约束 | 两者必须为正且有限，空闲 ≤ 绝对；非法值阻止启动 |
 | 轮换时机 | 登录、提权、降权、改密后 |
 | 时钟偏差容忍 | ±60 秒（时间敏感校验统一使用） |
 
@@ -297,7 +317,7 @@ Share token 至少 192 bit 安全随机性，URL 中使用 secret，数据库只
 | 磁盘水位（拒绝新上传） | 剩余 < 10% 或 < 2 GiB |
 | inode 水位 | 剩余 < 5% |
 | 临时文件保留 | 请求结束或崩溃恢复时清理，不被 Web 服务 |
-| 主动内容处理 | HTML/SVG/JS 等强制附件下载 + `nosniff` + 独立 Origin/CSP |
+| 主动内容处理 | M1 intake 主动拒绝；M2 内容服务要求独立无认证 Cookie Origin，未隔离时不得 inline，允许下载时强制附件 + `nosniff`/CSP/CORP |
 | 通用内容解析器 | 内存 ≤ 256 MiB；CPU/墙钟 ≤ 5 秒 | 无有限上限则禁用 |
 | 删除 quarantine 恢复窗口 | 30 天 | 到期后才允许物理清理 |
 
@@ -339,7 +359,7 @@ Share token 至少 192 bit 安全随机性，URL 中使用 secret，数据库只
 | 百分位算法 | HdrHistogram 或等价，报告 p50/p95/p99 |
 | 通过阈值 | 峰值 RSS ≤ 512 MiB；首页 p95 ≤ 500 ms；授权后首字节 p95 ≤ 1 s；错误率 < 1% |
 | 错误分母 | 全部已发起请求（含超时和连接失败） |
-| 记录 | SQLite 与 MySQL 分别记录 |
+| 记录 | SQLite 与 Oracle MySQL 8.4 LTS 分别记录 |
 
 ### 12.7 备份与回滚（REQ-BACKUP-001 / G-REL-ROLLBACK）
 

@@ -16,22 +16,23 @@
                 <div class="table-container">
                     <div class="box" style="padding-top: 0">
                         <script>
-                            // Credit: https://codepen.io/t7team/pen/ZowdRN
-                            function openTab(e, tabName) {
-                                window.history.pushState("", "", `/manage?tab=${tabName}`);
-                                let i, x, tabLinks;
-                                x = document.getElementsByClassName('content-tab');
-                                for (i = 0; i < x.length; i++) {
-                                    x[i].style.display = 'none';
+                            function openTab(tab, tabName) {
+                                let panel = document.getElementById(tabName);
+                                if (!tab || !panel) {
+                                    return;
                                 }
-                                tabLinks = document.getElementsByClassName('tab');
-                                for (i = 0; i < x.length; i++) {
-                                    if (tabLinks[i]) {
-                                        tabLinks[i].className = tabLinks[i].className.replace(' is-active', '');
-                                    }
-                                }
-                                document.getElementById(tabName).style.display = 'block';
-                                e.className += ' is-active';
+                                document.querySelectorAll('.content-tab').forEach(function (item) {
+                                    item.style.display = 'none';
+                                });
+                                document.querySelectorAll('.tab').forEach(function (item) {
+                                    item.classList.remove('is-active');
+                                });
+                                panel.style.display = 'block';
+                                tab.classList.add('is-active');
+
+                                let url = new URL(window.location.href);
+                                url.searchParams.set('tab', tabName);
+                                window.history.pushState('', '', url);
                             }
                         </script>
                         <article class="media">
@@ -118,149 +119,6 @@
                                                     checkUpdateBtn.className = checkUpdateBtn.className.replace(' is-loading', '');
                                                 }
                                             </script>
-                                            {{if .StatEnabled}}
-                                            <script src="/public/lib/echarts.min.js"></script>
-
-                                            <div id="reqChart" style="height: 500px"></div>
-                                            <div id="urlChart" style="height: 500px"></div>
-                                            <div id="ipChart" style="height: 500px"></div>
-                                            <script>
-                                                // https://echarts.apache.org/examples/zh/index.html
-                                                (async function () {
-                                                    let dom = document.getElementById("reqChart");
-                                                    let res = await fetch("/api/stat/req");
-                                                    let data = await res.json();
-
-                                                    let myChart = echarts.init(dom, null, {
-                                                        renderer: 'canvas',
-                                                        useDirtyRect: false
-                                                    });
-                                                    let names = [];
-                                                    let values = [];
-                                                    for (let i = 0; i < data.data.length; i++) {
-                                                        names.push(data.data[i].name);
-                                                        values.push(data.data[i].value);
-                                                    }
-                                                    let option = {
-                                                        title: {
-                                                            text: '访问趋势图'
-                                                        },
-                                                        xAxis: {
-                                                            type: 'category',
-                                                            data: names
-                                                        },
-                                                        yAxis: {
-                                                            type: 'value'
-                                                        },
-                                                        series: [
-                                                            {
-                                                                data: values,
-                                                                type: 'line',
-                                                                smooth: true
-                                                            }
-                                                        ]
-                                                    };
-
-                                                    if (option && typeof option === 'object') {
-                                                        myChart.setOption(option);
-                                                    }
-
-                                                    window.addEventListener('resize', myChart.resize);
-                                                })();
-                                                (async function () {
-                                                    let dom = document.getElementById("ipChart");
-                                                    let res = await fetch("/api/stat/ip");
-                                                    let data = await res.json();
-
-                                                    let myChart = echarts.init(dom, null, {
-                                                        renderer: 'canvas',
-                                                        useDirtyRect: false
-                                                    });
-
-                                                    let option = {
-                                                        title: {
-                                                            text: '高频访问 IP',
-                                                            subtext: `Top ${data.data.length}`,
-                                                            left: 'center'
-                                                        },
-                                                        tooltip: {
-                                                            trigger: 'item'
-                                                        },
-                                                        legend: {
-                                                            orient: 'vertical',
-                                                            left: 'left'
-                                                        },
-                                                        series: [
-                                                            {
-                                                                name: '来自',
-                                                                type: 'pie',
-                                                                radius: '50%',
-                                                                data: data.data,
-                                                                emphasis: {
-                                                                    itemStyle: {
-                                                                        shadowBlur: 10,
-                                                                        shadowOffsetX: 0,
-                                                                        shadowColor: 'rgba(0, 0, 0, 0.5)'
-                                                                    }
-                                                                }
-                                                            }
-                                                        ]
-                                                    };
-
-                                                    if (option && typeof option === 'object') {
-                                                        myChart.setOption(option);
-                                                    }
-
-                                                    window.addEventListener('resize', myChart.resize);
-                                                })();
-                                                (async function () {
-                                                    let dom = document.getElementById("urlChart");
-                                                    let res = await fetch("/api/stat/url");
-                                                    let data = await res.json();
-
-                                                    let myChart = echarts.init(dom, null, {
-                                                        renderer: 'canvas',
-                                                        useDirtyRect: false
-                                                    });
-
-                                                    let option = {
-                                                        title: {
-                                                            text: '高频访问 URL',
-                                                            subtext: `Top ${data.data.length}`,
-                                                            left: 'center'
-                                                        },
-                                                        tooltip: {
-                                                            trigger: 'item'
-                                                        },
-                                                        legend: {
-                                                            orient: 'vertical',
-                                                            left: 'left'
-                                                        },
-                                                        series: [
-                                                            {
-                                                                name: '来自',
-                                                                type: 'pie',
-                                                                radius: '50%',
-                                                                data: data.data,
-                                                                emphasis: {
-                                                                    itemStyle: {
-                                                                        shadowBlur: 10,
-                                                                        shadowOffsetX: 0,
-                                                                        shadowColor: 'rgba(0, 0, 0, 0.5)'
-                                                                    }
-                                                                }
-                                                            }
-                                                        ]
-                                                    };
-
-                                                    if (option && typeof option === 'object') {
-                                                        myChart.setOption(option);
-                                                    }
-
-                                                    window.addEventListener('resize', myChart.resize);
-                                                })();
-                                            </script>
-                                            {{end}}
                                         </div>
                                             {{if .isAdmin}}
                                             <div id="userTab" class="content-tab" style="display: none;">

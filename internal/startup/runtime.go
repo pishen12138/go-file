@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"sync"
@@ -49,6 +50,7 @@ type Config struct {
 
 	DatabaseDialect migrate.Dialect
 	DatabaseSource  string
+	MySQLCAFile     string
 	IntakeRoot      string
 
 	ExpectedOrigin    string
@@ -57,6 +59,8 @@ type Config struct {
 	Keys            authn.KeySet
 	BootstrapSecret []byte
 	MaxUploadBytes  int64
+	SessionIdle     time.Duration
+	SessionAbsolute time.Duration
 }
 
 // Dependencies are the process capabilities used at startup. Random is
@@ -149,7 +153,7 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		}
 	}
 
-	db, err := OpenDatabase(ctx, config.DatabaseDialect, config.DatabaseSource)
+	db, err := OpenDatabase(ctx, config.DatabaseDialect, config.DatabaseSource, config.MySQLCAFile)
 	if err != nil {
 		return nil, startupFailure("open database", err)
 	}
@@ -208,6 +212,8 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		PasswordHasher:  hasher,
 		Keys:            config.Keys,
 		BootstrapSecret: bootstrapSecret,
+		SessionIdle:     config.SessionIdle,
+		SessionAbsolute: config.SessionAbsolute,
 	})
 	eraseBytes(bootstrapSecret)
 	if err != nil {
@@ -324,6 +330,16 @@ func validateConfig(config Config) error {
 	}
 	if config.MaxUploadBytes < 1 || config.MaxUploadBytes > intake.HardMaxFileSize {
 		return fmt.Errorf("%w: maximum upload size", ErrInvalidStartupConfig)
+	}
+	if config.SessionIdle < time.Second || config.SessionIdle > authn.SessionIdleLifetime || config.SessionAbsolute < time.Second || config.SessionAbsolute > authn.SessionAbsoluteLifetime || config.SessionIdle > config.SessionAbsolute {
+		return fmt.Errorf("%w: session lifetimes", ErrInvalidStartupConfig)
+	}
+	if config.DatabaseDialect == migrate.MySQL {
+		if !filepath.IsAbs(config.MySQLCAFile) {
+			return fmt.Errorf("%w: MySQL CA file", ErrInvalidStartupConfig)
+		}
+	} else if config.MySQLCAFile != "" {
+		return fmt.Errorf("%w: SQLite with MySQL CA file", ErrInvalidStartupConfig)
 	}
 	if config.Mode == DirectMode {
 		if config.TLSCertFile == "" || config.TLSKeyFile == "" || len(config.TrustedProxyCIDRs) != 0 {

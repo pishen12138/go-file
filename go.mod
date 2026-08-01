@@ -1,7 +1,8 @@
 module go-file
 
-// +heroku goVersion go1.20
-go 1.20
+go 1.25.0
+
+toolchain go1.26.5
 
 require (
 	github.com/gin-contrib/sessions v1.0.0
@@ -13,7 +14,7 @@ require (
 	github.com/mattn/go-sqlite3 v1.14.24
 	golang.org/x/crypto v0.21.0
 	golang.org/x/net v0.23.0
-	golang.org/x/sys v0.18.0
+	golang.org/x/sys v0.44.0
 )
 
 require (

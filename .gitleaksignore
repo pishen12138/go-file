@@ -1,0 +1,7 @@
+# Historical credential shape first introduced in 2022 and removed from the
+# current tree. The credential owner must still confirm invalidation or rotation.
+b163056c6abe086d0667c55b12dd5beb1c8d2e82:script/typora.py:generic-api-key:9
+
+# Synthetic redaction fixtures in the original M1 implementation commit.
+41e9321e231a1d18743b8c7cb2778705064d596b:internal/httpsecurity/redact_test.go:jwt:75
+41e9321e231a1d18743b8c7cb2778705064d596b:internal/httpsecurity/redact_test.go:generic-api-key:165

@@ -1,32 +1,57 @@
-name: Windows Release
-permissions:
-  contents: write
+name: Verify Windows build
 
 on:
+  pull_request:
   push:
-    tags:
-      - '*'
+    branches:
+      - '**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
-  release:
-    runs-on: windows-latest
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v3
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
+          persist-credentials: false
+
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
-          go-version: '>=1.19.4'
-      - name: Build
+          go-version: '1.26.5'
+          cache: false
+          check-latest: false
+
+      - name: Test and build
+        shell: pwsh
         run: |
-          go mod download
-          go build -ldflags "-s -w -X 'go-file/common.Version=$(git describe --tags)' -extldflags '-static'" -o go-file.exe
-      - name: Release
-        uses: softprops/action-gh-release@v1
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          files: go-file.exe
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $revision = (git rev-parse HEAD).Trim()
+          $version = "v0.0.0-ci.sha$($revision.Substring(0, 12))"
+          if (git status --porcelain --untracked-files=all) {
+            throw 'build checkout contains tracked or untracked changes'
+          }
+          if (git ls-files --others --ignored --exclude-standard) {
+            throw 'build checkout contains ignored files'
+          }
+          go mod verify
+          go test ./... -count=1
+          go vet ./...
+          go run ./cmd/buildartifact `
+            -cgo=1 `
+            -goarch=amd64 `
+            -goamd64=v1 `
+            -goos=windows `
+            -output=build/go-file.exe `
+            "-revision=$revision" `
+            "-version=$version"
+          $actual = (& .\build\go-file.exe --version).Trim()
+          if ($actual -ne "go-file $version ($revision)") {
+            throw "unexpected version output: $actual"
+          }

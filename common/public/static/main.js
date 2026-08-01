@@ -274,18 +274,6 @@ function showMessage(message, isError = false) {
     }, timeout);
 }
 
-function showQRCode(link) {
-    let url = window.location.origin + link;
-    url = encodeURI(url)
-    console.log(url)
-    let qr = new QRious({
-        element: document.getElementById('qrcode'),
-        value: url,
-        size: 200,
-    });
-    showModal('qrcodeModal');
-}
-
 function copyLink(link) {
     let url = window.location.origin + link;
     url = decodeURI(url);

@@ -2,11 +2,18 @@ package startup
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -171,6 +178,9 @@ func TestCanonicalMySQLConfig(t *testing.T) {
 	if cfg.MultiStatements || cfg.AllowAllFiles || cfg.InterpolateParams || !cfg.RejectReadOnly {
 		t.Fatalf("unsafe canonical flags: %#v", cfg)
 	}
+	if !cfg.CheckConnLiveness {
+		t.Fatal("canonical config disabled connection liveness checks")
+	}
 	wantParams := map[string]string{
 		"autocommit": "1", "foreign_key_checks": "1",
 		"sql_mode": "'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'", "time_zone": "'+00:00'",
@@ -187,6 +197,16 @@ func TestCanonicalMySQLConfig(t *testing.T) {
 	}
 	if reparsed.Passwd != "secret" || reparsed.TLSConfig != "true" || !reparsed.ParseTime || reparsed.Params["sql_mode"] != wantParams["sql_mode"] {
 		t.Fatalf("canonical DSN did not round trip safely: %#v", reparsed)
+	}
+}
+
+func TestCanonicalMySQLConfigCannotDisableConnectionLivenessChecks(t *testing.T) {
+	cfg, err := canonicalMySQLConfig("app:secret@tcp(db.example:3306)/files?tls=true&checkConnLiveness=false")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.CheckConnLiveness {
+		t.Fatal("DSN disabled canonical connection liveness checks")
 	}
 }
 
@@ -227,15 +247,139 @@ func TestCanonicalMySQLConfigRejectsUnsafeDSNsWithoutLeakingSecrets(t *testing.T
 
 func TestOpenDatabaseMySQLErrorDoesNotLeakDSN(t *testing.T) {
 	dsn := "app:top-secret@tcp(127.0.0.1:1)/files?tls=true"
+	caFile, _, _ := writeTestCA(t, "operator-ca")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	_, err := OpenDatabase(ctx, migrate.MySQL, dsn)
+	_, err := OpenDatabase(ctx, migrate.MySQL, dsn, caFile)
 	if err == nil {
 		t.Fatal("unreachable MySQL endpoint succeeded")
 	}
 	if strings.Contains(err.Error(), "top-secret") || strings.Contains(err.Error(), dsn) || strings.Contains(err.Error(), "127.0.0.1") {
 		t.Fatalf("error leaked DSN, password, or driver cause: %q", err)
 	}
+}
+
+func TestDedicatedMySQLTLSConfigUsesOnlyOperatorCA(t *testing.T) {
+	caFile, ca, caKey := writeTestCA(t, "operator-ca")
+	config, err := dedicatedMySQLTLSConfig(caFile, "db.example:3306")
+	if err != nil {
+		t.Fatalf("dedicatedMySQLTLSConfig() error = %v", err)
+	}
+	if config.MinVersion != tls.VersionTLS12 || config.ServerName != "db.example" || config.RootCAs == nil || config.InsecureSkipVerify {
+		t.Fatalf("TLS config = %#v", config)
+	}
+	server := issueTestServerCertificate(t, ca, caKey, "db.example")
+	if _, err := server.Verify(x509.VerifyOptions{Roots: config.RootCAs, DNSName: config.ServerName}); err != nil {
+		t.Fatalf("operator-signed server certificate was rejected: %v", err)
+	}
+
+	_, otherCA, otherKey := writeTestCA(t, "public-or-system-ca")
+	otherServer := issueTestServerCertificate(t, otherCA, otherKey, "db.example")
+	if _, err := otherServer.Verify(x509.VerifyOptions{Roots: config.RootCAs, DNSName: config.ServerName}); err == nil {
+		t.Fatal("certificate signed by an unconfigured root was accepted")
+	}
+	if _, err := server.Verify(x509.VerifyOptions{Roots: config.RootCAs, DNSName: "other.example"}); err == nil {
+		t.Fatal("certificate with a mismatched hostname was accepted")
+	}
+}
+
+func TestDedicatedMySQLTLSConfigRejectsInvalidCAFilesWithoutLeakingPaths(t *testing.T) {
+	root := t.TempDir()
+	_, ca, caKey := writeTestCA(t, "test-ca")
+	leaf := issueTestServerCertificate(t, ca, caKey, "db.example")
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name     string
+		contents []byte
+	}{
+		{name: "empty"},
+		{name: "malformed", contents: []byte("not PEM")},
+		{name: "private key", contents: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(privateKey)})},
+		{name: "leaf certificate", contents: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(root, strings.ReplaceAll(test.name, " ", "-")+"-MYSQL_CA_PATH_SECRET.pem")
+			if err := os.WriteFile(path, test.contents, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := dedicatedMySQLTLSConfig(path, "db.example:3306")
+			if !errors.Is(err, ErrInvalidDatabaseConfig) {
+				t.Fatalf("error = %v, want ErrInvalidDatabaseConfig", err)
+			}
+			if strings.Contains(err.Error(), path) || strings.Contains(err.Error(), "MYSQL_CA_PATH_SECRET") {
+				t.Fatalf("error leaked CA path: %q", err)
+			}
+		})
+	}
+	if _, err := dedicatedMySQLTLSConfig("relative.pem", "db.example:3306"); !errors.Is(err, ErrInvalidDatabaseConfig) {
+		t.Fatalf("relative path error = %v", err)
+	}
+}
+
+func TestOpenDatabaseRequiresMySQLCAOnlyForMySQL(t *testing.T) {
+	if _, err := OpenDatabase(context.Background(), migrate.MySQL, "app:secret@tcp(db.example:3306)/files?tls=true"); !errors.Is(err, ErrInvalidDatabaseConfig) {
+		t.Fatalf("MySQL without CA error = %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "database.db")
+	if _, err := OpenDatabase(context.Background(), migrate.SQLite, path, filepath.Join(t.TempDir(), "ca.pem")); !errors.Is(err, ErrInvalidDatabaseConfig) {
+		t.Fatalf("SQLite with CA error = %v", err)
+	}
+}
+
+func writeTestCA(t *testing.T, commonName string) (string, *x509.Certificate, *rsa.PrivateKey) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: commonName},
+		NotBefore:             time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:              time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC),
+		BasicConstraintsValid: true, IsCA: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), commonName+".pem")
+	contents := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(path, contents, 0400); err != nil {
+		t.Fatal(err)
+	}
+	return path, certificate, key
+}
+
+func issueTestServerCertificate(t *testing.T, ca *x509.Certificate, caKey *rsa.PrivateKey, hostname string) *x509.Certificate {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: hostname},
+		DNSNames: []string{hostname}, NotBefore: ca.NotBefore, NotAfter: ca.NotAfter,
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca, &key.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return certificate
 }
 
 func TestLeasedMySQLConnectorRequiresRuntimeLock(t *testing.T) {

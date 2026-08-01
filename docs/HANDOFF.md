@@ -2,6 +2,8 @@
 
 > [!IMPORTANT]
 > 本文是 2026-07-21 的只读交接快照，已由 `20260723T173237Z-m0-closeout` 批次和后续治理候选提交取代，不再是当前状态的权威来源。当前结论以 `docs/audits/m0-baseline-audit.md`、`docs/development-plan-v1.md` 和仓库外最终 manifest/独立审计证明为准。本文中的路径、哈希、未执行项和建议只描述交接时状态，不得据此覆盖新证据。
+>
+> 2026-08-01 治理边界补充：本阶段先将 M1/M0-B 收口为单一仓库内冻结候选，并使用仓库外 closure overlay/manifest/AUD/OWNER 记录闭环，不创建审计后的矩阵回填提交。M1 仍须完成 Session idle/absolute 可配置超时、旧 `User.Token` cutoff 和主动内容拒绝；用户删除、独立内容 Origin/Cookie 隔离、历史账号导入移至 M2，当前均为 `NOT_EXECUTED`。正式 Linux runtime 改为固定 digest 的最小 Debian 动态 runtime；生产数据库统一为 Oracle MySQL 8.4 LTS，且只信任 operator-supplied 专用 CA，不依赖系统公共 CA。正式产物仅由 `cmd/buildartifact` 及受控 Docker/CI wrapper 生成，裸 `go build` 只提供开发编译信号。
 
 - 交接日期：2026-07-21
 - 交接阶段：M0-A 基线审计与证据修复中止点
@@ -157,10 +159,10 @@
 | B-06 | Cookie 属性不足、无 CSRF/Origin 强制校验、登录开放重定向 | `main.go:65-68`、`controller/user.go:44-48` | 未修复 |
 | B-07 | 上传缺少统一资源限制、类型校验、配额和失败补偿 | `controller/file.go`、`controller/image.go` | 未修复 |
 | B-08 | 无版本 AutoMigrate，错误处理和 DB/FS 一致性不足 | `model/main.go:29-44`、`model/file.go`、`model/image.go` | 未修复 |
-| B-09 | Typora 示例中存在硬编码 Token 形状值 | `script/typora.py:9` | 未处理，禁止在文档中复制值 |
-| B-10 | 嵌入资产存在非 MIT 或来源不完整组件 | `common/public/lib/qrious.min.js` 等 | 未闭环 |
-| B-11 | Actions、基础镜像和发布输入未固定 | `.github/workflows/`、`Dockerfile`、`script/update.sh` | 未修复 |
-| B-12 | 缺少 `VERSION` 时 Docker 构建未失败关闭 | `Dockerfile:12` | 未修复 |
+| B-09 | Typora 示例中存在硬编码 Token 形状值 | 历史 `script/typora.py:9`；当前文件已删除 | IN_PROGRESS，仍待凭据所有者确认轮换 |
+| B-10 | 嵌入资产存在非 MIT 或来源不完整组件 | 历史 QRious/ECharts/icon/artwork；当前清单见 `docs/governance/frontend-components.csv` | IN_PROGRESS，仍待干净候选和 AUD |
+| B-11 | Actions、基础镜像和发布输入未固定 | `.github/workflows/`、`Dockerfile`、`.dockerignore` | IN_PROGRESS；当前工作树已有固定 digest Debian 动态 runtime、专用 MySQL CA 和包清单，仍待候选容器、SBOM/漏洞扫描和不可变证据 |
+| B-12 | 缺少 `VERSION` 时 Docker 构建未失败关闭 | `Dockerfile`、`cmd/buildartifact/`、`internal/buildinfo/` | IN_PROGRESS，正式 buildartifact 边界已定义但 Docker 尚未在本机运行；裸 `go build` 不属于正式产物入口 |
 
 图片模型没有主键，`DB.Delete(image)` 可生成无 WHERE 的表级删除。当前负向回归证明删除两条元数据后行数由 2 变 0，同时只删除目标文件，留下无关物理文件成为孤儿。
 
@@ -212,7 +214,7 @@ Go 服务由 harness 在 `finally` 中主动终止，当前结果没有记录服
 - Windows Go 1.26.4：依赖下载、校验、测试、vet、race 编译级检查和构建。
 - Linux Go 1.19.13：模块、测试、vet 和构建。
 - Ubuntu 24.04 / Docker 29.6.0 / Compose 5.1.4。
-- MySQL 8.0、Redis 7、应用容器和 `/status`。
+- 历史 MySQL 8.0、Redis 7、应用容器和 `/status`；当前目标已改为 Oracle MySQL 8.4 LTS。
 - 原始 Dockerfile 在缺少 `VERSION` 时仍生成空版本镜像。
 - 测试容器、镜像、网络和卷清理。
 
@@ -514,6 +516,8 @@ go version -m <artifact>
 runtime_smoke.py <artifact>
 ```
 
+其中裸 `go build -trimpath` 只验证开发编译，不产生可提升或发布的正式产物。正式 buildartifact 必须改走 `cmd/buildartifact` 或受控 Docker/CI wrapper，校验非空合法版本与精确源码身份，并由外部 manifest 绑定产物 hash。
+
 本机默认 Go proxy 曾超时。此前只在单条命令环境中使用 `GOPROXY=https://goproxy.cn,direct` 和 `GOSUMDB=sum.golang.google.cn`，没有修改全局配置。接手人应继续采用命令级覆盖并将其记录在证据中。
 
 ### 步骤 5：固定供应链工具后重跑
@@ -531,7 +535,7 @@ runtime_smoke.py <artifact>
 
 ### 步骤 7：完成 M0 manifest、外部治理证明和独立审计
 
-最终 manifest 至少列出：
+当前 M1/M0-B 使用单一冻结候选；仓库内矩阵只保留冻结时状态。最终 closure overlay 与 manifest 至少列出：
 
 ```text
 run_id
@@ -550,7 +554,7 @@ review timestamp
 final decision
 ```
 
-manifest 自身生成 SHA-256 后不得再修改。任何补充证据应创建新 run ID 或新版本 manifest，而不是静默覆盖。
+closure overlay 还必须逐 clause/Gate/finding 记录冻结时状态、证据引用、AUD 结论和 OWNER 决定。manifest 自身生成 SHA-256 后不得再修改；不得以审计后矩阵回填提交写回结论。任何补充证据应创建新 run ID 或新版本 manifest，而不是静默覆盖；若需修改候选，废弃原候选并重新冻结唯一候选。
 
 独立审计证明必须绑定步骤 3 的 governance commit/tree 和最终 manifest SHA-256。复核通过后，用户确认的对象是该精确 governance SHA 及其外部证明；只有此时才可请求 origin push 授权。push 后还要回读 remote ref、CI run 和产物 digest，并对远端不可变 SHA 做第二次复核。
 
@@ -561,7 +565,7 @@ manifest 自身生成 SHA-256 后不得再修改。任何补充证据应创建�
 - 能否在一个受控阶段内彻底移除固定/明文认证和旧 Session/Token 旁路。
 - 能否让 `/upload`、`/image`、`/explorer`、`/video`、HEAD、Range 和旧 URL 全部进入一个 authorization service。
 - 能否建立有主键、有不可变 owner 的 Resource/Share 模型和版本化迁移。
-- 能否在 SQLite 与 MySQL 8.0 保持相同语义并提供恢复路径。
+- 能否在 SQLite 与 Oracle MySQL 8.4 LTS 保持相同语义并提供恢复路径。
 - 能否在不延续旧控制器错误语义的前提下保留需要的 UI/客户端兼容。
 
 若不能在 M1-M2 的受控范围内证明以上能力，应停止在旧控制器上增量修补，改为新建安全核心，只选择性复用前端、上传 UX 和非敏感工具代码。

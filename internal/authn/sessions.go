@@ -266,7 +266,7 @@ func (m *Manager) Login(ctx context.Context, request LoginRequest) (SessionCrede
 			return SessionCredentials{}, ErrInvalidCredentials
 		}
 	}
-	credentials, err := m.insertAuthenticatedSessionTx(ctx, tx, now, now, now.Add(SessionAbsoluteLifetime), user, raw, lookup, secret, newCSRF)
+	credentials, err := m.insertAuthenticatedSessionTx(ctx, tx, now, now, now.Add(m.sessionAbsolute), user, raw, lookup, secret, newCSRF)
 	if err != nil {
 		return SessionCredentials{}, err
 	}
@@ -350,7 +350,13 @@ func (m *Manager) insertAuthenticatedSessionTx(ctx context.Context, tx *sql.Tx, 
 	if err != nil || state.InstalledAt == nil {
 		return SessionCredentials{}, ErrNotInstalled
 	}
-	idle := now.Add(SessionIdleLifetime)
+	if policyAbsolute := created.Add(m.sessionAbsolute); policyAbsolute.Before(absolute) {
+		absolute = policyAbsolute
+	}
+	if !now.Before(absolute) {
+		return SessionCredentials{}, ErrUnauthenticated
+	}
+	idle := now.Add(m.sessionIdle)
 	if idle.After(absolute) {
 		idle = absolute
 	}
@@ -441,6 +447,7 @@ func (m *Manager) AuthenticateSession(ctx context.Context, raw string, metadata 
 	}
 	now := m.now()
 	invalid := revoked.Valid || status != UserStatusActive || !validRole(principal.Role) || reset != 0 || principal.AuthVersion != currentAuth || principal.GlobalEpoch != currentEpoch || clockRewound(now, principal.CreatedAt, principal.LastSeenAt)
+	principal.IdleExpiresAt, principal.AbsoluteExpiresAt = m.effectiveSessionDeadlines(principal.CreatedAt, principal.LastSeenAt, principal.IdleExpiresAt, principal.AbsoluteExpiresAt)
 	expired := expiredWithSkew(now, principal.IdleExpiresAt) || expiredWithSkew(now, principal.AbsoluteExpiresAt)
 	if invalid || expired {
 		if err := m.terminalSessionDenial(ctx, principal.SessionID, parsed.lookup, expired, metadata); err != nil {
@@ -448,8 +455,8 @@ func (m *Manager) AuthenticateSession(ctx context.Context, raw string, metadata 
 		}
 		return SessionPrincipal{}, ErrUnauthenticated
 	}
-	if now.Before(principal.IdleExpiresAt) && !now.Before(principal.LastSeenAt.Add(LastUseWriteInterval)) {
-		idle := now.Add(SessionIdleLifetime)
+	if now.Before(principal.IdleExpiresAt) && !now.Before(principal.LastSeenAt.Add(m.sessionLastUseWriteInterval())) {
+		idle := now.Add(m.sessionIdle)
 		if idle.After(principal.AbsoluteExpiresAt) {
 			idle = principal.AbsoluteExpiresAt
 		}
@@ -465,6 +472,7 @@ func (m *Manager) AuthenticateSession(ctx context.Context, raw string, metadata 
 			principal.LastSeenAt, principal.IdleExpiresAt = now, idle
 		} else {
 			principal, storedMAC, revoked, status, reset, currentAuth, currentEpoch, err = m.readSession(ctx, m.db, parsed.lookup)
+			principal.IdleExpiresAt, principal.AbsoluteExpiresAt = m.effectiveSessionDeadlines(principal.CreatedAt, principal.LastSeenAt, principal.IdleExpiresAt, principal.AbsoluteExpiresAt)
 			if err != nil || revoked.Valid || status != UserStatusActive || !validRole(principal.Role) || reset != 0 || principal.AuthVersion != currentAuth || principal.GlobalEpoch != currentEpoch || subtle.ConstantTimeCompare(keyedHMAC(m.keys.Sessions, "session-secret", parsed.lookup, parsed.secret), storedMAC) != 1 || clockRewound(now, principal.CreatedAt, principal.LastSeenAt) || expiredWithSkew(now, principal.IdleExpiresAt) || expiredWithSkew(now, principal.AbsoluteExpiresAt) {
 				return SessionPrincipal{}, ErrUnauthenticated
 			}

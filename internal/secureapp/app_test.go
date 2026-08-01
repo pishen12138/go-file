@@ -784,7 +784,7 @@ func TestIntakeAuthenticatesBeforeReadAndCommitUnknown(t *testing.T) {
 	payload := &observingReader{data: []byte("private payload")}
 	r := request(http.MethodPost, "/intakes", payload)
 	r.ContentLength = int64(len(payload.data))
-	r.Header.Set("Authorization", "Bearer rejected")
+	r.Header.Set("Authorization", "Bearer gfp_v1_rejected")
 	r.Header.Set("Content-Type", "text/plain")
 	r.Header.Set("Content-Disposition", `attachment; filename="note.txt"`)
 	result := serve(handler, r)
@@ -819,7 +819,7 @@ func TestIntakeAuthenticatesBeforeReadAndCommitUnknown(t *testing.T) {
 	handler = newHandler(t, authentication, uploads)
 	r = request(http.MethodPost, "/intakes", strings.NewReader("plain text"))
 	r.Header.Set("Content-Length", "10")
-	r.Header.Set("Authorization", "Bearer accepted")
+	r.Header.Set("Authorization", "Bearer gfp_v1_accepted")
 	r.Header.Set("Content-Type", "text/plain")
 	r.Header.Set("Content-Disposition", `attachment; filename="note.txt"`)
 	result = serve(handler, r)
@@ -839,6 +839,91 @@ func TestIntakeAuthenticatesBeforeReadAndCommitUnknown(t *testing.T) {
 	}
 	if err := json.Unmarshal(result.Body.Bytes(), &response); err != nil || response.Error.Code != "commit_unknown" || response.Reconciliation.StorageKey != storageKey {
 		t.Fatalf("commit unknown JSON = %#v, %v", response, err)
+	}
+}
+
+func TestLegacyBearerIsCutOffBeforeAuthenticationAndIntake(t *testing.T) {
+	legacyToken := strings.Repeat("01234567", 4)
+	var denials []authn.AuthenticationDenialRequest
+	authentication := &fakeAuth{recordDenial: func(_ context.Context, request authn.AuthenticationDenialRequest) error {
+		denials = append(denials, request)
+		return nil
+	}}
+	uploadCalls := 0
+	uploads := &fakeIntake{upload: func(context.Context, intake.Request) (intake.Result, error) {
+		uploadCalls++
+		return intake.Result{}, nil
+	}}
+	handler := newHandler(t, authentication, uploads)
+
+	payload := &observingReader{data: []byte("token=" + legacyToken)}
+	r := request(http.MethodPost, "/intakes", payload)
+	r.ContentLength = int64(len(payload.data))
+	r.Header.Set("Content-Length", strconv.FormatInt(r.ContentLength, 10))
+	r.Header.Set("Authorization", "Bearer "+legacyToken)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	result := serve(handler, r)
+	assertErrorEnvelope(t, result, http.StatusUnauthorized, "authentication_failed", "authentication failed")
+	if got := result.Header().Values("WWW-Authenticate"); len(got) != 1 || got[0] != "Bearer" {
+		t.Fatalf("WWW-Authenticate = %q, want exactly Bearer", got)
+	}
+	if payload.read || authentication.tokenCalls != 0 || authentication.sessionCalls != 0 || uploadCalls != 0 || len(uploads.rejections) != 0 {
+		t.Fatalf("legacy cutoff read=%v token_calls=%d session_calls=%d upload_calls=%d rejections=%d", payload.read, authentication.tokenCalls, authentication.sessionCalls, uploadCalls, len(uploads.rejections))
+	}
+	if len(denials) != 1 || denials[0].Method != authn.AuthMethodAPIToken || denials[0].Reason != "authentication_method_rejected" {
+		t.Fatalf("legacy cutoff denials = %#v", denials)
+	}
+	if strings.Contains(result.Body.String(), legacyToken) || strings.Contains(fmt.Sprint(result.Header()), legacyToken) || strings.Contains(fmt.Sprint(denials), legacyToken) {
+		t.Fatal("legacy token crossed the generic rejection boundary")
+	}
+	assertNoSessionCookie(t, result)
+
+	for _, test := range []struct {
+		name       string
+		path       string
+		body       string
+		prepare    func(*http.Request)
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name: "cookie", path: "/intakes", wantStatus: http.StatusUnauthorized, wantCode: "authentication_failed",
+			prepare: func(r *http.Request) { r.Header.Set("Cookie", "token="+legacyToken) },
+		},
+		{
+			name: "query", path: "/intakes?token=" + legacyToken, wantStatus: http.StatusBadRequest, wantCode: "invalid_request",
+		},
+		{
+			name: "form", path: "/intakes", body: "token=" + legacyToken, wantStatus: http.StatusUnauthorized, wantCode: "authentication_failed",
+			prepare: func(r *http.Request) { r.Header.Set("Content-Type", "application/x-www-form-urlencoded") },
+		},
+	} {
+		t.Run("no "+test.name+" fallback", func(t *testing.T) {
+			body := &observingReader{data: []byte(test.body)}
+			r := request(http.MethodPost, test.path, body)
+			if test.body != "" {
+				r.ContentLength = int64(len(test.body))
+				r.Header.Set("Content-Length", strconv.Itoa(len(test.body)))
+			}
+			if test.prepare != nil {
+				test.prepare(r)
+			}
+			response := serve(handler, r)
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d body=%s, want %d", response.Code, response.Body.String(), test.wantStatus)
+			}
+			var envelope errorEnvelope
+			if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || envelope.Error.Code != test.wantCode {
+				t.Fatalf("response = %#v, %v; want code %q", envelope, err, test.wantCode)
+			}
+			if body.read || authentication.tokenCalls != 0 || authentication.sessionCalls != 0 || uploadCalls != 0 || len(uploads.rejections) != 0 {
+				t.Fatalf("fallback read=%v token_calls=%d session_calls=%d upload_calls=%d rejections=%d", body.read, authentication.tokenCalls, authentication.sessionCalls, uploadCalls, len(uploads.rejections))
+			}
+			if strings.Contains(response.Body.String(), legacyToken) || strings.Contains(fmt.Sprint(response.Header()), legacyToken) {
+				t.Fatal("fallback rejection exposed the legacy token")
+			}
+			assertNoSessionCookie(t, response)
+		})
 	}
 }
 
@@ -1097,7 +1182,7 @@ func multipartRequest(body io.Reader, contentLength int64, contentType string, f
 	r.Header.Set("Content-Length", strconv.FormatInt(contentLength, 10))
 	r.Header.Set("Content-Type", contentType)
 	r.Header.Set("X-File-Size", strconv.FormatInt(fileSize, 10))
-	r.Header.Set("Authorization", "Bearer accepted")
+	r.Header.Set("Authorization", "Bearer gfp_v1_accepted")
 	return r
 }
 
@@ -1163,7 +1248,7 @@ func TestEveryIntakeUnauthorizedResponseChallengesBearer(t *testing.T) {
 		{name: "rejected bearer", auth: &fakeAuth{authToken: func(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error) {
 			return authn.TokenPrincipal{}, authn.ErrUnauthenticated
 		}}, prepare: func(r *http.Request) {
-			r.Header.Set("Authorization", "Bearer rejected")
+			r.Header.Set("Authorization", "Bearer gfp_v1_rejected")
 		}},
 		{name: "rejected session", auth: &fakeAuth{authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
 			return authn.SessionPrincipal{}, authn.ErrUnauthenticated
@@ -1172,7 +1257,7 @@ func TestEveryIntakeUnauthorizedResponseChallengesBearer(t *testing.T) {
 			browser(r)
 		}},
 		{name: "ambiguous credentials", auth: &fakeAuth{}, prepare: func(r *http.Request) {
-			r.Header.Set("Authorization", "Bearer rejected")
+			r.Header.Set("Authorization", "Bearer gfp_v1_rejected")
 			r.Header.Set("Cookie", authn.SessionCookieName+"=rejected")
 		}},
 	}
@@ -1411,7 +1496,7 @@ func TestRateLimitFloodStopsBeforeCoreCalls(t *testing.T) {
 
 	for i := 0; i < 6; i++ {
 		r := request(http.MethodPost, "/intakes", nil)
-		r.Header.Set("Authorization", "Bearer rejected")
+		r.Header.Set("Authorization", "Bearer gfp_v1_rejected")
 		result := serve(handler, r)
 		if i < 5 {
 			assertErrorEnvelope(t, result, http.StatusUnauthorized, "authentication_failed", "authentication failed")
@@ -1461,7 +1546,7 @@ func TestSuccessfulSessionAuthenticationDoesNotConsumeTokenRateLimit(t *testing.
 	}
 
 	token := request(http.MethodPost, "/intakes", nil)
-	token.Header.Set("Authorization", "Bearer rejected")
+	token.Header.Set("Authorization", "Bearer gfp_v1_rejected")
 	result := serve(handler, token)
 	assertErrorEnvelope(t, result, http.StatusUnauthorized, "authentication_failed", "authentication failed")
 	if authentication.tokenCalls != 1 {
@@ -1617,7 +1702,7 @@ func TestPreAuthCapacityAndUploadErrorMappings(t *testing.T) {
 	missing := request(http.MethodPost, "/intakes", strings.NewReader("plain text"))
 	uploads := &fakeIntake{}
 	handler = newHandler(t, authentication, uploads)
-	missing.Header.Set("Authorization", "Bearer accepted")
+	missing.Header.Set("Authorization", "Bearer gfp_v1_accepted")
 	missing.Header.Set("Content-Type", "text/plain")
 	missing.Header.Set("Content-Disposition", `attachment; filename="note.txt"`)
 	assertErrorEnvelope(t, serve(handler, missing), http.StatusLengthRequired, "length_required", "content length is required")
@@ -1638,7 +1723,7 @@ func TestPreAuthCapacityAndUploadErrorMappings(t *testing.T) {
 			rejections := &fakeIntake{}
 			r := request(http.MethodPost, "/intakes", strings.NewReader("plain text"))
 			r.Header.Set("Content-Length", "10")
-			r.Header.Set("Authorization", "Bearer accepted")
+			r.Header.Set("Authorization", "Bearer gfp_v1_accepted")
 			r.Header.Set("Content-Type", test.contentType)
 			r.Header.Set("Content-Disposition", test.disposition)
 			result := serve(newHandler(t, authentication, rejections), r)
@@ -1666,7 +1751,7 @@ func TestPreAuthCapacityAndUploadErrorMappings(t *testing.T) {
 			h := newHandler(t, authentication, uploads)
 			r := request(http.MethodPost, "/intakes", strings.NewReader("plain text"))
 			r.Header.Set("Content-Length", "10")
-			r.Header.Set("Authorization", "Bearer accepted")
+			r.Header.Set("Authorization", "Bearer gfp_v1_accepted")
 			r.Header.Set("Content-Type", "text/plain")
 			r.Header.Set("Content-Disposition", `attachment; filename="note.txt"`)
 			result := serve(h, r)

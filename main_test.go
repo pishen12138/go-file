@@ -13,6 +13,7 @@ func TestMainRuntimeDependencyBoundary(t *testing.T) {
 		t.Fatalf("go list main runtime dependencies: %v\n%s", err, output)
 	}
 	forbidden := []string{
+		"github.com/jinzhu/gorm",
 		"go-file/common",
 		"go-file/controller",
 		"go-file/middleware",

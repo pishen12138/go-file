@@ -1,54 +1,115 @@
-name: Publish Docker image
+name: Verify Docker image
 
 on:
+  pull_request:
   push:
-    tags:
-      - '*'
+    branches:
+      - '**'
   workflow_dispatch:
-    inputs:
-      name:
-        description: 'reason'
-        required: false
+
+permissions:
+  contents: read
+
 jobs:
-  push_to_registries:
-    name: Push Docker image to multiple registries
-    runs-on: ubuntu-latest
-    permissions:
-      packages: write
-      contents: read
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - name: Check out the repo
-        uses: actions/checkout@v3
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
-      - name: Save version info
+      - name: Verify fail-closed inputs and image
+        shell: bash
         run: |
-          git describe --tags > VERSION 
+          set -euo pipefail
+          revision="$(git rev-parse HEAD)"
+          version="v0.0.0-ci.sha${revision:0:12}"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test -z "$(git ls-files --others --ignored --exclude-standard)"
+          ! grep -Eq '^[[:space:]]*COPY .*ca-certificates\.crt' Dockerfile
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v2
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          cleanup() {
+            rm -rf build
+            docker image rm -f go-file:verify >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          builder='golang:1.26.5-bookworm@sha256:5ab8e9af080c5f58dab00dd8055ea9309ec54c47722681b5ee8d0a3602f85316'
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --env CGO_ENABLED=1 \
+            --env GOARCH=amd64 \
+            --env GOAMD64=v1 \
+            --env GOOS=linux \
+            --env GOTOOLCHAIN=local \
+            --env HOME=/tmp \
+            --env GOCACHE=/tmp/go-build \
+            --env GOMODCACHE=/tmp/go-mod \
+            --volume "${PWD}:/src" \
+            --workdir /src \
+            "${builder}" \
+            /bin/sh -ceu 'go mod verify; go run ./cmd/buildartifact -cgo=1 -goarch=amd64 -goamd64=v1 -goos=linux -output=build/go-file "-revision=$1" "-version=$2"' \
+            sh "${revision}" "${version}"
 
-      - name: Log in to the Container registry
-        uses: docker/login-action@v2
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          if docker build --build-arg SOURCE_REVISION="${revision}" .; then
+            echo "Docker build accepted a missing version" >&2
+            exit 1
+          fi
+          if docker build --build-arg VERSION="${version}" .; then
+            echo "Docker build accepted a missing revision" >&2
+            exit 1
+          fi
+          if docker build --build-arg VERSION="invalid" --build-arg SOURCE_REVISION="${revision}" .; then
+            echo "Docker build accepted an invalid version" >&2
+            exit 1
+          fi
+          if docker build --build-arg VERSION="${version}" --build-arg SOURCE_REVISION="0123456789abcdef0123456789abcdef01234567" .; then
+            echo "Docker build accepted a mismatched revision" >&2
+            exit 1
+          fi
 
-      - name: Extract metadata (tags, labels) for Docker
-        id: meta
-        uses: docker/metadata-action@v4
-        with:
-          images: |
-            justsong/go-file
-            ghcr.io/${{ github.repository }}
+          docker build \
+            --build-arg VERSION="${version}" \
+            --build-arg SOURCE_REVISION="${revision}" \
+            --tag go-file:verify \
+            .
+          test "$(docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges go-file:verify --version)" = "go-file ${version} (${revision})"
+          test "$(docker image inspect --format '{{.Config.User}}' go-file:verify)" = "65532:65532"
+          if docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' go-file:verify | grep -q '^SSL_CERT_FILE='; then
+            echo "Runtime image sets SSL_CERT_FILE" >&2
+            exit 1
+          fi
+          docker run --rm --read-only \
+            --tmpfs /data:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532 \
+            --entrypoint /bin/sh go-file:verify -c \
+            'set -eu; test "$(id -u):$(id -g)" = "65532:65532"; test -w /data; test "$(stat -c %a:%u:%g /data)" = "700:65532:65532"; test ! -e /etc/ssl/certs/ca-certificates.crt; ! dpkg-query -W ca-certificates >/dev/null 2>&1; test -z "${SSL_CERT_DIR:-}"; ldd_output="$(ldd /go-file)"; ! printf "%s\n" "${ldd_output}" | grep -q "not found"'
+          docker run --rm --user 0:0 --entrypoint /bin/sh go-file:verify -c \
+            'set -eu; for directory in /etc/ssl/certs /etc/pki /usr/local/share/ca-certificates /usr/share/ca-certificates; do if test -e "${directory}" || test -L "${directory}"; then test -d "${directory}"; test -z "$(find "${directory}" -mindepth 1 \( -type f -o -type l \) -print -quit)"; fi; done'
 
-      - name: Build and push Docker images
-        uses: docker/build-push-action@v3
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          awk '/^\[packages\]$/{packages=1; next} packages && /^package\|version$/{next} packages && NF{print}' \
+            docs/governance/debian-runtime-packages.lock > "${RUNNER_TEMP}/expected-runtime-packages"
+          docker run --rm --entrypoint /usr/bin/dpkg-query go-file:verify \
+            -W '-f=${binary:Package}|${Version}\n' | LC_ALL=C sort > "${RUNNER_TEMP}/actual-runtime-packages"
+          diff -u "${RUNNER_TEMP}/expected-runtime-packages" "${RUNNER_TEMP}/actual-runtime-packages"
+
+          container_id="$(docker create go-file:verify)"
+          trap 'docker rm -f "${container_id}" >/dev/null 2>&1 || true; cleanup' EXIT
+          docker cp "${container_id}:/go-file" "${RUNNER_TEMP}/go-file-runtime"
+          readelf -h "${RUNNER_TEMP}/go-file-runtime" | grep -Eq '^[[:space:]]*Type:[[:space:]]*DYN'
+          readelf -l "${RUNNER_TEMP}/go-file-runtime" | grep -Fq '[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]'
+          readelf -d "${RUNNER_TEMP}/go-file-runtime" | grep -Eq '\(NEEDED\).*\[libc\.so\.6\]'
+          sha256sum "${RUNNER_TEMP}/go-file-runtime"
+          go version -m "${RUNNER_TEMP}/go-file-runtime"
+          docker cp "${container_id}:/licenses/." "${RUNNER_TEMP}/go-file-licenses"
+          test -f "${RUNNER_TEMP}/go-file-licenses/LICENSE"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/THIRD_PARTY_NOTICES.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSES-GO-RUNTIME.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-MIT-MARKED.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-MIT-BULMA.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-MPL-2.0.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-APACHE-2.0-DOMPURIFY.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-GO-1.26.5.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/MPL-SOURCE-AVAILABILITY.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSES-DEBIAN-RUNTIME.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/governance/debian-runtime-packages.lock"

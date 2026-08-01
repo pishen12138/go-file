@@ -149,16 +149,10 @@ span.line {
 
 .actions {
     display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     justify-content: flex-end;
     margin-top: 8px;
-}
-
-.actions span, .actions a {
-    margin-left: 16px;
-}
-
-.actions span {
-    cursor: pointer;
 }
 
 .files-table {
@@ -204,75 +198,27 @@ span.line {
 }
 
 
-/* Reference: https://www.w3schools.com/howto/howto_js_snackbar.asp */
-/* Reference 2： https://apvarun.github.io/toastify-js/ */
-/* The snackbar - position it at the bottom and in the middle of the screen */
 #toast {
-    visibility: hidden; /* Hidden by default. Visible on click */
+    visibility: hidden;
+    opacity: 0;
     max-width: fit-content;
     margin-left: auto;
     margin-right: auto;
     left: 0;
     right: 0;
-    text-align: center; /* Centered text */
-    padding: 16px 32px; /* Padding */
-    position: fixed !important; /* Sit on top of the screen */
-    z-index: 99999; /* Add a z-index if needed */
-    bottom: 30px; /* 30px from the bottom */
+    text-align: center;
+    padding: 16px 32px;
+    position: fixed !important;
+    z-index: 99999;
+    bottom: 30px;
+    transform: translateY(12px);
+    transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s;
 }
 
-/* Show the snackbar when clicking on a button (class added with JavaScript) */
 #toast.show {
-    visibility: visible; /* Show the snackbar */
-    /* Add animation: Take 0.5 seconds to fade in and out the snackbar.
-    However, delay the fade out process for 2.5 seconds */
-    -webkit-animation: fadein 0.5s, fadeout 0.5s 2.5s;
-    animation: fadein 0.5s, fadeout 0.5s 2.5s;
-}
-
-/* Animations to fade the snackbar in and out */
-@-webkit-keyframes fadein {
-    from {
-        bottom: 0;
-        opacity: 0;
-    }
-    to {
-        bottom: 30px;
-        opacity: 1;
-    }
-}
-
-@keyframes fadein {
-    from {
-        bottom: 0;
-        opacity: 0;
-    }
-    to {
-        bottom: 30px;
-        opacity: 1;
-    }
-}
-
-@-webkit-keyframes fadeout {
-    from {
-        bottom: 30px;
-        opacity: 1;
-    }
-    to {
-        bottom: 0;
-        opacity: 0;
-    }
-}
-
-@keyframes fadeout {
-    from {
-        bottom: 30px;
-        opacity: 1;
-    }
-    to {
-        bottom: 0;
-        opacity: 0;
-    }
+    visibility: visible;
+    opacity: 1;
+    transform: translateY(0);
 }
 
 #notice {

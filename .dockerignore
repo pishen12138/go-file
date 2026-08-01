@@ -1,0 +1,9 @@
+**
+!LICENSE
+!build/
+!build/go-file
+!docs/
+!docs/legal/
+!docs/legal/**
+!docs/governance/
+!docs/governance/debian-runtime-packages.lock

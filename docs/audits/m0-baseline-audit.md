@@ -36,7 +36,7 @@
 | Git/源码基线可复现 | `NOT_PROVEN` | closeout 原始记录通过；待最终 manifest 和独立复核 |
 | Windows amd64 编译 | `NOT_PROVEN` | Go 1.26.4 全命令 exit 0；待最终 manifest 和独立复核，产物不可发布 |
 | Linux amd64 Go 1.19.13 编译 | `NOT_PROVEN` | 固定 archive 重跑 exit 0；待最终 manifest 和独立复核 |
-| Docker + MySQL 8.0 + Redis 7 启动 | `NOT_PROVEN` | 功能重跑和 `/status` 成功；默认 builder cache 精确恢复未证明 |
+| Docker + Oracle MySQL 8.4 LTS + Redis 7 启动 | `NOT_PROVEN` | 历史 MySQL 8.0 功能记录仅作为基线；新 scratch 镜像尚未在本机运行，默认 builder cache 精确恢复未证明 |
 | 现有自动化测试 | `PROVEN_FAIL` | 仓库无 `*_test.go`；`go test` 仅编译级 |
 | SQLite 运行时负向回归 | `NOT_PROVEN` | closeout 新产物完整复现；待最终 manifest 和独立复核；产品对应结论为 `PROVEN_FAIL` |
 | 公网安全 | `NO-GO` | 已知产品缺陷全部存在 |
@@ -63,7 +63,7 @@
 - Windows Go 1.26.4：`go mod download`、`go mod verify`、`go list -m -json all`、`go test ./...`、`go vet ./...`、`go test -race ./...`、`go build -trimpath` 和 `go version -m` 全部 exit 0。
 - Linux Go 1.19.13：上传固定源码 archive 后，payload、commit/tree、模块校验、test、vet 和编译通过；两次 GitHub clone 超时失败记录也完整保留。
 - 所有 `go test` 包均显示 `[no test files]`，只能视为编译级检查，不得当作产品测试覆盖（`PROVEN_FAIL`）。
-- Ubuntu 24.04 / Docker 29.6.0 上 MySQL 8.0、Redis 7、应用容器和 `/status` 通过；首次 Docker Hub metadata 超时和成功重试均保留。
+- Ubuntu 24.04 / Docker 29.6.0 上历史 MySQL 8.0、Redis 7、应用容器和 `/status` 通过；首次 Docker Hub metadata 超时和成功重试均保留。当前 Tier 1 目标为 Oracle MySQL 8.4 LTS，不能把该历史运行记录作为当前 Docker Gate 证据。
 - 最终容器、镜像、卷、批次网络和临时目录为零；默认 builder 留有与既存记录混合的 cache，因无法安全按本批次归属删除而保持 `NOT_PROVEN`。详见 `70-remote/remote-summary.md`。
 
 ### 2.3 运行时安全负向测试

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"go-file/internal/intake"
 	"go-file/internal/migrate"
@@ -26,6 +27,8 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 				environ = appendEnvironment(environ, "GFP_LISTEN_ADDR", "[0:0:0:0:0:0:0:1]:8443")
 				environ = append(environ,
 					"GFP_MAX_UPLOAD_BYTES=1048576",
+					"GFP_SESSION_IDLE_TIMEOUT_SECONDS=300",
+					"GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS=3600",
 					"GFP_BOOTSTRAP_SECRET="+encodedTestSecret(5),
 					"UNRELATED_ENVIRONMENT=ignored",
 				)
@@ -44,6 +47,9 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 				if config.MaxUploadBytes != 1048576 || !bytes.Equal(config.BootstrapSecret, testSecret(5)) {
 					t.Fatalf("optional configuration was not parsed")
 				}
+				if config.SessionIdle != 5*time.Minute || config.SessionAbsolute != time.Hour {
+					t.Fatalf("session configuration = %v/%v", config.SessionIdle, config.SessionAbsolute)
+				}
 			},
 		},
 		{
@@ -53,7 +59,7 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 				if config.Mode != ProxyMode || config.Network != "tcp" || config.Address != defaultListenAddress {
 					t.Fatalf("network configuration = %#v", config)
 				}
-				if config.DatabaseDialect != migrate.MySQL || config.DatabaseSource != testMySQLDSN {
+				if config.DatabaseDialect != migrate.MySQL || config.DatabaseSource != testMySQLDSN || !filepath.IsAbs(config.MySQLCAFile) {
 					t.Fatalf("database configuration = %q, %q", config.DatabaseDialect, config.DatabaseSource)
 				}
 				if config.TLSCertFile != "" || config.TLSKeyFile != "" {
@@ -63,7 +69,7 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 				if !reflect.DeepEqual(config.TrustedProxyCIDRs, wantCIDRs) {
 					t.Fatalf("proxy CIDRs = %#v, want %#v", config.TrustedProxyCIDRs, wantCIDRs)
 				}
-				if config.MaxUploadBytes != 1<<30 || config.BootstrapSecret != nil {
+				if config.MaxUploadBytes != 1<<30 || config.BootstrapSecret != nil || config.SessionIdle != 30*time.Minute || config.SessionAbsolute != 24*time.Hour {
 					t.Fatalf("defaults = max %d, bootstrap %x", config.MaxUploadBytes, config.BootstrapSecret)
 				}
 			},
@@ -99,8 +105,11 @@ func TestParseConfigRejectsMissingAndConflictingFields(t *testing.T) {
 		{name: "SQLite path", env: removeEnvironment(direct, "GFP_SQLITE_PATH")},
 		{name: "relative SQLite path", env: replaceEnvironment(direct, "GFP_SQLITE_PATH", "database.sqlite")},
 		{name: "SQLite with MySQL DSN", env: appendEnvironment(direct, "GFP_MYSQL_DSN", testMySQLDSN)},
+		{name: "SQLite with MySQL CA", env: appendEnvironment(direct, "GFP_MYSQL_CA_FILE", filepath.Join(t.TempDir(), "mysql-ca.pem"))},
 		{name: "MySQL DSN", env: removeEnvironment(proxy, "GFP_MYSQL_DSN")},
 		{name: "empty MySQL DSN", env: replaceEnvironment(proxy, "GFP_MYSQL_DSN", "")},
+		{name: "MySQL CA", env: removeEnvironment(proxy, "GFP_MYSQL_CA_FILE")},
+		{name: "relative MySQL CA", env: replaceEnvironment(proxy, "GFP_MYSQL_CA_FILE", "mysql-ca.pem")},
 		{name: "MySQL with SQLite path", env: appendEnvironment(proxy, "GFP_SQLITE_PATH", filepath.Join(t.TempDir(), "database.sqlite"))},
 		{name: "intake root", env: removeEnvironment(direct, "GFP_INTAKE_ROOT")},
 		{name: "relative intake root", env: replaceEnvironment(direct, "GFP_INTAKE_ROOT", "intake")},
@@ -239,6 +248,37 @@ func TestParseConfigRejectsInvalidOriginListenCIDRsAndMaximum(t *testing.T) {
 	}
 }
 
+func TestParseConfigRejectsInvalidSessionTimeouts(t *testing.T) {
+	direct := validDirectEnvironment(t)
+	tests := []struct {
+		name  string
+		field string
+		value string
+	}{
+		{name: "idle empty", field: "GFP_SESSION_IDLE_TIMEOUT_SECONDS", value: ""},
+		{name: "idle zero", field: "GFP_SESSION_IDLE_TIMEOUT_SECONDS", value: "0"},
+		{name: "idle negative", field: "GFP_SESSION_IDLE_TIMEOUT_SECONDS", value: "-1"},
+		{name: "idle leading zero", field: "GFP_SESSION_IDLE_TIMEOUT_SECONDS", value: "01"},
+		{name: "idle plus", field: "GFP_SESSION_IDLE_TIMEOUT_SECONDS", value: "+1"},
+		{name: "idle unit", field: "GFP_SESSION_IDLE_TIMEOUT_SECONDS", value: "1s"},
+		{name: "idle above maximum", field: "GFP_SESSION_IDLE_TIMEOUT_SECONDS", value: "1801"},
+		{name: "absolute empty", field: "GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS", value: ""},
+		{name: "absolute zero", field: "GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS", value: "0"},
+		{name: "absolute negative", field: "GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS", value: "-1"},
+		{name: "absolute leading zero", field: "GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS", value: "086400"},
+		{name: "absolute above maximum", field: "GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS", value: "86401"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assertInvalidConfig(t, nil, appendEnvironment(direct, test.field, test.value))
+		})
+	}
+
+	environ := appendEnvironment(direct, "GFP_SESSION_IDLE_TIMEOUT_SECONDS", "601")
+	environ = appendEnvironment(environ, "GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS", "600")
+	assertInvalidConfig(t, nil, environ)
+}
+
 func TestParseConfigErrorsDoNotLeakValues(t *testing.T) {
 	const marker = "CONFIG_VALUE_LEAK_MARKER_7f93"
 	tests := [][]string{
@@ -292,7 +332,7 @@ func TestConfigEraseSecrets(t *testing.T) {
 	nilConfig.EraseSecrets()
 }
 
-const testMySQLDSN = "user:password@tcp(127.0.0.1:3306)/files?parseTime=true"
+const testMySQLDSN = "user:password@tcp(127.0.0.1:3306)/files?parseTime=true&tls=true"
 
 func validDirectEnvironment(t *testing.T) []string {
 	t.Helper()
@@ -310,10 +350,12 @@ func validDirectEnvironment(t *testing.T) []string {
 
 func validProxyEnvironment(t *testing.T) []string {
 	t.Helper()
+	root := t.TempDir()
 	return append([]string{
 		"GFP_DATABASE_DIALECT=mysql",
 		"GFP_MYSQL_DSN=" + testMySQLDSN,
-		"GFP_INTAKE_ROOT=" + filepath.Join(t.TempDir(), "intake"),
+		"GFP_MYSQL_CA_FILE=" + filepath.Join(root, "mysql-ca.pem"),
+		"GFP_INTAKE_ROOT=" + filepath.Join(root, "intake"),
 		"GFP_ORIGIN=https://app.example",
 		"GFP_TLS_MODE=proxy",
 		"GFP_TRUSTED_PROXY_CIDRS=192.0.2.0/24,2001:db8::/32",

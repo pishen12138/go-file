@@ -83,6 +83,19 @@ func TestBuildPreListenFailuresNeverListen(t *testing.T) {
 		{name: "database open", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
 			config.DatabaseSource = filepath.Join(t.TempDir(), "missing", "startup.db")
 		}},
+		{name: "SQLite with MySQL CA", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
+			config.MySQLCAFile = filepath.Join(t.TempDir(), "mysql-ca.pem")
+		}},
+		{name: "session idle zero", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
+			config.SessionIdle = 0
+		}},
+		{name: "session absolute above maximum", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
+			config.SessionAbsolute = authn.SessionAbsoluteLifetime + time.Second
+		}},
+		{name: "session idle above absolute", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
+			config.SessionIdle = time.Minute
+			config.SessionAbsolute = 30 * time.Second
+		}},
 		{name: "dirty migration", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
 			db := migratedDatabase(t, config.DatabaseSource)
 			if _, err := db.Exec(`UPDATE schema_migrations SET dirty = 1 WHERE version = 1`); err != nil {
@@ -616,6 +629,8 @@ func validStartupConfig(t *testing.T, mode Mode) Config {
 		Keys:            testKeys(),
 		BootstrapSecret: bytes.Repeat([]byte{0x55}, 32),
 		MaxUploadBytes:  1 << 20,
+		SessionIdle:     authn.SessionIdleLifetime,
+		SessionAbsolute: authn.SessionAbsoluteLifetime,
 	}
 	if mode == DirectMode {
 		config.TLSCertFile = "server.crt"

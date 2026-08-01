@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"go-file/internal/buildinfo"
 	"go-file/internal/startup"
 )
 
@@ -15,6 +17,15 @@ func main() {
 }
 
 func realMain() int {
+	if err := buildinfo.Validate(); err != nil {
+		log.New(os.Stderr, "", 0).Printf("invalid build metadata: %v", err)
+		return 1
+	}
+	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Fprintln(os.Stdout, buildinfo.String())
+		return 0
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 

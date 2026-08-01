@@ -2,7 +2,9 @@
 
 package startup
 
-import "io"
+import (
+	"io"
+)
 
 func validateSQLiteAncestorPlatformSecurity(string) error { return ErrUnsupportedPlatform }
 
@@ -11,3 +13,5 @@ func validateSQLitePlatformSecurity(string, bool) error { return ErrUnsupportedP
 func acquireSQLiteDatabaseLease(string) (io.Closer, error) {
 	return nil, ErrUnsupportedPlatform
 }
+
+func readMySQLCAFile(string, int64) ([]byte, error) { return nil, ErrUnsupportedPlatform }

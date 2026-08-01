@@ -127,6 +127,181 @@ func TestSQLitePreIntakeRejectionIsAudited(t *testing.T) {
 	}
 }
 
+func TestSQLiteHTTPLegacyBearerCutoffDoesNotReachTokenOrIntakeSQL(t *testing.T) {
+	legacyToken := strings.Repeat("01234567", 4)
+	stack := newSQLiteIntegrationStack(t)
+	bootstrapSQLiteIntegration(t, stack)
+
+	payload := &observingReader{data: []byte("token=" + legacyToken)}
+	rejected := integrationRequest(http.MethodPost, "/intakes", payload)
+	rejected.ContentLength = int64(len(payload.data))
+	rejected.Header.Set("Content-Length", strconv.FormatInt(rejected.ContentLength, 10))
+	rejected.Header.Set("Authorization", "Bearer "+legacyToken)
+	rejected.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	result := serve(stack.handler, rejected)
+	requireIntegrationStatus(t, "legacy bearer cutoff", result, http.StatusUnauthorized)
+	if payload.read {
+		t.Fatal("legacy bearer cutoff read the request body")
+	}
+	if got := result.Header().Values("WWW-Authenticate"); len(got) != 1 || got[0] != "Bearer" {
+		t.Fatalf("WWW-Authenticate = %q, want exactly Bearer", got)
+	}
+	if strings.Contains(result.Body.String(), legacyToken) || strings.Contains(fmt.Sprint(result.Header()), legacyToken) {
+		t.Fatal("legacy bearer cutoff exposed the token over HTTP")
+	}
+
+	for table, query := range map[string]string{
+		"API tokens":         `SELECT COUNT(*) FROM m1_api_tokens`,
+		"upload intakes":     `SELECT COUNT(*) FROM m1_upload_intakes`,
+		"quota reservations": `SELECT COUNT(*) FROM m1_quota_reservations`,
+	} {
+		var count int64
+		if err := stack.db.QueryRow(query).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Fatalf("legacy bearer cutoff created %d %s", count, table)
+		}
+	}
+	var denialCount int64
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'auth.denied' AND result = 'denied' AND auth_method = ? AND target_type = 'api_token' AND reason = 'authentication_method_rejected'`, string(authn.AuthMethodAPIToken)).Scan(&denialCount); err != nil {
+		t.Fatalf("count legacy bearer denials: %v", err)
+	}
+	if denialCount != 1 {
+		t.Fatalf("legacy bearer denial count = %d, want 1", denialCount)
+	}
+	var tokenOccurrences int64
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE instr(COALESCE(auth_method, '') || COALESCE(target_type, '') || COALESCE(target_id, '') || COALESCE(action, '') || COALESCE(result, '') || COALESCE(reason, '') || COALESCE(request_id, '') || COALESCE(source_channel, '') || COALESCE(before_json, '') || COALESCE(after_json, ''), ?) > 0`, legacyToken).Scan(&tokenOccurrences); err != nil {
+		t.Fatalf("inspect audit text for legacy token: %v", err)
+	}
+	if tokenOccurrences != 0 {
+		t.Fatal("legacy bearer was persisted in audit text")
+	}
+	assertSQLiteIntakeDirectoryEmpty(t, filepath.Join(stack.intakeRoot, intake.TempDirectoryName))
+	assertSQLiteIntakeDirectoryEmpty(t, filepath.Join(stack.intakeRoot, intake.StagedDirectoryName))
+	if _, err := stack.manager.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain() after legacy bearer cutoff = %v", err)
+	}
+}
+
+func TestSQLiteHTTPActiveContentRejectionLeavesNoArtifactOrQuota(t *testing.T) {
+	afterSniff := append(bytes.Repeat([]byte("a"), 600), []byte("<script>alert(1)</script>")...)
+	splitPrefix := bytes.Repeat([]byte("b"), 700)
+	splitFirst := append(append([]byte(nil), splitPrefix...), []byte("java")...)
+	splitSecond := []byte("script:alert(1)")
+	splitMarker := append(append([]byte(nil), splitFirst...), splitSecond...)
+	safePrefix := append([]byte("ordinary passive text header\n"), bytes.Repeat([]byte("c"), 2048)...)
+	safeThenActive := append(safePrefix, []byte("console.log('active')")...)
+
+	tests := []struct {
+		name     string
+		filename string
+		payload  []byte
+		body     func() io.Reader
+	}{
+		{
+			name: "marker after sniff window", filename: "after-sniff.txt", payload: afterSniff,
+			body: func() io.Reader { return bytes.NewReader(afterSniff) },
+		},
+		{
+			name: "marker across chunks", filename: "across-chunks.txt", payload: splitMarker,
+			body: func() io.Reader {
+				return &segmentedReader{segments: [][]byte{append([]byte(nil), splitFirst...), append([]byte(nil), splitSecond...)}}
+			},
+		},
+		{
+			name: "active marker after safe prefix", filename: "safe-prefix.txt", payload: safeThenActive,
+			body: func() io.Reader { return bytes.NewReader(safeThenActive) },
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stack := newSQLiteIntegrationStack(t)
+			bootstrapSQLiteIntegration(t, stack)
+			session := loginSQLiteIntegration(t, stack)
+			token := createSQLiteIntegrationToken(t, stack, session)
+
+			upload := integrationRequest(http.MethodPost, "/intakes", test.body())
+			upload.ContentLength = int64(len(test.payload))
+			upload.Header.Set("Content-Length", strconv.Itoa(len(test.payload)))
+			upload.Header.Set("Authorization", "Bearer "+token.raw)
+			upload.Header.Set("Content-Type", "text/plain")
+			upload.Header.Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, test.filename))
+			result := serve(stack.handler, upload)
+			requireIntegrationStatus(t, test.name, result, http.StatusUnsupportedMediaType)
+			var response errorEnvelope
+			decodeIntegrationResponse(t, result, &response)
+			if response.Error.Code != "unsupported_media_type" {
+				t.Fatalf("active-content response code = %q", response.Error.Code)
+			}
+
+			var storageKey, status string
+			var reservedBytes int64
+			var releasedAt sql.NullInt64
+			err := stack.db.QueryRow(`SELECT i.storage_key, i.status, q.reserved_bytes, q.released_at FROM m1_upload_intakes i JOIN m1_quota_reservations q ON q.intake_id = i.id WHERE i.original_filename = ?`, test.filename).
+				Scan(&storageKey, &status, &reservedBytes, &releasedAt)
+			if err != nil {
+				t.Fatalf("read rejected intake state: %v", err)
+			}
+			if status != "failed" || reservedBytes != int64(len(test.payload)) || !releasedAt.Valid {
+				t.Fatalf("rejected intake state: key=%q status=%q reserved=%d released=%v", storageKey, status, reservedBytes, releasedAt.Valid)
+			}
+
+			var failedAudits, committedAudits int64
+			var failureReason, failureResult, failureMethod, failureSource string
+			if err := stack.db.QueryRow(`SELECT COUNT(*), MIN(reason), MIN(result), MIN(auth_method), MIN(source_channel) FROM m1_audit_events WHERE target_type = 'upload' AND target_id = ? AND action = 'upload.failed'`, storageKey).
+				Scan(&failedAudits, &failureReason, &failureResult, &failureMethod, &failureSource); err != nil {
+				t.Fatalf("read active-content failure audit: %v", err)
+			}
+			if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE target_type = 'upload' AND target_id = ? AND action = 'upload.committed'`, storageKey).Scan(&committedAudits); err != nil {
+				t.Fatalf("count committed audits: %v", err)
+			}
+			if failedAudits != 1 || failureReason != "active_content" || failureResult != "failure" || failureMethod != string(authn.AuthMethodAPIToken) || failureSource != string(authn.SourceAPI) || committedAudits != 0 {
+				t.Fatalf("upload audits: failed=%d reason=%q result=%q method=%q source=%q committed=%d", failedAudits, failureReason, failureResult, failureMethod, failureSource, committedAudits)
+			}
+			assertSQLiteIntakeDirectoryEmpty(t, filepath.Join(stack.intakeRoot, intake.TempDirectoryName))
+			assertSQLiteIntakeDirectoryEmpty(t, filepath.Join(stack.intakeRoot, intake.StagedDirectoryName))
+
+			var intakeCount, activeQuota, nonFailed, committed int64
+			if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m1_upload_intakes`).Scan(&intakeCount); err != nil {
+				t.Fatalf("count intakes: %v", err)
+			}
+			if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m1_quota_reservations WHERE released_at IS NULL`).Scan(&activeQuota); err != nil {
+				t.Fatalf("count active quota: %v", err)
+			}
+			if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m1_upload_intakes WHERE status != 'failed'`).Scan(&nonFailed); err != nil {
+				t.Fatalf("count non-failed intakes: %v", err)
+			}
+			if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'upload.committed'`).Scan(&committed); err != nil {
+				t.Fatalf("count committed uploads: %v", err)
+			}
+			if intakeCount != 1 || activeQuota != 0 || nonFailed != 0 || committed != 0 {
+				t.Fatalf("post-rejection state: intakes=%d active_quota=%d non_failed=%d committed=%d", intakeCount, activeQuota, nonFailed, committed)
+			}
+			if _, err := stack.manager.VerifyAuditChain(context.Background()); err != nil {
+				t.Fatalf("VerifyAuditChain() after active-content rejection = %v", err)
+			}
+			verifyAbsentSQLiteIntegrationRoutes(t, stack.handler, storageKey)
+		})
+	}
+}
+
+func assertSQLiteIntakeDirectoryEmpty(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		t.Fatalf("read intake directory %s: %v", filepath.Base(path), err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, len(entries))
+		for index := range entries {
+			names[index] = entries[index].Name()
+		}
+		t.Fatalf("intake directory %s is not empty: %v", filepath.Base(path), names)
+	}
+}
+
 func verifyPreIntakeRejectionAudit(t *testing.T, stack sqliteIntegrationStack, rawToken string) {
 	t.Helper()
 	rejected := integrationRequest(http.MethodPost, "/intakes", strings.NewReader("plain text"))
@@ -617,9 +792,13 @@ func sqliteIntegrationTokenExpiry() time.Time {
 	return time.Date(2026, 7, 27, 12, 0, 0, 0, time.UTC)
 }
 
-func verifyAbsentSQLiteIntegrationRoutes(t *testing.T, handler http.Handler) {
+func verifyAbsentSQLiteIntegrationRoutes(t *testing.T, handler http.Handler, storageKeys ...string) {
 	t.Helper()
-	for _, path := range []string{"/api/file", "/upload/key"} {
+	paths := []string{"/api/file", "/upload/key"}
+	for _, storageKey := range storageKeys {
+		paths = append(paths, "/intakes/"+storageKey)
+	}
+	for _, path := range paths {
 		result := serve(handler, integrationRequest(http.MethodGet, path, nil))
 		requireIntegrationStatus(t, "absent legacy route "+path, result, http.StatusNotFound)
 		if result.Header().Get("Location") != "" {

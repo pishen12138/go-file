@@ -1,10 +1,10 @@
 # go-file-platform v1.0 开发与审计计划
 
-- 计划版本：v1.1
+- 计划版本：v1.2
 - 需求基线：`docs/requirements-v1.md`
 - 上游基线：`UPSTREAM.md`
 - M0 审计：`docs/audits/m0-baseline-audit.md`
-- 分支策略：阶段工作分支，本地原子提交，精确 SHA 审计通过后逐阶段确认 push
+- 分支策略：阶段工作分支；本轮 M1/M0-B 形成一个本地冻结候选，精确 SHA 完成仓库外 AUD/OWNER 闭环后才可另行确认 push
 
 ## 1. 治理原则
 
@@ -25,28 +25,28 @@
 
 聚合规则：任一前置项非 `PROVEN_PASS`，其派生的阶段/部署/发布决定即为 `NO-GO` 或阻断。“代码能编译/启动”不得等同于安全、迁移或发布 `PROVEN_PASS`。
 
-### 1.2 每一步和每阶段流程
+### 1.2 单冻结候选闭环
 
-每个工作项严格执行：
+本轮先收口 M1/M0-B，并对二者采用一个仓库内冻结候选。严格执行：
 
 ```text
 限定范围实现
 -> 相关测试
 -> 实施者自审
 -> 同类问题扩展检查
--> 本地原子提交
--> 冻结 commit/tree SHA
--> 仓库外生成绑定该 SHA 的证据 manifest 与审计证明
--> 独立审计
--> 记录状态（真值表词汇）
--> 用户确认同一精确 SHA
+-> 形成单一冻结候选 commit/tree SHA
+-> 仓库外生成绑定该 SHA 的 closure overlay 与证据 manifest
+-> AUD 独立审计并在仓库外签署结论
+-> OWNER 在仓库外确认同一精确 SHA 和 closure 结论
 -> 仅向 origin push
 -> 回读远端 ref 与批准 SHA 相等
 -> 确认 required CI 在该不可变 SHA 成功、固定 workflow/action 身份、保存 CI run ID / artifact digest / provenance
 -> 对远端不可变 SHA 做第二次独立复核
 ```
 
-任何新 commit、amend、rebase、merge、cherry-pick、依赖锁、生成文件或镜像 digest 变化都会使原审计失效。governance commit 不能在自身内容中记录自己的 SHA，因此绑定用的 manifest 和审计证明一律保存在仓库外，不新增“最终指针提交”。
+closure overlay 至少逐条记录 clause/Gate/finding、冻结时仓库内状态、证据路径与 SHA-256、AUD 结论和 OWNER 决定。冻结后不创建“矩阵回填”“审计结果回写”或“最终指针”提交；仓库内矩阵是候选冻结时快照，正式 closure 状态由绑定同一 SHA 的仓库外 overlay/manifest/AUD/OWNER 共同给出。若审计要求修改代码或文档，原候选整体失效，修改后冻结新的唯一候选并重建全部外部 closure 制品。
+
+任何新 commit、amend、rebase、merge、cherry-pick、依赖锁、生成文件或镜像 digest 变化都会使原审计失效。governance commit 不能在自身内容中记录自己的 SHA，因此绑定用的 closure overlay、manifest 和审计/批准证明一律保存在仓库外。
 
 ### 1.3 证据
 
@@ -63,8 +63,7 @@ C:\Users\Administrator\Documents\opencode\plan\_temp\audit\go-file-platform\<run
 ```text
 G0 授权与计划冻结
   -> M0-A 纯净基线取证
-  -> M0-B 底座 Go/No-Go 和修复范围冻结
-  -> M1 安全底座与迁移框架
+  -> M0-B 底座修复 + M1 安全底座单候选收口
   -> M2 Resource/Share 和历史数据迁移
   -> M3A 权限、配额、权威计数与限频
   -> M3B 公开主页、缩略图与缓存
@@ -114,7 +113,7 @@ M0-A 分两个证据批次：
 | 现有自动化测试 | `PROVEN_FAIL` | 无 `*_test.go` |
 | Windows Go 构建全过程 | `NOT_PROVEN` | closeout 全命令成功；待 manifest/AUD |
 | Linux Go 1.19.13 构建 | `NOT_PROVEN` | 固定 payload 重跑成功；待 manifest/AUD |
-| Docker + MySQL 8.0 + Redis 7 启动 | `NOT_PROVEN` | 功能成功；默认 builder cache 精确恢复未证明 |
+| Docker + Oracle MySQL 8.4 LTS + Redis 7 启动 | `NOT_PROVEN` | 历史 MySQL 8.0 功能记录不代表当前目标；固定 digest 的最小 Debian 动态 runtime、operator-supplied MySQL 专用 CA、builder cache 和宿主输入尚未形成正式运行证据 |
 | govulncheck / 秘密扫描 / 许可证 / SBOM | `NOT_PROVEN`（执行完成） | 固定工具重跑；发现项使产品/发布 `PROVEN_FAIL`；待 manifest/AUD |
 
 ### 当前结论
@@ -136,14 +135,16 @@ M0-A 分两个证据批次：
 - 新核心使用显式 allowlist router，M1 不注册任何旧文件路径、旧 API、下载或静态上传目录。
 - `G-M0B-SUPPLY`、`G-M0B-SECRET`、`G-M0B-LICENSE`、`G-M0B-VERSION` 保持非通过，不能被架构决策替代。
 
+当前工作树已进入这些 M0-B 修复项的 `IN_PROGRESS`：构建输入、秘密扫描、前端许可证处置、版本失败关闭、固定 digest Debian 动态 runtime 和专用 MySQL CA 均已有未提交实现或本地测试。本机从固定 `govulncheck` v1.1.4 module-cache 源码构建的工具曾在 `golang.org/x/sys` v0.18.0 Windows 调用链发现可达 `GO-2026-5024`；当前工作树已将 `x/sys` 升级到 v0.44.0，Windows 目标复扫为零条可达漏洞，Linux `CGO_ENABLED=0` 交叉分析同样为零。正式 Linux 产物要求 `CGO_ENABLED=1`，其漏洞扫描因本机没有可用的 Linux C 交叉工具链而未执行，必须在授权 Linux runner 对候选动态二进制重跑。上述观察未绑定冻结候选、原始 evidence manifest 或 AUD，只能作为修复输入，不能推导 M0-B `GO`；候选 Docker/ELF/SBOM/漏洞扫描、真实 Oracle MySQL 8.4、系统包/runner 身份、历史凭据 owner 决策、单一干净候选、外部 closure overlay/manifest 和独立 AUD/OWNER 尚未完成。
+
 ### 工作项
 
 1. 修复或隔离历史秘密：删除示例硬编码 Token，确认是否需要轮换，建立 secret scanning 门禁。
 2. 完成 Go 依赖、前端资产、图标、脚本和容器的 SBOM/许可证清单。
 3. 对 QRious GPLv3、未知 ECharts 版本和图标来源做替换或法律审查。
-4. 固定 Go 工具链、Actions SHA、基础镜像 digest，增加 `.dockerignore`。
+4. 固定 Go 工具链、Actions SHA、builder 与最小 Debian 动态 runtime digest、动态链接依赖和关键系统包；MySQL 只加载 operator-supplied 专用 CA；增加 `.dockerignore`。
 5. 建立最小单元和路由测试 harness，禁止把 `[no test files]` 当作测试通过。
-6. 在合成 SQLite/MySQL 上实证 GORM v1 DDL、无主键 Image 删除、Option 主键和 AutoMigrate 失败行为。
+6. 在合成 SQLite/Oracle MySQL 8.4 LTS 上实证 GORM v1 DDL、无主键 Image 删除、Option 主键和 AutoMigrate 失败行为。
 7. 冻结历史所有权、旧 URL、Explorer/Video 和用户/Resource 删除策略。
 8. 完成“继续重构 go-file”与“更换底座”的架构/成本比较。
 
@@ -158,21 +159,29 @@ M0-A 分两个证据批次：
 ### 工作项
 
 1. 首启 bootstrap 流程，删除固定管理员密码。
-2. 密码 hash、旧明文密码强制重置、历史 bcrypt 即时升级和参数升级；正常登录不验证旧明文值。
-3. Session/Cookie/CSRF/Origin 校验、会话轮换和撤销。
-4. 新 API Token 表、hash、scope、有效期和撤销；旧 Token 截止策略。
+2. 密码 hash、Argon2id 参数升级和受控 bcrypt hash 即时升级能力；正常登录不验证旧明文值，历史账号实际导入延期到 M2。
+3. Session/Cookie/CSRF/Origin 校验、会话轮换和撤销；idle/absolute 超时可分别配置且非法值阻止启动。
+4. 新 API Token 表、hash、scope、有效期和撤销；M1 切换时旧 `User.Token` 全量截止且不存在旧读取路径。
 5. 安全响应头、可信代理、TLS 感知和日志脱敏。
-6. 统一上传接收、临时文件、配额预留、主动内容隔离和原子落盘基础。
+6. 统一上传接收、临时文件、配额预留、主动内容主动拒绝和原子落盘基础；M1 不提供上传内容读取/预览路由。
 7. 版本化迁移 ledger、迁移锁、双数据库 harness。
 8. 最小追加式审计事件管道。
 
 ### 门禁
 
 - 无固定默认密码、空密码登录和明文认证凭据。
-- 普通登出撤销当前 Session；封禁/删除/降权/改密撤销全部 Session 和 API Token；全局安全事件按事件范围撤销全部相关 Session。
+- 普通登出撤销当前 Session；封禁/降权/改密撤销全部 Session 和 API Token；全局安全事件按事件范围撤销全部相关 Session。用户删除及其凭据/对象处置在 M2 验收。
 - CSRF、Cookie、会话固定、CORS、日志泄漏负向测试通过。
-- 上传路径穿越、符号链接、大小、MIME 和失败补偿测试通过。
-- SQLite/MySQL 迁移错误阻止启动，并可重复执行。
+- idle/absolute 超时默认值、可配置调低、边界与非法配置失败关闭测试通过。
+- `GFP_SESSION_IDLE_TIMEOUT_SECONDS` / `GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS` 使用规范十进制秒；收紧后持久化缩短既有 Session deadline，后续放宽不复活休眠 Session。
+- 上传路径穿越、符号链接、大小、MIME、主动内容拒绝和失败补偿测试通过。
+- SQLite/Oracle MySQL 8.4 LTS 迁移错误阻止启动，并可重复执行；MySQL 仅信任 operator-supplied 专用 CA，不回退系统公共 CA。
+- MySQL CA 通过绝对路径 `GFP_MYSQL_CA_FILE` 只读加载；正式 live proof 使用 `GFP_MYSQL_CONTAINER_ID` 绑定 DSN 与固定 digest 实际容器，并要求空数据库首次迁移。
+
+### 收口边界
+
+- 当前阶段先形成 M1/M0-B 单一冻结候选及仓库外 closure overlay/manifest/AUD/OWNER；这些制品未完成前不得宣称 M1 或 M0-B `GO`。
+- 用户删除、独立内容 Origin/Cookie 隔离和历史账号导入不是 M1 closure 前置项，统一进入 M2，当前状态保持 `NOT_EXECUTED`。
 
 ## 7. M2：Resource、Share 和历史迁移
 
@@ -188,16 +197,20 @@ M0-A 分两个证据批次：
 
 1. Resource、Share、Protected Share Grant 和导入 ledger。
 2. 统一 authorization service 和完整访问入口清单。
-3. 旧 File/Image/User/Option dry-run、冲突和文件系统对账。
+3. 旧 File/Image/User/Option dry-run、历史账号导入 ledger、冲突和文件系统对账；旧明文密码/Session/Token 不导入为有效凭据。
 4. Share token hash、密码 hash、时间、撤销和策略版本。
-5. Resource/Share 删除状态机和物理 GC。
-6. SQLite/MySQL 双库迁移和故障注入。
+5. 用户删除与 Resource/Share 删除状态机、凭据撤销和物理 GC。
+6. 独立内容 Origin/Cookie 隔离，以及未满足隔离时的非 inline/强制附件边界。
+7. SQLite/Oracle MySQL 8.4 LTS 双库迁移和故障注入。
 
 ### 门禁
 
 - 所有旧/新页面、静态路由、缩略图、原图、下载、HEAD、Range 和 API 使用同一授权决策。
 - 迁移前后没有非公开资源扩大可见性。
 - 未知 owner 不自动归属于同名账号。
+- 历史账号默认要求重置且不继承旧明文密码、Session 或 Token；用户名冲突不自动合并或提权。
+- 用户删除先撤销凭据且不自动转移对象；最后一个有效管理员不能删除。
+- 内容 Origin 不发送、接收或作用域覆盖认证 Cookie，未隔离的主动内容不得 inline。
 - 迁移幂等、可续跑，所有 source row/blob 都有明确分类。
 - 无全表删除、越权删除和 DB/FS 静默漂移。
 
@@ -286,8 +299,8 @@ Linux amd64 Docker + Oracle MySQL 8.4 LTS + Redis 7 + Caddy HTTPS。
 
 ### 工作项
 
-- 固定 digest 的 Docker/Compose/Caddy 配置。
-- MySQL 字符集、时区、连接池和迁移说明。
+- 固定 digest 的 builder、最小 Debian 动态 runtime、Docker/Compose/Caddy 配置，并核对 ELF interpreter 和运行库闭包。
+- Oracle MySQL 8.4 LTS 字符集、时区、连接池、operator-supplied 专用 CA 和迁移说明；不得依赖系统公共 CA。
 - HTTPS、HSTS、Secure Cookie 和可信代理。
 - 一致备份、加密、manifest、异机副本和恢复工具。
 - N-1 到 N 升级、forward-fix/恢复和切流 runbook。
@@ -310,6 +323,7 @@ Linux amd64 Docker + Oracle MySQL 8.4 LTS + Redis 7 + Caddy HTTPS。
 - govulncheck、secret scan、容器扫描、SBOM 和许可证。
 - 二进制/镜像校验和、签名和 provenance。
 - staging 全新安装和升级恢复验收。
+- 正式产物只通过 `cmd/buildartifact` 及受控 Docker/CI wrapper 生成；裸 `go build` 只作开发编译信号，不得提升或发布。
 
 ### 发布门禁
 
@@ -339,15 +353,16 @@ Requirement ID
 
 ### 14.1 治理制品
 
-以下制品为唯一权威来源，阶段门禁引用其稳定 ID：
+以下仓库内制品是需求、Gate 和冻结时状态的定义源，阶段门禁引用其稳定 ID；冻结后的正式 closure 结论还必须读取绑定同一候选 SHA 的仓库外制品：
 
 | 制品 | 路径 | 内容 |
 |---|---|---|
 | Gate 与责任登记 | `docs/governance/finding-closure-ledger.md` | Gate ID、RACI、独立性要求、B-01…B-12 finding closure ledger |
 | 需求追踪矩阵 | `docs/governance/traceability-matrix.csv` | 原子 clause → stage → gate → test → 证据 → 状态 → reviewer |
 | 原始条款处置 | `docs/governance/source-disposition-ledger.csv` | 原始需求逐条 retain/strengthen/defer/reject |
+| 冻结候选 closure | 仓库外 `<run-id>/closure-overlay`、manifest、AUD、OWNER 记录 | 绑定候选 commit/tree 的执行结果、证据 hash、独立结论和批准；不回填仓库矩阵 |
 
-任何 clause 状态推进必须同步更新矩阵行，且状态取值遵守 §1.1 真值表。
+冻结候选形成前，任何 clause 状态推进必须同步更新矩阵行，且状态取值遵守 §1.1 真值表。冻结后矩阵保持不可变快照；执行、AUD 或 OWNER 结论只写入绑定候选 SHA 的仓库外 closure overlay/manifest，不创建审计后矩阵回填提交。需要改动候选时按 §1.2 整体废弃并重新冻结。
 
 ## 15. 发布、回滚与漏洞例外门禁
 

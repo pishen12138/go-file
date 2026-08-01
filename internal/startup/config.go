@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"go-file/internal/authn"
 	"go-file/internal/httpsecurity"
@@ -20,22 +21,25 @@ const (
 )
 
 var acceptedEnvironmentNames = map[string]bool{
-	"GFP_DATABASE_DIALECT":    true,
-	"GFP_SQLITE_PATH":         true,
-	"GFP_MYSQL_DSN":           true,
-	"GFP_INTAKE_ROOT":         true,
-	"GFP_ORIGIN":              true,
-	"GFP_LISTEN_ADDR":         true,
-	"GFP_TLS_MODE":            true,
-	"GFP_TLS_CERT_FILE":       true,
-	"GFP_TLS_KEY_FILE":        true,
-	"GFP_TRUSTED_PROXY_CIDRS": true,
-	"GFP_SESSION_HMAC_KEY":    true,
-	"GFP_TOKEN_HMAC_KEY":      true,
-	"GFP_AUDIT_HMAC_KEY":      true,
-	"GFP_CSRF_HMAC_KEY":       true,
-	"GFP_BOOTSTRAP_SECRET":    true,
-	"GFP_MAX_UPLOAD_BYTES":    true,
+	"GFP_DATABASE_DIALECT":                 true,
+	"GFP_SQLITE_PATH":                      true,
+	"GFP_MYSQL_DSN":                        true,
+	"GFP_MYSQL_CA_FILE":                    true,
+	"GFP_INTAKE_ROOT":                      true,
+	"GFP_ORIGIN":                           true,
+	"GFP_LISTEN_ADDR":                      true,
+	"GFP_TLS_MODE":                         true,
+	"GFP_TLS_CERT_FILE":                    true,
+	"GFP_TLS_KEY_FILE":                     true,
+	"GFP_TRUSTED_PROXY_CIDRS":              true,
+	"GFP_SESSION_HMAC_KEY":                 true,
+	"GFP_TOKEN_HMAC_KEY":                   true,
+	"GFP_AUDIT_HMAC_KEY":                   true,
+	"GFP_CSRF_HMAC_KEY":                    true,
+	"GFP_BOOTSTRAP_SECRET":                 true,
+	"GFP_MAX_UPLOAD_BYTES":                 true,
+	"GFP_SESSION_IDLE_TIMEOUT_SECONDS":     true,
+	"GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS": true,
 }
 
 var legacyEnvironmentNames = map[string]bool{
@@ -85,18 +89,24 @@ func ParseConfig(args, environ []string) (config Config, err error) {
 		config.DatabaseDialect = migrate.SQLite
 		source, sqlitePresent := values["GFP_SQLITE_PATH"]
 		_, mysqlPresent := values["GFP_MYSQL_DSN"]
-		if !sqlitePresent || mysqlPresent || !filepath.IsAbs(source) {
+		_, mysqlCAPresent := values["GFP_MYSQL_CA_FILE"]
+		if !sqlitePresent || mysqlPresent || mysqlCAPresent || !filepath.IsAbs(source) {
 			return config, invalidConfig("SQLite database")
 		}
 		config.DatabaseSource = source
 	case string(migrate.MySQL):
 		config.DatabaseDialect = migrate.MySQL
 		source, mysqlPresent := values["GFP_MYSQL_DSN"]
+		caFile, mysqlCAPresent := values["GFP_MYSQL_CA_FILE"]
 		_, sqlitePresent := values["GFP_SQLITE_PATH"]
-		if !mysqlPresent || sqlitePresent || source == "" {
+		if !mysqlPresent || !mysqlCAPresent || sqlitePresent || source == "" || !filepath.IsAbs(caFile) {
+			return config, invalidConfig("MySQL database")
+		}
+		if _, configErr := canonicalMySQLConfig(source); configErr != nil {
 			return config, invalidConfig("MySQL database")
 		}
 		config.DatabaseSource = source
+		config.MySQLCAFile = caFile
 	default:
 		return config, invalidConfig("database dialect")
 	}
@@ -153,6 +163,25 @@ func ParseConfig(args, environ []string) (config Config, err error) {
 			return config, invalidConfig("maximum upload size")
 		}
 		config.MaxUploadBytes = maximum
+	}
+	config.SessionIdle = authn.SessionIdleLifetime
+	config.SessionAbsolute = authn.SessionAbsoluteLifetime
+	if encodedIdle, idlePresent := values["GFP_SESSION_IDLE_TIMEOUT_SECONDS"]; idlePresent {
+		idle, valid := parseCanonicalSeconds(encodedIdle, authn.SessionIdleLifetime)
+		if !valid {
+			return config, invalidConfig("session idle timeout")
+		}
+		config.SessionIdle = idle
+	}
+	if encodedAbsolute, absolutePresent := values["GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS"]; absolutePresent {
+		absolute, valid := parseCanonicalSeconds(encodedAbsolute, authn.SessionAbsoluteLifetime)
+		if !valid {
+			return config, invalidConfig("session absolute timeout")
+		}
+		config.SessionAbsolute = absolute
+	}
+	if config.SessionIdle > config.SessionAbsolute {
+		return config, invalidConfig("session timeouts")
 	}
 
 	keySpecs := []struct {
@@ -319,6 +348,14 @@ func allZeroBytes(value []byte) bool {
 		combined |= current
 	}
 	return combined == 0
+}
+
+func parseCanonicalSeconds(encoded string, maximum time.Duration) (time.Duration, bool) {
+	seconds, err := strconv.ParseInt(encoded, 10, 64)
+	if err != nil || seconds < 1 || strconv.FormatInt(seconds, 10) != encoded || seconds > int64(maximum/time.Second) {
+		return 0, false
+	}
+	return time.Duration(seconds) * time.Second, true
 }
 
 func invalidConfig(stage string) error {

@@ -38,18 +38,22 @@ type Options struct {
 	PasswordHasher  *password.Hasher
 	Keys            KeySet
 	BootstrapSecret []byte
+	SessionIdle     time.Duration
+	SessionAbsolute time.Duration
 }
 
 // Manager is safe for concurrent use. Access to the injected random reader
 // and the one-time bootstrap state is serialized.
 type Manager struct {
-	db        *sql.DB
-	dialect   migrate.Dialect
-	clock     func() time.Time
-	random    io.Reader
-	password  *password.Hasher
-	keys      KeySet
-	dummyHash string
+	db              *sql.DB
+	dialect         migrate.Dialect
+	clock           func() time.Time
+	random          io.Reader
+	password        *password.Hasher
+	keys            KeySet
+	dummyHash       string
+	sessionIdle     time.Duration
+	sessionAbsolute time.Duration
 
 	randomMu          sync.Mutex
 	bootstrapMu       sync.Mutex
@@ -81,6 +85,10 @@ func NewManager(options Options) (*Manager, error) {
 	if len(options.BootstrapSecret) > 0 && (len(options.BootstrapSecret) < hmacKeyLength || len(options.BootstrapSecret) > maxBootstrapSecret) {
 		return nil, fmt.Errorf("%w: bootstrap secret must be between 32 and %d bytes", ErrInvalidOptions, maxBootstrapSecret)
 	}
+	sessionIdle, sessionAbsolute, err := validatedSessionLifetimes(options.SessionIdle, options.SessionAbsolute)
+	if err != nil {
+		return nil, err
+	}
 
 	var coordinatorKey interface{} = options.DB
 	if options.Dialect == migrate.SQLite {
@@ -94,8 +102,10 @@ func NewManager(options Options) (*Manager, error) {
 		db: options.DB, dialect: options.Dialect, clock: options.Clock,
 		random: options.Random, password: options.PasswordHasher,
 		keys: cloneKeys(options.Keys), mutationMu: &coordinator.mutation,
-		usageMu:    &coordinator.usage,
-		loginSlots: make(chan struct{}, MaxPendingPasswordVerifications),
+		usageMu:         &coordinator.usage,
+		loginSlots:      make(chan struct{}, MaxPendingPasswordVerifications),
+		sessionIdle:     sessionIdle,
+		sessionAbsolute: sessionAbsolute,
 	}
 	if len(options.BootstrapSecret) > 0 {
 		m.bootstrapMAC = keyedHMAC(m.keys.Audit, "bootstrap-config", options.BootstrapSecret)
@@ -110,11 +120,73 @@ func NewManager(options Options) (*Manager, error) {
 		return nil, fmt.Errorf("%w: could not initialize password verifier", ErrInvalidOptions)
 	}
 	m.dummyHash = dummyHash
+	if err := m.persistSessionLifetimePolicy(context.Background()); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
 // New is a concise alias for NewManager.
 func New(options Options) (*Manager, error) { return NewManager(options) }
+
+func validatedSessionLifetimes(idle, absolute time.Duration) (time.Duration, time.Duration, error) {
+	if idle == 0 {
+		idle = SessionIdleLifetime
+	}
+	if absolute == 0 {
+		absolute = SessionAbsoluteLifetime
+	}
+	if idle < time.Second || idle > SessionIdleLifetime || absolute < time.Second || absolute > SessionAbsoluteLifetime || idle > absolute {
+		return 0, 0, fmt.Errorf("%w: invalid session lifetimes", ErrInvalidOptions)
+	}
+	return idle, absolute, nil
+}
+
+func (m *Manager) effectiveSessionDeadlines(created, lastSeen, storedIdle, storedAbsolute time.Time) (time.Time, time.Time) {
+	absolute := storedAbsolute
+	if policyAbsolute := created.Add(m.sessionAbsolute); policyAbsolute.Before(absolute) {
+		absolute = policyAbsolute
+	}
+	idle := storedIdle
+	if policyIdle := lastSeen.Add(m.sessionIdle); policyIdle.Before(idle) {
+		idle = policyIdle
+	}
+	if absolute.Before(idle) {
+		idle = absolute
+	}
+	return idle, absolute
+}
+
+func (m *Manager) sessionLastUseWriteInterval() time.Duration {
+	interval := LastUseWriteInterval
+	if halfIdle := m.sessionIdle / 2; halfIdle < interval {
+		interval = halfIdle
+	}
+	return interval
+}
+
+func (m *Manager) persistSessionLifetimePolicy(ctx context.Context) error {
+	m.mutationMu.Lock()
+	defer m.mutationMu.Unlock()
+	m.usageMu.Lock()
+	defer m.usageMu.Unlock()
+	idleMicros := m.sessionIdle.Microseconds()
+	absoluteMicros := m.sessionAbsolute.Microseconds()
+	_, err := m.db.ExecContext(ctx, `UPDATE m1_sessions SET
+idle_expires_at = CASE
+  WHEN idle_expires_at > last_seen_at + ? THEN last_seen_at + ?
+  ELSE idle_expires_at
+END,
+absolute_expires_at = CASE
+  WHEN absolute_expires_at > created_at + ? THEN created_at + ?
+  ELSE absolute_expires_at
+END
+WHERE user_id IS NOT NULL`, idleMicros, idleMicros, absoluteMicros, absoluteMicros)
+	if err != nil {
+		return fmt.Errorf("%w: could not persist session lifetime policy", ErrInvalidOptions)
+	}
+	return nil
+}
 
 func validateKeys(keys KeySet) error {
 	all := []HMACKey{keys.Sessions, keys.Tokens, keys.Audit, keys.CSRF}

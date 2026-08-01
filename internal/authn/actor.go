@@ -78,7 +78,8 @@ func (m *Manager) validateSessionActorTx(ctx context.Context, tx *sql.Tx, actor 
 	if revoked.Valid || status != UserStatusActive || !validRole(role) || reset != 0 || sessionAuth != currentAuth || sessionEpoch != currentEpoch || clockRewound(now, fromMicros(created), fromMicros(lastSeen)) {
 		return validatedActor{}, ErrUnauthenticated
 	}
-	if expiredWithSkew(now, fromMicros(idleExpires)) || expiredWithSkew(now, fromMicros(absoluteExpires)) {
+	idleDeadline, absoluteDeadline := m.effectiveSessionDeadlines(fromMicros(created), fromMicros(lastSeen), fromMicros(idleExpires), fromMicros(absoluteExpires))
+	if expiredWithSkew(now, idleDeadline) || expiredWithSkew(now, absoluteDeadline) {
 		result, err := tx.ExecContext(ctx, `UPDATE m1_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now.UnixMicro(), actor.credentialID)
 		if err != nil {
 			return validatedActor{}, ErrInternal

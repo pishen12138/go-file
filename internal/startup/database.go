@@ -1,9 +1,13 @@
 package startup
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -28,6 +32,7 @@ const (
 	mysqlConnectTimeout   = 5 * time.Second
 	mysqlReadTimeout      = 30 * time.Second
 	mysqlWriteTimeout     = 30 * time.Second
+	mysqlMaximumCABytes   = 1 << 20
 	windowsReparsePoint   = uint64(0x00000400)
 	sqliteBusyTimeout     = 30000
 	sqliteSynchronousFull = 2
@@ -54,12 +59,18 @@ func (e *DatabaseConfigError) Unwrap() error { return ErrInvalidDatabaseConfig }
 
 // OpenDatabase opens and preflights a database from an ordinary SQLite path or
 // a MySQL driver DSN. Call ApplyMigrations separately after opening.
-func OpenDatabase(ctx context.Context, dialect migrate.Dialect, source string) (*sql.DB, error) {
+func OpenDatabase(ctx context.Context, dialect migrate.Dialect, source string, mysqlCAFile ...string) (*sql.DB, error) {
 	switch dialect {
 	case migrate.SQLite:
+		if len(mysqlCAFile) > 1 || (len(mysqlCAFile) == 1 && mysqlCAFile[0] != "") {
+			return nil, invalidDatabaseConfig("MySQL CA file", "not be configured for SQLite")
+		}
 		return openSQLiteDatabase(ctx, source)
 	case migrate.MySQL:
-		return openMySQLDatabase(ctx, source)
+		if len(mysqlCAFile) != 1 || mysqlCAFile[0] == "" {
+			return nil, invalidDatabaseConfig("MySQL CA file", "be configured")
+		}
+		return openMySQLDatabase(ctx, source, mysqlCAFile[0])
 	default:
 		return nil, &migrate.DialectError{Dialect: dialect}
 	}
@@ -289,11 +300,16 @@ func verifySQLiteConnectionSettings(ctx context.Context, conn *sql.Conn) error {
 	return nil
 }
 
-func openMySQLDatabase(ctx context.Context, source string) (*sql.DB, error) {
+func openMySQLDatabase(ctx context.Context, source, caFile string) (*sql.DB, error) {
 	cfg, err := canonicalMySQLConfig(source)
 	if err != nil {
 		return nil, err
 	}
+	tlsConfig, err := dedicatedMySQLTLSConfig(caFile, cfg.Addr)
+	if err != nil {
+		return nil, err
+	}
+	cfg.TLS = tlsConfig
 	base, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return nil, &StartupDatabaseError{Operation: "open MySQL database", Cause: err}
@@ -306,6 +322,47 @@ func openMySQLDatabase(ctx context.Context, source string) (*sql.DB, error) {
 		return nil, &StartupDatabaseError{Operation: "ping MySQL database", Cause: err}
 	}
 	return db, nil
+}
+
+func dedicatedMySQLTLSConfig(caFile, address string) (*tls.Config, error) {
+	if !filepath.IsAbs(caFile) {
+		return nil, invalidDatabaseConfig("MySQL CA file", "be an absolute regular file containing only CA certificates")
+	}
+	contents, err := readMySQLCAFile(caFile, mysqlMaximumCABytes)
+	if err != nil || len(contents) < 1 || len(contents) > mysqlMaximumCABytes {
+		return nil, invalidDatabaseConfig("MySQL CA file", "be a stable read-only regular file containing only CA certificates")
+	}
+	pool := x509.NewCertPool()
+	remaining := bytes.TrimSpace(contents)
+	certificates := 0
+	for len(remaining) > 0 {
+		if !bytes.HasPrefix(remaining, []byte("-----BEGIN CERTIFICATE-----")) {
+			return nil, invalidDatabaseConfig("MySQL CA file", "contain only PEM CA certificates")
+		}
+		block, rest := pem.Decode(remaining)
+		if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			return nil, invalidDatabaseConfig("MySQL CA file", "contain only PEM CA certificates")
+		}
+		certificate, parseErr := x509.ParseCertificate(block.Bytes)
+		if parseErr != nil || !certificate.BasicConstraintsValid || !certificate.IsCA {
+			return nil, invalidDatabaseConfig("MySQL CA file", "contain only valid CA certificates")
+		}
+		pool.AddCert(certificate)
+		certificates++
+		remaining = bytes.TrimSpace(rest)
+	}
+	if certificates == 0 {
+		return nil, invalidDatabaseConfig("MySQL CA file", "contain at least one CA certificate")
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || host == "" {
+		return nil, invalidDatabaseConfig("MySQL address", "include a TCP host and port")
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    pool,
+		ServerName: host,
+	}, nil
 }
 
 type leasedMySQLConnector struct {
@@ -541,6 +598,7 @@ func canonicalMySQLConfig(source string) (_ *mysql.Config, err error) {
 	cfg.WriteTimeout = mysqlWriteTimeout
 	cfg.Collation = "utf8mb4_bin"
 	cfg.MaxAllowedPacket = defaults.MaxAllowedPacket
+	cfg.CheckConnLiveness = defaults.CheckConnLiveness
 	cfg.AllowAllFiles = false
 	cfg.AllowFallbackToPlaintext = false
 	cfg.AllowCleartextPasswords = false

@@ -1,26 +1,26 @@
-# Build stage
-FROM golang AS builder
-ENV GO111MODULE=on \
-    CGO_ENABLED=1 \
-    GOOS=linux \
-    GOARCH=amd64 \
-    GOPROXY=https://goproxy.cn
+FROM debian:bookworm-slim@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e
 
-WORKDIR /build
-COPY . .
-RUN go mod download
-RUN go build -ldflags "-s -w -X 'go-file/common.Version=$(cat VERSION)' -extldflags '-static'" -o go-file
+ARG VERSION
+ARG SOURCE_REVISION
 
-# Final stage
-FROM alpine
+LABEL org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      org.opencontainers.image.source="https://github.com/pishen12138/go-file" \
+      org.opencontainers.image.version="${VERSION}"
 
-RUN apk update \
-    && apk upgrade \
-    && apk add --no-cache ca-certificates tzdata \
-    && update-ca-certificates 2>/dev/null || true
+COPY build/go-file /go-file
+COPY LICENSE /licenses/LICENSE
+COPY docs/legal/ /licenses/docs/legal/
+COPY docs/governance/debian-runtime-packages.lock /licenses/docs/governance/debian-runtime-packages.lock
 
-ENV PORT=3000
-COPY --from=builder /build/go-file /
+RUN test "$(/go-file --version)" = "go-file ${VERSION} (${SOURCE_REVISION})"
+
+ENV TZ=UTC
+
+RUN mkdir -p /data \
+    && chown 65532:65532 /data \
+    && chmod 0700 /data
+
+USER 65532:65532
 WORKDIR /data
 EXPOSE 3000
 ENTRYPOINT ["/go-file"]
