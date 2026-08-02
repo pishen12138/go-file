@@ -852,6 +852,73 @@ func TestMySQLSafetyValueClassification(t *testing.T) {
 	}
 }
 
+func TestMySQLSchemaGrantMatches(t *testing.T) {
+	tests := []struct {
+		name, pattern, database string
+		partialRevokes          bool
+		want                    bool
+	}{
+		{name: "plain name", pattern: "gfpevidence", database: "gfpevidence", want: true},
+		{name: "escaped underscore", pattern: `gfp\_evidence`, database: "gfp_evidence", want: true},
+		{name: "multiple escaped underscores", pattern: `gfp\_tenant\_evidence`, database: "gfp_tenant_evidence", want: true},
+		{name: "escaped percent", pattern: `gfp\%evidence`, database: "gfp%evidence", want: true},
+		{name: "escaped backslash", pattern: `gfp\\evidence`, database: `gfp\evidence`, want: true},
+		{name: "valid UTF-8", pattern: `gfp\_租户`, database: "gfp_租户", want: true},
+		{name: "distinct valid UTF-8", pattern: "café", database: "cafe\u0301"},
+		{name: "unescaped underscore wildcard", pattern: "gfp_evidence", database: "gfp1evidence"},
+		{name: "unescaped underscore matching byte", pattern: "gfp_evidence", database: "gfp_evidence"},
+		{name: "unescaped percent wildcard", pattern: "gfp%evidence", database: "gfptenantevidence"},
+		{name: "unescaped literal percent", pattern: "gfp%evidence", database: "gfp%evidence"},
+		{name: "trailing backslash absent from database", pattern: `gfpevidence\`, database: "gfpevidence"},
+		{name: "trailing literal backslash", pattern: `gfpevidence\`, database: `gfpevidence\`, want: true},
+		{name: "escaped ordinary character", pattern: `gfp\xevidence`, database: "gfpxevidence", want: true},
+		{name: "wrong database", pattern: `gfp\_evidence`, database: "gfp_other"},
+		{name: "partial revokes literal underscore", pattern: "gfp_evidence", database: "gfp_evidence", partialRevokes: true, want: true},
+		{name: "partial revokes escaped underscore is backslash", pattern: `gfp\_evidence`, database: "gfp_evidence", partialRevokes: true},
+		{name: "partial revokes literal percent", pattern: "gfp%evidence", database: "gfp%evidence", partialRevokes: true, want: true},
+		{name: "partial revokes literal backslash", pattern: `gfp\evidence`, database: `gfp\evidence`, partialRevokes: true, want: true},
+		{name: "partial revokes trailing backslash", pattern: `gfpevidence\`, database: `gfpevidence\`, partialRevokes: true, want: true},
+		{name: "partial revokes valid UTF-8", pattern: "gfp_租户", database: "gfp_租户", partialRevokes: true, want: true},
+		{name: "empty pattern", database: "gfpevidence"},
+		{name: "empty database", pattern: "gfpevidence"},
+		{name: "invalid pattern UTF-8", pattern: string([]byte{'g', 'f', 'p', 0xff}), database: "gfp"},
+		{name: "invalid database UTF-8", pattern: "gfp", database: string([]byte{'g', 'f', 'p', 0xff})},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := mysqlSchemaGrantMatches(test.pattern, test.database, test.partialRevokes); got != test.want {
+				t.Fatalf("mysqlSchemaGrantMatches(%q, %q, %t) = %t, want %t", test.pattern, test.database, test.partialRevokes, got, test.want)
+			}
+		})
+	}
+}
+
+func TestMySQLHasExactSchemaTriggerPrivilege(t *testing.T) {
+	tests := []struct {
+		name           string
+		privileges     []mysqlSchemaPrivilege
+		partialRevokes bool
+		want           bool
+	}{
+		{name: "one exact trigger", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "TRIGGER"}}, want: true},
+		{name: "other privileges on exact pattern", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "SELECT"}, {pattern: `gfp\_evidence`, privilege: "TRIGGER"}}, want: true},
+		{name: "exact pattern without trigger", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "SELECT"}}},
+		{name: "wrong pattern trigger", privileges: []mysqlSchemaPrivilege{{pattern: `other\_schema`, privilege: "TRIGGER"}}},
+		{name: "range grant rejected", privileges: []mysqlSchemaPrivilege{{pattern: `gfp%`, privilege: "TRIGGER"}}},
+		{name: "equivalent pattern without trigger is ambiguous", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "TRIGGER"}, {pattern: `\gfp\_evidence`, privilege: "SELECT"}}},
+		{name: "equivalent trigger patterns", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "TRIGGER"}, {pattern: `\gfp\_evidence`, privilege: "TRIGGER"}}, want: true},
+		{name: "partial revokes literal trigger", privileges: []mysqlSchemaPrivilege{{pattern: "gfp_evidence", privilege: "TRIGGER"}}, partialRevokes: true, want: true},
+		{name: "partial revokes escaped pattern rejected", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "TRIGGER"}}, partialRevokes: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := mysqlHasExactSchemaTriggerPrivilege(test.privileges, "gfp_evidence", test.partialRevokes); got != test.want {
+				t.Fatalf("mysqlHasExactSchemaTriggerPrivilege() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestDDLNormalizationPreservesLiteralAndQuoteSemantics(t *testing.T) {
 	for _, test := range []struct {
 		left  string

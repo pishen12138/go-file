@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 var schemaColumns = map[string][]string{
@@ -32,6 +33,11 @@ var requiredUniqueColumns = map[string][][]string{
 
 type foreignKeySpec struct {
 	table, column, referencedTable, referencedColumn, onUpdate, onDelete string
+}
+
+type mysqlSchemaPrivilege struct {
+	pattern   string
+	privilege string
 }
 
 var requiredForeignKeys = []foreignKeySpec{
@@ -143,7 +149,7 @@ func verifySQLiteDataDomains(ctx context.Context, db *sql.DB) error {
 }
 
 func verifyMySQLSchema(ctx context.Context, db *sql.DB) error {
-	_, err := InspectMySQLCompatibility(ctx, db)
+	compatibility, err := InspectMySQLCompatibility(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -178,7 +184,7 @@ func verifyMySQLSchema(ctx context.Context, db *sql.DB) error {
 	if err := compareInventory("tables", tables, expectedTables(false)); err != nil {
 		return err
 	}
-	if err := verifyMySQLTriggerVisibility(ctx, db); err != nil {
+	if err := verifyMySQLTriggerVisibility(ctx, db, compatibility); err != nil {
 		return err
 	}
 	var triggerCount int
@@ -205,23 +211,122 @@ func verifyMySQLSchema(ctx context.Context, db *sql.DB) error {
 	return verifyMySQLDataDomains(ctx, db)
 }
 
-func verifyMySQLTriggerVisibility(ctx context.Context, db *sql.DB) error {
-	var currentUser string
-	if err := db.QueryRowContext(ctx, `SELECT CURRENT_USER()`).Scan(&currentUser); err != nil {
+func verifyMySQLTriggerVisibility(ctx context.Context, db *sql.DB, compatibility MySQLCompatibility) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return schemaQueryError("trigger visibility", err)
+	}
+	defer conn.Close()
+
+	partialRevokesAvailable := compatibility.Major > 8 || compatibility.Major == 8 && (compatibility.Minor > 0 || compatibility.Patch >= 16)
+	var currentUser, database string
+	var partialRevokesValue int
+	if partialRevokesAvailable {
+		err = conn.QueryRowContext(ctx, `SELECT CURRENT_USER(), DATABASE(), @@GLOBAL.partial_revokes`).Scan(&currentUser, &database, &partialRevokesValue)
+	} else {
+		err = conn.QueryRowContext(ctx, `SELECT CURRENT_USER(), DATABASE()`).Scan(&currentUser, &database)
+	}
+	if err != nil {
 		return schemaQueryError("trigger visibility", err)
 	}
 	grantee, ok := mysqlCurrentGrantee(currentUser)
 	if !ok {
 		return &SchemaDriftError{Object: "trigger visibility", Detail: "database account identity is not canonical"}
 	}
-	var schemaPrivileges int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.schema_privileges WHERE CAST(grantee AS BINARY) = CAST(? AS BINARY) AND CAST(table_schema AS BINARY) = CAST(DATABASE() AS BINARY) AND privilege_type = 'TRIGGER'`, grantee).Scan(&schemaPrivileges); err != nil {
+	if partialRevokesValue != 0 && partialRevokesValue != 1 {
+		return &SchemaDriftError{Object: "trigger visibility", Detail: "partial_revokes setting is invalid"}
+	}
+	partialRevokes := partialRevokesValue == 1
+	query := `SELECT table_schema, privilege_type FROM information_schema.schema_privileges WHERE CAST(grantee AS BINARY) = CAST(? AS BINARY) ORDER BY CAST(table_schema AS BINARY), privilege_type`
+	if partialRevokesAvailable {
+		query = `SELECT table_schema, privilege_type, @@GLOBAL.partial_revokes FROM information_schema.schema_privileges WHERE CAST(grantee AS BINARY) = CAST(? AS BINARY) ORDER BY CAST(table_schema AS BINARY), privilege_type`
+	}
+	rows, err := conn.QueryContext(ctx, query, grantee)
+	if err != nil {
 		return schemaQueryError("trigger visibility", err)
 	}
-	if schemaPrivileges != 1 {
+	defer rows.Close()
+	var privileges []mysqlSchemaPrivilege
+	for rows.Next() {
+		var privilege mysqlSchemaPrivilege
+		if partialRevokesAvailable {
+			var observedPartialRevokes int
+			err = rows.Scan(&privilege.pattern, &privilege.privilege, &observedPartialRevokes)
+			if err == nil && observedPartialRevokes != partialRevokesValue {
+				return &SchemaDriftError{Object: "trigger visibility", Detail: "partial_revokes changed during verification"}
+			}
+		} else {
+			err = rows.Scan(&privilege.pattern, &privilege.privilege)
+		}
+		if err != nil {
+			return schemaQueryError("trigger visibility", err)
+		}
+		privileges = append(privileges, privilege)
+	}
+	if err := rows.Err(); err != nil {
+		return schemaQueryError("trigger visibility", err)
+	}
+	if err := rows.Close(); err != nil {
+		return schemaQueryError("trigger visibility", err)
+	}
+	if partialRevokesAvailable {
+		var finalPartialRevokes int
+		if err := conn.QueryRowContext(ctx, `SELECT @@GLOBAL.partial_revokes`).Scan(&finalPartialRevokes); err != nil {
+			return schemaQueryError("trigger visibility", err)
+		}
+		if finalPartialRevokes != partialRevokesValue {
+			return &SchemaDriftError{Object: "trigger visibility", Detail: "partial_revokes changed during verification"}
+		}
+	}
+	if !mysqlHasExactSchemaTriggerPrivilege(privileges, database, partialRevokes) {
 		return &SchemaDriftError{Object: "trigger visibility", Detail: "database account lacks a direct current-schema TRIGGER privilege"}
 	}
 	return nil
+}
+
+func mysqlHasExactSchemaTriggerPrivilege(privileges []mysqlSchemaPrivilege, database string, partialRevokes bool) bool {
+	matchingPatterns := make(map[string]bool)
+	for _, privilege := range privileges {
+		if !mysqlSchemaGrantMatches(privilege.pattern, database, partialRevokes) {
+			continue
+		}
+		matchingPatterns[privilege.pattern] = matchingPatterns[privilege.pattern] || privilege.privilege == "TRIGGER"
+	}
+	if len(matchingPatterns) == 0 {
+		return false
+	}
+	for _, hasTrigger := range matchingPatterns {
+		if !hasTrigger {
+			return false
+		}
+	}
+	return true
+}
+
+func mysqlSchemaGrantMatches(pattern, database string, partialRevokes bool) bool {
+	if pattern == "" || database == "" || !utf8.ValidString(pattern) || !utf8.ValidString(database) {
+		return false
+	}
+	if partialRevokes {
+		return pattern == database
+	}
+	literal := make([]byte, 0, len(pattern))
+	for i := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '_', '%':
+			return false
+		case '\\':
+			if i+1 == len(pattern) {
+				literal = append(literal, pattern[i])
+				continue
+			}
+			i++
+			literal = append(literal, pattern[i])
+		default:
+			literal = append(literal, pattern[i])
+		}
+	}
+	return string(literal) == database
 }
 
 func mysqlCurrentGrantee(currentUser string) (string, bool) {

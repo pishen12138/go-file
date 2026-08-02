@@ -74,8 +74,17 @@ func TestOracleMySQL84M1(t *testing.T) {
 	caFile, caSet := os.LookupEnv("GFP_MYSQL_CA_FILE")
 	expectedDigest, digestSet := os.LookupEnv("GFP_MYSQL_EXPECTED_IMAGE_DIGEST")
 	containerID, containerSet := os.LookupEnv("GFP_MYSQL_CONTAINER_ID")
-	if !dsnSet || dsn == "" || !caSet || caFile == "" || !digestSet || expectedDigest == "" || !containerSet || containerID == "" {
+	expectedPartialRevokesText, partialRevokesSet := os.LookupEnv("GFP_MYSQL_EXPECTED_PARTIAL_REVOKES")
+	if !dsnSet || dsn == "" || !caSet || caFile == "" || !digestSet || expectedDigest == "" || !containerSet || containerID == "" || !partialRevokesSet || expectedPartialRevokesText == "" {
 		t.Skip("live Oracle MySQL proof requires all dedicated database and container identity inputs")
+	}
+	if expectedPartialRevokesText != "0" && expectedPartialRevokesText != "1" {
+		t.Fatal("GFP_MYSQL_EXPECTED_PARTIAL_REVOKES must be exactly 0 or 1")
+	}
+	expectedPartialRevokes, _ := strconv.Atoi(expectedPartialRevokesText)
+	proofConfig, err := mysql.ParseDSN(dsn)
+	if err != nil || proofConfig.DBName != "gfp_evidence" {
+		t.Fatal("the formal MySQL proof requires the underscore-containing gfp_evidence database")
 	}
 	if expectedDigest != oracleMySQL84ImageDigest {
 		t.Fatal("GFP_MYSQL_EXPECTED_IMAGE_DIGEST does not match the repository-pinned Oracle MySQL 8.4 image")
@@ -99,7 +108,7 @@ func TestOracleMySQL84M1(t *testing.T) {
 		}
 	})
 
-	if err := verifyOracleMySQL84Session(ctx, db); err != nil {
+	if err := verifyOracleMySQL84Session(ctx, db, expectedPartialRevokes); err != nil {
 		t.Fatal(err)
 	}
 	if err := verifyEmptyMySQLDatabase(ctx, db); err != nil {
@@ -126,12 +135,20 @@ func TestOracleMySQL84M1(t *testing.T) {
 	if err := verifyAuthnAuditFoundation(ctx, db); err != nil {
 		t.Fatal(err)
 	}
+	if err := verifyOracleMySQL84Session(ctx, db, expectedPartialRevokes); err != nil {
+		t.Fatal(err)
+	}
 	inspectContext, inspectCancel = context.WithTimeout(context.Background(), 20*time.Second)
 	_, err = verifyPinnedMySQLContainer(inspectContext, dsn, containerID, &binding)
 	inspectCancel()
 	if err != nil {
 		t.Fatal(err)
 	}
+	mode := "OFF"
+	if expectedPartialRevokes == 1 {
+		mode = "ON"
+	}
+	t.Logf("formal Oracle MySQL 8.4 proof passed with partial_revokes=%s", mode)
 }
 
 func verifyPinnedMySQLContainer(ctx context.Context, dsn, containerID string, expected *dockerContainerBinding) (dockerContainerBinding, error) {
@@ -255,7 +272,7 @@ func verifyEmptyMySQLDatabase(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func verifyOracleMySQL84Session(ctx context.Context, db *sql.DB) error {
+func verifyOracleMySQL84Session(ctx context.Context, db *sql.DB, expectedPartialRevokes int) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return errors.New("reserving the MySQL proof connection failed")
@@ -263,12 +280,16 @@ func verifyOracleMySQL84Session(ctx context.Context, db *sql.DB) error {
 	defer conn.Close()
 
 	var version, versionComment string
-	if err := conn.QueryRowContext(ctx, `SELECT VERSION(), @@version_comment`).Scan(&version, &versionComment); err != nil {
+	var partialRevokes int
+	if err := conn.QueryRowContext(ctx, `SELECT VERSION(), @@version_comment, @@GLOBAL.partial_revokes`).Scan(&version, &versionComment, &partialRevokes); err != nil {
 		return errors.New("querying the MySQL server identity failed")
 	}
 	compatibility, err := migrate.ClassifyMySQLVersion(version, versionComment)
 	if err != nil || compatibility.Major != 8 || compatibility.Minor != 4 || compatibility.Tier != migrate.MySQLTierRecommended {
 		return errors.New("the server is not strictly Oracle MySQL 8.4.x")
+	}
+	if partialRevokes != expectedPartialRevokes {
+		return errors.New("the partial_revokes setting does not match the formal proof mode")
 	}
 
 	var variableName, secureTransport string
