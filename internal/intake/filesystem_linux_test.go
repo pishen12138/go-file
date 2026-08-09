@@ -5,6 +5,8 @@ package intake
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -186,6 +188,27 @@ func TestLinuxStagedMutationDuringCommitFailsClosed(t *testing.T) {
 	}
 	if store.committedCount() != 1 || !service.unavailable.Load() {
 		t.Fatalf("committed=%d unavailable=%v; want committed recovery state and fail-stop", store.committedCount(), service.unavailable.Load())
+	}
+}
+
+func TestLinuxSameSizeContentMutationFailsVerification(t *testing.T) {
+	original := []byte("original staged payload")
+	mutated := bytes.Repeat([]byte("x"), len(original))
+	path := filepath.Join(t.TempDir(), "staged")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	checksum := sha256.Sum256(original)
+	if err := os.WriteFile(path, mutated, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyPrivateFileContent(file, int64(len(original)), hex.EncodeToString(checksum[:])); !errors.Is(err, ErrVerification) {
+		t.Fatalf("verifyPrivateFileContent() error = %v; want ErrVerification", err)
 	}
 }
 

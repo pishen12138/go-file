@@ -885,6 +885,8 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 				postCommitErr = classified(ErrUnsafeStorage, "verify staged identity after commit", err)
 			} else if err := verifyRetainedPrivateArtifact(stagedFile, stagedGuard, reservation.ArtifactID); err != nil {
 				postCommitErr = classified(ErrUnsafeStorage, "verify staged artifact after commit", err)
+			} else if err := verifyPrivateFileContent(stagedFile, expected, checksum); err != nil {
+				postCommitErr = err
 			} else if err := verifyPrivateFileState(stagedFile, stagedState); err != nil {
 				postCommitErr = err
 			}
@@ -922,6 +924,9 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 				}
 				if err := verifyRetainedPrivateArtifact(stagedFile, stagedGuard, reservation.ArtifactID); err != nil {
 					return classified(ErrUnsafeStorage, "verify staged artifact after commit confirmation", err)
+				}
+				if err := verifyPrivateFileContent(stagedFile, expected, checksum); err != nil {
+					return err
 				}
 				return verifyPrivateFileState(stagedFile, stagedState)
 			})
@@ -2701,6 +2706,16 @@ func verifyOpenedPlacedFile(file *os.File, guard *privateArtifactGuard, artifact
 	if artifactIdentity == "" || identity.String() != artifactIdentity {
 		return fmt.Errorf("%w: staged native identity changed", ErrUnsafeStorage)
 	}
+	if err := verifyPrivateFileContent(file, expectedSize, expectedChecksum); err != nil {
+		return err
+	}
+	if err := syncVerifiedPrivateFile(file); err != nil {
+		return classified(ErrVerification, "sync staged file", err)
+	}
+	return nil
+}
+
+func verifyPrivateFileContent(file *os.File, expectedSize int64, expectedChecksum string) error {
 	info, err := file.Stat()
 	if err != nil {
 		return classified(ErrVerification, "inspect opened staged file", err)
@@ -2718,9 +2733,6 @@ func verifyOpenedPlacedFile(file *os.File, guard *privateArtifactGuard, artifact
 	}
 	if actualSize != expectedSize || hex.EncodeToString(hasher.Sum(nil)) != expectedChecksum {
 		return fmt.Errorf("%w: staged checksum or size changed", ErrVerification)
-	}
-	if err := syncVerifiedPrivateFile(file); err != nil {
-		return classified(ErrVerification, "sync staged file", err)
 	}
 	return nil
 }
