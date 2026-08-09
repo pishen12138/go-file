@@ -227,7 +227,7 @@ func secondManager(t *testing.T, environment testEnvironment) *Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager, err := New(Options{DB: db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: rand.Reader, PasswordHasher: hasher, Keys: environment.keys, BootstrapSecret: environment.secret})
+	manager, err := New(Options{DB: db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: rand.Reader, PasswordHasher: hasher, Keys: environment.keys, ShareHMACKey: environment.shareKey, BootstrapSecret: environment.secret})
 	if err != nil {
 		t.Fatal(err)
 	}

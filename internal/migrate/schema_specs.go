@@ -92,6 +92,27 @@ var expectedMySQLColumns = map[string][]mysqlColumnSpec{
 		mysqlColumn("reserved_bytes", "bigint unsigned", false), mysqlColumn("expires_at", "bigint", false), mysqlColumn("released_at", "bigint", true),
 		mysqlColumn("created_at", "bigint", false),
 	},
+	"m2_resources": {
+		mysqlColumn("id", "bigint", false), mysqlColumn("owner_id", "bigint", false), mysqlASCIIColumn("status", "enum('active','deleted')"),
+		mysqlColumn("deleted_at", "bigint", true), mysqlColumn("created_at", "bigint", false), mysqlColumn("updated_at", "bigint", false),
+	},
+	"m2_resource_shares": {
+		mysqlIdentityColumn("id"), mysqlColumn("resource_id", "bigint", false), mysqlColumn("creator_user_id", "bigint", false),
+		mysqlColumn("token_hmac", "binary(32)", false), mysqlASCIIColumn("key_id", "varchar(64)"), mysqlColumn("expires_at", "bigint", true),
+		mysqlColumn("revoked_at", "bigint", true), mysqlColumn("created_at", "bigint", false), mysqlColumn("updated_at", "bigint", false),
+	},
+}
+
+var expectedMySQLChecks = map[string]map[string][]string{
+	"m2_resources": {
+		"m2_resources_state_ck": {
+			`(status = 'active' AND deleted_at IS NULL) OR (status = 'deleted' AND deleted_at IS NOT NULL)`,
+			`((status = 'active') AND (deleted_at IS NULL)) OR ((status = 'deleted') AND (deleted_at IS NOT NULL))`,
+		},
+	},
+	"m2_resource_shares": {
+		"m2_resource_shares_key_id_ck": {`CHAR_LENGTH(key_id) BETWEEN 1 AND 64`},
+	},
 }
 
 type indexSpec struct {
@@ -110,6 +131,8 @@ var expectedMySQLIndexes = map[string][]indexSpec{
 	"m1_audit_events":       {{name: "PRIMARY", unique: true, columns: []string{"event_id"}}, {name: "m1_audit_events_hash_uq", unique: true, columns: []string{"event_hash"}}, {name: "m1_audit_events_actor_idx", columns: []string{"actor_user_id"}}, {name: "m1_audit_events_occurred_at_idx", columns: []string{"occurred_at"}}, {name: "m1_audit_events_recovery_idx", columns: []string{"target_type", "target_id", "action", "result"}}},
 	"m1_upload_intakes":     {{name: "PRIMARY", unique: true, columns: []string{"id"}}, {name: "m1_upload_intakes_lookup_id_uq", unique: true, columns: []string{"lookup_id"}}, {name: "m1_upload_intakes_storage_key_uq", unique: true, columns: []string{"storage_key"}}, {name: "m1_upload_intakes_artifact_id_uq", unique: true, columns: []string{"artifact_id"}}, {name: "m1_upload_intakes_user_id_idx", columns: []string{"user_id"}}, {name: "m1_upload_intakes_status_expiry_idx", columns: []string{"status", "expires_at"}}},
 	"m1_quota_reservations": {{name: "PRIMARY", unique: true, columns: []string{"id"}}, {name: "m1_quota_reservations_intake_uq", unique: true, columns: []string{"intake_id"}}, {name: "m1_quota_reservations_user_id_idx", columns: []string{"user_id"}}, {name: "m1_quota_reservations_expiry_idx", columns: []string{"expires_at", "released_at"}}},
+	"m2_resources":          {{name: "PRIMARY", unique: true, columns: []string{"id"}}, {name: "m2_resources_owner_status_id_idx", columns: []string{"owner_id", "status", "id"}}, {name: "m2_resources_status_id_idx", columns: []string{"status", "id"}}},
+	"m2_resource_shares":    {{name: "PRIMARY", unique: true, columns: []string{"id"}}, {name: "m2_resource_shares_token_hmac_uq", unique: true, columns: []string{"token_hmac"}}, {name: "m2_resource_shares_resource_id_idx", columns: []string{"resource_id", "id"}}, {name: "m2_resource_shares_creator_id_idx", columns: []string{"creator_user_id", "id"}}, {name: "m2_resource_shares_expiry_revoked_idx", columns: []string{"expires_at", "revoked_at"}}},
 }
 
 var expectedSQLiteIndexes = map[string][]indexSpec{
@@ -117,10 +140,12 @@ var expectedSQLiteIndexes = map[string][]indexSpec{
 	"schema_migration_lock": {},
 	"m1_install_state":      {},
 	"m1_users":              {{unique: true, columns: []string{"username"}}},
-	"m1_sessions":           {{unique: true, columns: []string{"lookup_id"}}, {columns: []string{"user_id"}}, {columns: []string{"idle_expires_at", "absolute_expires_at"}}},
-	"m1_api_tokens":         {{unique: true, columns: []string{"lookup_id"}}, {columns: []string{"user_id"}}, {columns: []string{"expires_at"}}},
+	"m1_sessions":           {{unique: true, columns: []string{"lookup_id"}}, {name: "m1_sessions_user_id_idx", columns: []string{"user_id"}}, {name: "m1_sessions_expiry_idx", columns: []string{"idle_expires_at", "absolute_expires_at"}}},
+	"m1_api_tokens":         {{unique: true, columns: []string{"lookup_id"}}, {name: "m1_api_tokens_user_id_idx", columns: []string{"user_id"}}, {name: "m1_api_tokens_expires_at_idx", columns: []string{"expires_at"}}},
 	"m1_audit_head":         {},
-	"m1_audit_events":       {{unique: true, columns: []string{"event_hash"}}, {columns: []string{"actor_user_id"}}, {columns: []string{"occurred_at"}}, {columns: []string{"target_type", "target_id", "action", "result"}}},
-	"m1_upload_intakes":     {{unique: true, columns: []string{"lookup_id"}}, {unique: true, columns: []string{"storage_key"}}, {unique: true, columns: []string{"artifact_id"}}, {columns: []string{"user_id"}}, {columns: []string{"status", "expires_at"}}},
-	"m1_quota_reservations": {{unique: true, columns: []string{"intake_id"}}, {columns: []string{"user_id"}}, {columns: []string{"expires_at", "released_at"}}},
+	"m1_audit_events":       {{unique: true, columns: []string{"event_hash"}}, {name: "m1_audit_events_actor_idx", columns: []string{"actor_user_id"}}, {name: "m1_audit_events_occurred_at_idx", columns: []string{"occurred_at"}}, {name: "m1_audit_events_recovery_idx", columns: []string{"target_type", "target_id", "action", "result"}}},
+	"m1_upload_intakes":     {{unique: true, columns: []string{"lookup_id"}}, {unique: true, columns: []string{"storage_key"}}, {unique: true, columns: []string{"artifact_id"}}, {name: "m1_upload_intakes_user_id_idx", columns: []string{"user_id"}}, {name: "m1_upload_intakes_status_expiry_idx", columns: []string{"status", "expires_at"}}},
+	"m1_quota_reservations": {{unique: true, columns: []string{"intake_id"}}, {name: "m1_quota_reservations_user_id_idx", columns: []string{"user_id"}}, {name: "m1_quota_reservations_expiry_idx", columns: []string{"expires_at", "released_at"}}},
+	"m2_resources":          {{name: "m2_resources_owner_status_id_idx", columns: []string{"owner_id", "status", "id"}}, {name: "m2_resources_status_id_idx", columns: []string{"status", "id"}}},
+	"m2_resource_shares":    {{unique: true, columns: []string{"token_hmac"}}, {name: "m2_resource_shares_resource_id_idx", columns: []string{"resource_id", "id"}}, {name: "m2_resource_shares_creator_id_idx", columns: []string{"creator_user_id", "id"}}, {name: "m2_resource_shares_expiry_revoked_idx", columns: []string{"expires_at", "revoked_at"}}},
 }

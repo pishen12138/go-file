@@ -1,0 +1,2 @@
+source_atom_id,source_artifact_sha256,source_locator,source_clause_sha256,disposition,requirement_clause_id,origin_kind,source_priority,target_priority,status
+UNAVAILABLE_SOURCE_BYTES,NOT_BOUND,NOT_BOUND,NOT_BOUND,BLOCKED,none,SOURCE_UNAVAILABLE,NOT_BOUND,NOT_BOUND,NOT_BOUND_BLOCKING

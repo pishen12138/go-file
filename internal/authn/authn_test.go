@@ -43,12 +43,13 @@ func (clock *lockedClock) Set(value time.Time) {
 }
 
 type testEnvironment struct {
-	db      *sql.DB
-	dsn     string
-	manager *Manager
-	clock   *lockedClock
-	keys    KeySet
-	secret  []byte
+	db       *sql.DB
+	dsn      string
+	manager  *Manager
+	clock    *lockedClock
+	keys     KeySet
+	shareKey []byte
+	secret   []byte
 }
 
 func newTestEnvironment(t *testing.T, connections int) testEnvironment {
@@ -75,16 +76,21 @@ func newTestEnvironment(t *testing.T, connections int) testEnvironment {
 		Audit:    HMACKey{ID: "audit-2026", Material: bytes.Repeat([]byte{0x33}, 32)},
 		CSRF:     HMACKey{ID: "csrf-2026", Material: bytes.Repeat([]byte{0x44}, 32)},
 	}
+	shareKey := bytes.Repeat([]byte{0x66}, 32)
 	secret := bytes.Repeat([]byte{0x5a}, 32)
-	manager, err := New(Options{DB: db, Dialect: migrate.SQLite, Clock: clock.Now, Random: rand.Reader, PasswordHasher: hasher, Keys: keys, BootstrapSecret: secret})
+	manager, err := New(Options{DB: db, Dialect: migrate.SQLite, Clock: clock.Now, Random: rand.Reader, PasswordHasher: hasher, Keys: keys, ShareHMACKey: shareKey, BootstrapSecret: secret})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	return testEnvironment{db: db, dsn: dsn, manager: manager, clock: clock, keys: keys, secret: secret}
+	return testEnvironment{db: db, dsn: dsn, manager: manager, clock: clock, keys: keys, shareKey: shareKey, secret: secret}
 }
 
 func requestAudit(source Source) AuditMetadata {
 	return AuditMetadata{RequestID: "0123456789abcdef0123456789abcdef", Source: source}
+}
+
+func maintenanceOptions(environment testEnvironment) MaintenanceOptions {
+	return MaintenanceOptions{DB: environment.db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Keys: environment.keys, ShareHMACKey: environment.shareKey}
 }
 
 func bootstrapAdmin(t *testing.T, environment testEnvironment) User {
@@ -113,17 +119,22 @@ func beginAndLogin(t *testing.T, environment testEnvironment, username string, p
 func addUser(t *testing.T, environment testEnvironment, username, role string) (User, []byte) {
 	t.Helper()
 	value := []byte(username + " secure password")
-	hash, err := environment.manager.password.Hash(context.Background(), value)
+	adminSession := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	user, err := environment.manager.CreateUser(context.Background(), adminSession.Session.Actor, CreateUserRequest{Username: username, Password: value, Audit: requestAudit(SourceWeb)})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("CreateUser(%q) error = %v", username, err)
 	}
-	now := environment.clock.Now().UnixMicro()
-	result, err := environment.db.Exec(`INSERT INTO m1_users (username, password_hash, reset_required, role, status, auth_version, created_at, updated_at) VALUES (?, ?, 0, ?, 'active', 1, ?, ?)`, username, []byte(hash), role, now, now)
-	if err != nil {
-		t.Fatal(err)
+	if role == RoleAdmin {
+		if _, err := environment.manager.SetUserRole(context.Background(), adminSession.Session.Actor, SetUserRoleRequest{UserID: user.ID, Role: RoleAdmin, Audit: requestAudit(SourceWeb)}); err != nil {
+			t.Fatalf("SetUserRole(%q) error = %v", username, err)
+		}
+		user.Role = RoleAdmin
+		user.AuthVersion++
+		user.UpdatedAt = environment.clock.Now()
+	} else if role != RoleUser {
+		t.Fatalf("unsupported test user role %q", role)
 	}
-	id, _ := result.LastInsertId()
-	return User{ID: id, Username: username, Role: role, Status: "active", AuthVersion: 1}, value
+	return user, value
 }
 
 func createToken(t *testing.T, environment testEnvironment, actor Actor, name string, scopes []Scope, expiry *time.Time) TokenCredentials {
@@ -211,7 +222,7 @@ func TestBootstrapConsoleNetworkConcurrencyAndRestart(t *testing.T) {
 		environment := newTestEnvironment(t, 2)
 		bootstrapAdmin(t, environment)
 		hasher, _ := password.New(password.Options{Rand: rand.Reader})
-		restarted, err := New(Options{DB: environment.db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: rand.Reader, PasswordHasher: hasher, Keys: environment.keys, BootstrapSecret: environment.secret})
+		restarted, err := New(Options{DB: environment.db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: rand.Reader, PasswordHasher: hasher, Keys: environment.keys, ShareHMACKey: environment.shareKey, BootstrapSecret: environment.secret})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -222,7 +233,7 @@ func TestBootstrapConsoleNetworkConcurrencyAndRestart(t *testing.T) {
 	})
 }
 
-func TestBootstrapDenialsFormAValidPreinstallAuditChain(t *testing.T) {
+func TestBootstrapDenialsDoNotCreatePreinstallAuthority(t *testing.T) {
 	environment := newTestEnvironment(t, 2)
 	request := BootstrapNetworkRequest{BootstrapRequest: BootstrapRequest{Username: "admin", Password: testPassword, Audit: requestAudit(SourceWeb)}}
 	for _, secret := range [][]byte{nil, bytes.Repeat([]byte{0x7b}, 32)} {
@@ -231,26 +242,26 @@ func TestBootstrapDenialsFormAValidPreinstallAuditChain(t *testing.T) {
 			t.Fatalf("BootstrapNetwork(wrong secret) error = %v", err)
 		}
 	}
-	if count, err := environment.manager.VerifyAuditChain(context.Background()); err != nil || count != 2 {
-		t.Fatalf("VerifyAuditChain(preinstall) = %d, %v; want 2, nil", count, err)
+	if count, err := environment.manager.VerifyAuditChain(context.Background()); err != nil || count != 0 {
+		t.Fatalf("VerifyAuditChain(preinstall) = %d, %v; want 0, nil", count, err)
 	}
 	restarted := secondManager(t, environment)
-	if count, err := restarted.VerifyAuditChain(context.Background()); err != nil || count != 2 {
-		t.Fatalf("restarted VerifyAuditChain(preinstall) = %d, %v", count, err)
+	if count, err := restarted.VerifyAuditChain(context.Background()); err != nil || count != 0 {
+		t.Fatalf("restarted VerifyAuditChain(preinstall) = %d, %v; want 0, nil", count, err)
 	}
 	request.Secret = environment.secret
 	if _, err := environment.manager.BootstrapNetwork(context.Background(), request); err != nil {
 		t.Fatalf("BootstrapNetwork(correct secret) error = %v", err)
 	}
-	if count, err := environment.manager.VerifyAuditChain(context.Background()); err != nil || count != 3 {
-		t.Fatalf("VerifyAuditChain(installed) = %d, %v; want 3, nil", count, err)
+	if count, err := environment.manager.VerifyAuditChain(context.Background()); err != nil || count != 1 {
+		t.Fatalf("VerifyAuditChain(installed) = %d, %v; want 1, nil", count, err)
 	}
 	var bootstraps, denials int64
 	if err := environment.db.QueryRow(`SELECT SUM(action = 'install.bootstrap'), SUM(action = 'auth.denied') FROM m1_audit_events`).Scan(&bootstraps, &denials); err != nil {
 		t.Fatal(err)
 	}
-	if bootstraps != 1 || denials != 2 {
-		t.Fatalf("bootstrap/denial events = %d/%d, want 1/2", bootstraps, denials)
+	if bootstraps != 1 || denials != 0 {
+		t.Fatalf("bootstrap/denial events = %d/%d, want 1/0", bootstraps, denials)
 	}
 }
 
@@ -280,7 +291,7 @@ func TestChangePasswordAtomicallyRotatesSession(t *testing.T) {
 		t.Fatalf("replacement session error = %v", err)
 	}
 	beginAndLogin(t, environment, "admin", newPassword, SourceWeb)
-	for action, want := range map[string]int64{"user.password.change": 1, "session.rotate": 1} {
+	for action, want := range map[string]int64{"user.password.change": 1, "session.reissue": 1} {
 		var count int64
 		if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = ?`, action).Scan(&count); err != nil || count != want {
 			t.Fatalf("%s audit count = %d, %v; want %d", action, count, err, want)
@@ -331,28 +342,13 @@ func TestPreAuthLoginFixationCSRFAndDeniedAudit(t *testing.T) {
 			t.Fatalf("denied login error = %v", err)
 		}
 	}
-	rows, err := environment.db.Query(`SELECT target_id, reason FROM m1_audit_events WHERE action = 'auth.denied' AND target_type = 'login' ORDER BY event_id DESC LIMIT 2`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	count := 0
-	for rows.Next() {
-		var pseudonym, reason string
-		if err := rows.Scan(&pseudonym, &reason); err != nil {
-			t.Fatal(err)
-		}
-		if len(pseudonym) != 64 || strings.Contains(pseudonym, "admin") || strings.Contains(pseudonym, "missing") || reason != "credentials_rejected" {
-			t.Fatalf("unsafe denied event: pseudonym=%q reason=%q", pseudonym, reason)
-		}
-		count++
-	}
-	if count != 2 {
-		t.Fatalf("denied event count = %d", count)
+	var denied int64
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'auth.denied'`).Scan(&denied); err != nil || denied != 0 {
+		t.Fatalf("auth.denied count = %d, %v; want 0", denied, err)
 	}
 }
 
-func TestDeniedLoginAuditFailureIsDeterministic(t *testing.T) {
+func TestDeniedLoginDoesNotDependOnDurableAuditAppend(t *testing.T) {
 	environment := newTestEnvironment(t, 2)
 	bootstrapAdmin(t, environment)
 	metadata := requestAudit(SourceWeb)
@@ -361,25 +357,93 @@ func TestDeniedLoginAuditFailureIsDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := environment.manager.Login(context.Background(), LoginRequest{Username: "admin", Password: []byte("wrong password"), PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: metadata})
-	if !errors.Is(err, ErrAudit) {
-		t.Fatalf("Login() error = %v, want ErrAudit", err)
+	if !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Login() error = %v, want ErrInvalidCredentials", err)
 	}
-	if err := environment.manager.VerifyPreAuthCSRF(context.Background(), preauth.Cookie.Value, preauth.CSRFToken); err != nil {
-		t.Fatalf("preauth was consumed despite audit rollback: %v", err)
+	if err := environment.manager.VerifyPreAuthCSRF(context.Background(), preauth.Cookie.Value, preauth.CSRFToken); !errors.Is(err, ErrCSRF) {
+		t.Fatalf("denied login did not consume preauth: %v", err)
 	}
 }
 
-func TestDeniedSessionAndTokenAuditFailureIsDeterministic(t *testing.T) {
+func TestAuthenticationDenialSinkIsBoundedAndNonAuthoritative(t *testing.T) {
 	environment := newTestEnvironment(t, 2)
 	bootstrapAdmin(t, environment)
+	var denials []AuthenticationDenialRequest
+	environment.manager.denialSink = func(request AuthenticationDenialRequest) {
+		denials = append(denials, request)
+	}
+	before := tableRowCount(t, environment.db, "m1_audit_events")
+	request := AuthenticationDenialRequest{Method: AuthMethodSession, Reason: "credentials_missing", Audit: requestAudit(SourceWeb)}
+	for attempt := 0; attempt < 10; attempt++ {
+		if err := environment.manager.RecordAuthenticationDenial(context.Background(), request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(denials) != 1 {
+		t.Fatalf("sampled denial count = %d, want 1", len(denials))
+	}
+	environment.clock.Set(environment.clock.Now().Add(denialSinkInterval))
+	if err := environment.manager.RecordAuthenticationDenial(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	if len(denials) != 2 {
+		t.Fatalf("denial count after interval = %d, want 2", len(denials))
+	}
+	if after := tableRowCount(t, environment.db, "m1_audit_events"); after != before {
+		t.Fatalf("audit event count changed from %d to %d", before, after)
+	}
+	environment.manager.denialSink = func(AuthenticationDenialRequest) { panic("sink failure") }
+	environment.clock.Set(environment.clock.Now().Add(denialSinkInterval))
+	if err := environment.manager.RecordAuthenticationDenial(context.Background(), request); err != nil {
+		t.Fatalf("panicking denial sink escaped: %v", err)
+	}
+}
+
+func TestUntrustedSessionAndTokenDenialsDoNotWriteAudit(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	bootstrapAdmin(t, environment)
+	before := tableRowCount(t, environment.db, "m1_audit_events")
 	if _, err := environment.db.Exec(`CREATE TRIGGER reject_denied_auth BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'auth.denied' BEGIN SELECT RAISE(ABORT, 'reject'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := environment.manager.AuthenticateSession(context.Background(), "malformed", requestAudit(SourceWeb)); !errors.Is(err, ErrAudit) {
-		t.Fatalf("AuthenticateSession() error = %v, want ErrAudit", err)
+	if _, err := environment.manager.AuthenticateSession(context.Background(), "malformed", requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("AuthenticateSession() error = %v, want ErrUnauthenticated", err)
 	}
-	if _, err := environment.manager.AuthenticateToken(context.Background(), "malformed", requestAudit(SourceAPI)); !errors.Is(err, ErrAudit) {
-		t.Fatalf("AuthenticateToken() error = %v, want ErrAudit", err)
+	if _, err := environment.manager.AuthenticateToken(context.Background(), "malformed", requestAudit(SourceAPI)); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("AuthenticateToken() error = %v, want ErrUnauthenticated", err)
+	}
+	if after := tableRowCount(t, environment.db, "m1_audit_events"); after != before {
+		t.Fatalf("audit event count changed from %d to %d", before, after)
+	}
+}
+
+func TestPasswordVerifierIsNotUsedBeforeAuthorityAuthentication(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	owner := bootstrapAdmin(t, environment)
+	preauth, err := environment.manager.BeginLogin(context.Background(), requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.db.Exec(`UPDATE m1_users SET password_hash = ? WHERE id = ?`, []byte(`$argon2id$v=19$m=262144,t=10,p=16$MDEyMzQ1Njc4OWFiY2RlZg$MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY`), owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < cap(environment.manager.loginSlots); index++ {
+		environment.manager.loginSlots <- struct{}{}
+	}
+	defer func() {
+		for index := 0; index < cap(environment.manager.loginSlots); index++ {
+			<-environment.manager.loginSlots
+		}
+	}()
+	_, err = environment.manager.Login(context.Background(), LoginRequest{
+		Username: owner.Username, Password: testPassword, PreAuthCookie: preauth.Cookie.Value,
+		PreAuthCSRF: preauth.CSRFToken, Audit: requestAudit(SourceWeb),
+	})
+	if !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("Login(tampered verifier with full KDF slots) error = %v, want ErrAuditIntegrity", err)
+	}
+	if err := environment.manager.VerifyPreAuthCSRF(context.Background(), preauth.Cookie.Value, preauth.CSRFToken); err != nil {
+		t.Fatalf("authority rejection consumed pre-auth state: %v", err)
 	}
 }
 
@@ -450,6 +514,7 @@ func TestLoginRehashHMACOnlyAndStrictTokenState(t *testing.T) {
 	if _, err := environment.db.Exec(`UPDATE m1_users SET password_hash = ? WHERE id = ?`, legacy, user.ID); err != nil {
 		t.Fatal(err)
 	}
+	rewriteBootstrapAuthority(t, environment, user.ID)
 	credentials := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
 	var passwordHash string
 	if err := environment.db.QueryRow(`SELECT password_hash FROM m1_users WHERE id = ?`, user.ID).Scan(&passwordHash); err != nil || !strings.HasPrefix(passwordHash, "$argon2id$") {
@@ -553,13 +618,71 @@ func TestUserRoleAndStatusFailClosed(t *testing.T) {
 			if _, err := environment.db.Exec(statement, test.value, user.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := environment.manager.AuthenticateSession(context.Background(), session.Cookie.Value, requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
-				t.Fatalf("AuthenticateSession() error = %v, want ErrUnauthenticated", err)
+			if _, err := environment.manager.AuthenticateSession(context.Background(), session.Cookie.Value, requestAudit(SourceWeb)); !errors.Is(err, ErrAuditIntegrity) {
+				t.Fatalf("AuthenticateSession() error = %v, want ErrAuditIntegrity", err)
 			}
-			if _, err := environment.manager.AuthenticateToken(context.Background(), token.Token, requestAudit(SourceAPI), ScopeUpload); !errors.Is(err, ErrUnauthenticated) {
-				t.Fatalf("AuthenticateToken() error = %v, want ErrUnauthenticated", err)
+			if _, err := environment.manager.AuthenticateToken(context.Background(), token.Token, requestAudit(SourceAPI), ScopeUpload); !errors.Is(err, ErrAuditIntegrity) {
+				t.Fatalf("AuthenticateToken() error = %v, want ErrAuditIntegrity", err)
 			}
 		})
+	}
+}
+
+func TestManagerAndMaintenanceCloseEraseOwnedSecrets(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	managerMaterials := [][]byte{
+		environment.manager.keys.Sessions.Material,
+		environment.manager.keys.Tokens.Material,
+		environment.manager.keys.Audit.Material,
+		environment.manager.keys.CSRF.Material,
+		environment.manager.shareHMACKey,
+		environment.manager.bootstrapMAC,
+		environment.manager.dummyHash,
+	}
+	if err := environment.manager.Close(); err != nil {
+		t.Fatalf("Manager.Close() error = %v", err)
+	}
+	if err := environment.manager.Close(); err != nil {
+		t.Fatalf("second Manager.Close() error = %v", err)
+	}
+	for index, material := range managerMaterials {
+		if !allZero(material) {
+			t.Fatalf("Manager secret %d was not erased", index)
+		}
+	}
+	if environment.manager.keys.Sessions.Material != nil || environment.manager.keys.Tokens.Material != nil ||
+		environment.manager.keys.Audit.Material != nil || environment.manager.keys.CSRF.Material != nil ||
+		environment.manager.shareHMACKey != nil || environment.manager.bootstrapMAC != nil || environment.manager.dummyHash != nil ||
+		!environment.manager.bootstrapConsumed {
+		t.Fatal("Manager retained secret state after Close")
+	}
+
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	maintenanceMaterials := [][]byte{
+		maintenance.manager.keys.Sessions.Material,
+		maintenance.manager.keys.Tokens.Material,
+		maintenance.manager.keys.Audit.Material,
+		maintenance.manager.keys.CSRF.Material,
+		maintenance.manager.shareHMACKey,
+	}
+	maintenance.verified = true
+	maintenance.restoreStarted = true
+	if err := maintenance.Close(); err != nil {
+		t.Fatalf("Maintenance.Close() error = %v", err)
+	}
+	if err := maintenance.Close(); err != nil {
+		t.Fatalf("second Maintenance.Close() error = %v", err)
+	}
+	for index, material := range maintenanceMaterials {
+		if !allZero(material) {
+			t.Fatalf("Maintenance secret %d was not erased", index)
+		}
+	}
+	if maintenance.verified || maintenance.restoreStarted {
+		t.Fatal("Maintenance retained verification state after Close")
 	}
 }
 

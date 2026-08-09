@@ -1,6 +1,7 @@
 package startup
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -57,6 +58,7 @@ type Config struct {
 	TrustedProxyCIDRs []string
 
 	Keys            authn.KeySet
+	ShareHMACKey    []byte
 	BootstrapSecret []byte
 	MaxUploadBytes  int64
 	SessionIdle     time.Duration
@@ -68,6 +70,7 @@ type Config struct {
 // consumers.
 type Dependencies struct {
 	Random      io.Reader
+	Input       io.Reader
 	Clock       func() time.Time
 	Listen      func(network, address string) (net.Listener, error)
 	LoadKeyPair func(certFile, keyFile string) (tls.Certificate, error)
@@ -79,6 +82,7 @@ func SystemDependencies() Dependencies {
 	warningLogger := log.New(os.Stderr, "", 0)
 	return Dependencies{
 		Random:      rand.Reader,
+		Input:       os.Stdin,
 		Clock:       time.Now,
 		Listen:      net.Listen,
 		LoadKeyPair: tls.LoadX509KeyPair,
@@ -174,6 +178,41 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		}
 	}()
 
+	preflight, err := inspectMigrationPreflight(ctx, db, config.DatabaseDialect)
+	if err != nil {
+		return nil, startupFailure("authenticate database before migration", err)
+	}
+	var authorityPhase *authn.Maintenance
+	if preflight.pristine {
+		if len(config.BootstrapSecret) != 32 {
+			return nil, startupFailure("validate bootstrap policy", ErrBootstrapRequired)
+		}
+	} else {
+		installed, err := inspectInstallation(ctx, db)
+		if err != nil {
+			return nil, startupFailure("inspect pre-migration installation state", err)
+		}
+		if installed && len(config.BootstrapSecret) != 0 {
+			return nil, startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
+		}
+		if !installed && len(config.BootstrapSecret) != 32 {
+			return nil, startupFailure("validate bootstrap policy", ErrBootstrapRequired)
+		}
+		if !preflight.current || !installed {
+			authorityPhase, err = authn.NewMaintenance(authn.MaintenanceOptions{
+				DB: db, Dialect: config.DatabaseDialect, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey,
+				SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+			})
+			if err != nil {
+				return nil, startupFailure("construct pre-migration audit verifier", err)
+			}
+			defer authorityPhase.Close()
+			if err := authorityPhase.VerifyRestoreComplete(ctx); err != nil {
+				return nil, startupFailure("verify pre-migration audit chain", err)
+			}
+		}
+	}
+
 	if err := ApplyMigrations(ctx, db, config.DatabaseDialect); err != nil {
 		return nil, startupFailure("apply checked migrations", err)
 	}
@@ -194,6 +233,11 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		if len(config.BootstrapSecret) != 0 {
 			return nil, startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
 		}
+		if authorityPhase != nil {
+			if err := authorityPhase.ReconcileLegacyResources(ctx); err != nil {
+				return nil, startupFailure("reconcile authenticated projections", err)
+			}
+		}
 	} else if len(config.BootstrapSecret) != 32 {
 		return nil, startupFailure("validate bootstrap policy", ErrBootstrapRequired)
 	}
@@ -204,26 +248,39 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		return nil, startupFailure("construct password hasher", err)
 	}
 	bootstrapSecret := append([]byte(nil), config.BootstrapSecret...)
+	var denialSink func(authn.AuthenticationDenialRequest)
+	if dependencies.Warn != nil {
+		denialSink = func(event authn.AuthenticationDenialRequest) {
+			dependencies.Warn(fmt.Sprintf("authentication denial method=%s reason=%s source=%s request_id=%s", event.Method, event.Reason, event.Audit.Source, event.Audit.RequestID))
+		}
+	}
 	manager, err := authn.New(authn.Options{
-		DB:              db,
-		Dialect:         config.DatabaseDialect,
-		Clock:           dependencies.Clock,
-		Random:          sharedRandom,
-		PasswordHasher:  hasher,
-		Keys:            config.Keys,
-		BootstrapSecret: bootstrapSecret,
-		SessionIdle:     config.SessionIdle,
-		SessionAbsolute: config.SessionAbsolute,
+		DB:                       db,
+		Dialect:                  config.DatabaseDialect,
+		Clock:                    dependencies.Clock,
+		Random:                   sharedRandom,
+		PasswordHasher:           hasher,
+		Keys:                     config.Keys,
+		ShareHMACKey:             config.ShareHMACKey,
+		BootstrapSecret:          bootstrapSecret,
+		AuthenticationDenialSink: denialSink,
+		SessionIdle:              config.SessionIdle,
+		SessionAbsolute:          config.SessionAbsolute,
 	})
 	eraseBytes(bootstrapSecret)
 	if err != nil {
 		return nil, startupFailure("construct authentication manager", err)
 	}
-	if _, err := manager.EnsureInstallState(ctx); err != nil {
-		return nil, startupFailure("ensure installation state", err)
-	}
-	if _, err := manager.VerifyAuditChain(ctx); err != nil {
-		return nil, startupFailure("verify audit chain", err)
+	closeManager := true
+	defer func() {
+		if closeManager {
+			_ = manager.Close()
+		}
+	}()
+	if !installed {
+		if _, err := manager.EnsureInstallState(ctx); err != nil {
+			return nil, startupFailure("ensure installation state", err)
+		}
 	}
 
 	intakeService, err := intake.New(
@@ -246,6 +303,9 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	if err := intakeService.ReconcileStartup(ctx); err != nil {
 		return nil, startupFailure("reconcile private intake", err)
 	}
+	if err := manager.ReconcileResources(ctx); err != nil {
+		return nil, startupFailure("reconcile committed resources", err)
+	}
 	origin, err := httpsecurity.NewOriginValidator(config.ExpectedOrigin)
 	if err != nil {
 		return nil, startupFailure("construct origin policy", err)
@@ -258,6 +318,14 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	if err != nil {
 		return nil, startupFailure("construct proxy policy", err)
 	}
+	ready := func(requestContext context.Context) error {
+		checkContext, cancel := context.WithTimeout(requestContext, 3*time.Second)
+		defer cancel()
+		if err := db.PingContext(checkContext); err != nil {
+			return err
+		}
+		return intakeService.CheckReady(checkContext)
+	}
 	handler, err := secureapp.New(secureapp.Options{
 		Auth:                  manager,
 		Intake:                intakeService,
@@ -267,6 +335,8 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		Clock:                 dependencies.Clock,
 		RequestIDRandom:       sharedRandom,
 		MaxUploadBytes:        config.MaxUploadBytes,
+		PublicOrigin:          config.ExpectedOrigin,
+		Ready:                 ready,
 	})
 	if err != nil {
 		return nil, startupFailure("construct secure application", err)
@@ -306,12 +376,14 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	closeDB = false
 	closeDatabaseLease = false
 	closeIntake = false
+	closeManager = false
 	return &Runtime{
 		Server:        server,
 		listener:      newOnceListener(listener),
 		db:            db,
 		databaseLease: databaseLease,
 		intake:        intakeService,
+		authority:     manager,
 		requests:      requests,
 		direct:        config.Mode == DirectMode,
 		drainTimeout:  requestDrainTimeout,
@@ -333,6 +405,20 @@ func validateConfig(config Config) error {
 	}
 	if config.SessionIdle < time.Second || config.SessionIdle > authn.SessionIdleLifetime || config.SessionAbsolute < time.Second || config.SessionAbsolute > authn.SessionAbsoluteLifetime || config.SessionIdle > config.SessionAbsolute {
 		return fmt.Errorf("%w: session lifetimes", ErrInvalidStartupConfig)
+	}
+	if len(config.ShareHMACKey) != 32 || allZeroBytes(config.ShareHMACKey) {
+		return fmt.Errorf("%w: share HMAC key", ErrInvalidStartupConfig)
+	}
+	for _, material := range [][]byte{
+		config.Keys.Sessions.Material,
+		config.Keys.Tokens.Material,
+		config.Keys.Audit.Material,
+		config.Keys.CSRF.Material,
+		config.BootstrapSecret,
+	} {
+		if bytes.Equal(config.ShareHMACKey, material) {
+			return fmt.Errorf("%w: share HMAC key must be dedicated", ErrInvalidStartupConfig)
+		}
 	}
 	if config.DatabaseDialect == migrate.MySQL {
 		if !filepath.IsAbs(config.MySQLCAFile) {

@@ -6,8 +6,8 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -42,6 +42,7 @@ var auditReasonCodes = map[string]bool{
 	"credentials_revoked":                  true,
 	"credentials_rejected":                 true,
 	"credential_rejected":                  true,
+	"credential_expired":                   true,
 	"current_session_revoked":              true,
 	"expected_size_required":               true,
 	"file_too_large":                       true,
@@ -52,15 +53,38 @@ var auditReasonCodes = map[string]bool{
 	"interrupted_upload_rolled_back":       true,
 	"password_verified":                    true,
 	"password_changed_credentials_revoked": true,
+	"password_verifier_rehashed":           true,
 	"password_reset_required":              true,
 	"parser_limit":                         true,
 	"payload_io":                           true,
 	"placement_failure":                    true,
+	"preauth_consumed":                     true,
+	"preauth_created":                      true,
+	"preauth_deleted":                      true,
+	"preauth_expired":                      true,
 	"preauth_rejected":                     true,
 	"query_shape_probe":                    true,
 	"request_failed":                       true,
+	"resource_created":                     true,
+	"resource_adopted":                     true,
+	"resource_deleted":                     true,
+	"resource_projection_authenticated":    true,
+	"restored_artifact_rebound":            true,
+	"restored_artifact_rebind_prepared":    true,
+	"restored_credentials_invalidated":     true,
+	"restored_operation_started":           true,
+	"legacy_share_disabled":                true,
+	"legacy_authority_sealed":              true,
+	"legacy_user_authority_sealed":         true,
+	"share_created":                        true,
+	"share_expired":                        true,
+	"share_revoked":                        true,
 	"store_failure":                        true,
 	"session_credential_rotated":           true,
+	"session_credential_reissued":          true,
+	"session_lifetime_policy_tightened":    true,
+	"session_use_recorded":                 true,
+	"token_use_recorded":                   true,
 	"size_mismatch":                        true,
 	"scope_rejected":                       true,
 	"type_mismatch":                        true,
@@ -134,6 +158,9 @@ func (m *Manager) appendActorAudit(ctx context.Context, actor Actor, metadata Au
 }
 
 func (m *Manager) appendAuditTx(ctx context.Context, tx *sql.Tx, now time.Time, record auditRecord) error {
+	if err := m.lockAuditAppendTx(ctx, tx); err != nil {
+		return err
+	}
 	var lastID int64
 	var previousHash, anchor []byte
 	var installed sql.NullInt64
@@ -184,6 +211,24 @@ func (m *Manager) appendAuditTx(ctx context.Context, tx *sql.Tx, now time.Time, 
 	return nil
 }
 
+// lockAuditAppendTx keeps MySQL audit writers on the same install-before-head
+// lock prefix used by complete online authority verification.
+func (m *Manager) lockAuditAppendTx(ctx context.Context, tx *sql.Tx) error {
+	if m.dialect != migrate.MySQL {
+		return nil
+	}
+	for _, query := range []string{
+		`SELECT id FROM m1_install_state WHERE id = 1 FOR UPDATE`,
+		`SELECT id FROM m1_audit_head WHERE id = 1 FOR UPDATE`,
+	} {
+		var id int64
+		if err := tx.QueryRowContext(ctx, query).Scan(&id); err != nil || id != 1 {
+			return ErrAuditIntegrity
+		}
+	}
+	return nil
+}
+
 func (m *Manager) verifyAuditAppendTailTx(ctx context.Context, tx *sql.Tx, headID int64, headHash []byte, installed bool, record auditRecord) error {
 	if headID == 0 {
 		if !allZero(headHash) || record.Event.Action != "install.bootstrap" && !preinstallBootstrapDenial(record) {
@@ -204,11 +249,18 @@ func (m *Manager) verifyAuditAppendTailTx(ctx context.Context, tx *sql.Tx, headI
 	}
 
 	row := tx.QueryRowContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE event_id = ?`, headID)
-	eventID, _, eventHash, err := m.verifyAuditEventRow(row)
+	eventID, _, eventHash, headRecord, err := m.verifyStoredAuditEventRow(row)
 	if err != nil {
 		return err
 	}
 	if eventID != headID || subtle.ConstantTimeCompare(eventHash, headHash) != 1 {
+		return ErrAuditIntegrity
+	}
+	if headRecord.Event.Action == "upload.restore_rebind.prepare" {
+		if !restoreAuditPair(headRecord, headID, record) {
+			return ErrAuditIntegrity
+		}
+	} else if record.Event.Action == "upload.restore_rebind" {
 		return ErrAuditIntegrity
 	}
 	if !installed {
@@ -354,36 +406,131 @@ func validateAuditSchema(record auditRecord) error {
 	switch event.Action {
 	case "install.bootstrap":
 		userID, targetOK := auditPositiveDecimal(event.TargetID)
-		username, usernameOK := auditStringField(event.After, "username")
-		role, roleOK := auditStringField(event.After, "role")
-		status, statusOK := auditStringField(event.After, "status")
+		keySetBinding, keySetOK := auditStringField(event.After, "key_set_binding")
+		stateValue := make(map[string]interface{}, len(event.After)-1)
+		for name, value := range event.After {
+			if name != "key_set_binding" {
+				stateValue[name] = value
+			}
+		}
+		state, stateOK := readUserAuditState(userID, stateValue)
 		valid = event.TargetType == "user" && event.Result == "success" && event.Reason == "initial_administrator_created" &&
 			record.AuthMethod == AuthMethodBootstrap && record.ActorUserID != nil && *record.ActorUserID == userID && targetOK &&
-			auditExactFields(event.Before) && auditExactFields(event.After, "username", "role", "status") &&
-			usernameOK && validateUsername(username) == nil && roleOK && role == RoleAdmin && statusOK && status == UserStatusActive
+			auditExactFields(event.Before) && auditExactFields(event.After, "auth_version", "binding", "created_at", "key_set_binding", "reset_required", "role", "status", "updated_at", "username", "verifier_binding") &&
+			keySetOK && validLowerHex(keySetBinding, 64) && stateOK && state.AuthVersion == 1 && !state.ResetRequired && state.Role == RoleAdmin && state.Status == UserStatusActive && state.CreatedAt == state.UpdatedAt
+
+	case "user.authority_seal":
+		targetID, targetOK := auditPositiveDecimal(event.TargetID)
+		_, stateOK := readUserAuditState(targetID, event.After)
+		valid = event.TargetType == "user" && event.Result == "success" && event.Reason == "legacy_user_authority_sealed" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI && targetOK &&
+			auditExactFields(event.Before) && stateOK
 
 	case "session.login":
 		userID, userOK := auditIntegerField(event.After, "user_id")
 		preAuthID, preAuthOK := auditIntegerField(event.After, "preauth_session_id")
+		authVersion, authOK := auditIntegerField(event.After, "auth_version")
+		epoch, epochOK := auditIntegerField(event.After, "global_epoch")
+		created, createdOK := auditIntegerField(event.After, "created_at")
+		absolute, absoluteOK := auditIntegerField(event.After, "absolute_expires_at")
+		idle, idleOK := auditIntegerField(event.After, "idle_expires_at")
+		lastSeen, lastSeenOK := auditIntegerField(event.After, "last_seen_at")
+		binding, bindingOK := auditStringField(event.After, "binding")
 		_, targetOK := auditPositiveDecimal(event.TargetID)
+		preAuthFieldsOK := auditExactFields(event.After, "absolute_expires_at", "auth_version", "binding", "created_at", "global_epoch", "idle_expires_at", "last_seen_at", "user_id")
+		if _, present := event.After["preauth_session_id"]; present {
+			preAuthFieldsOK = preAuthOK && preAuthID > 0 && auditExactFields(event.After, "absolute_expires_at", "auth_version", "binding", "created_at", "global_epoch", "idle_expires_at", "last_seen_at", "preauth_session_id", "user_id")
+		}
 		valid = event.TargetType == "session" && event.Result == "success" && event.Reason == "password_verified" &&
 			record.AuthMethod == AuthMethodPassword && record.ActorUserID != nil && *record.ActorUserID == userID && targetOK &&
-			auditExactFields(event.Before) && auditExactFields(event.After, "preauth_session_id", "user_id") &&
-			userOK && userID > 0 && preAuthOK && preAuthID > 0
+			auditExactFields(event.Before) && preAuthFieldsOK && userOK && userID > 0 && authOK && authVersion > 0 && epochOK && epoch >= 0 &&
+			createdOK && created > 0 && lastSeenOK && lastSeen >= created && idleOK && idle >= lastSeen && absoluteOK && absolute >= idle && bindingOK && validLowerHex(binding, 64)
 
-	case "session.rotate":
+	case "preauth.create":
+		targetID, targetOK := auditPositiveDecimal(event.TargetID)
+		state, stateOK := readPreAuthAuditState(targetID, event.After)
+		valid = event.TargetType == "preauth" && event.Result == "success" && event.Reason == "preauth_created" &&
+			record.AuthMethod == AuthMethodPassword && record.ActorUserID == nil && targetOK && auditExactFields(event.Before) && stateOK && state.RevokedAt == nil
+
+	case "preauth.consume", "preauth.expire":
+		targetID, targetOK := auditPositiveDecimal(event.TargetID)
+		before, beforeOK := readPreAuthAuditState(targetID, event.Before)
+		after, afterOK := readPreAuthAuditState(targetID, event.After)
+		transitionOK := beforeOK && afterOK && before.RevokedAt == nil && after.RevokedAt != nil && before.CreatedAt == after.CreatedAt &&
+			before.ExpiresAt == after.ExpiresAt && before.GlobalEpoch == after.GlobalEpoch && before.Binding != after.Binding
+		if event.Action == "preauth.consume" {
+			transitionOK = transitionOK && event.Reason == "preauth_consumed" && record.AuthMethod == AuthMethodPassword && record.ActorUserID == nil
+		} else {
+			transitionOK = transitionOK && event.Reason == "preauth_expired" && record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceSystem
+		}
+		valid = event.TargetType == "preauth" && event.Result == "success" && targetOK && transitionOK
+
+	case "preauth.delete":
+		targetID, targetOK := auditPositiveDecimal(event.TargetID)
+		before, beforeOK := readPreAuthAuditState(targetID, event.Before)
+		valid = event.TargetType == "preauth" && event.Result == "success" && event.Reason == "preauth_deleted" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceSystem && targetOK && beforeOK && before.RevokedAt != nil && auditExactFields(event.After)
+
+	case "session.rotate", "session.reissue":
 		oldID, oldOK := auditIntegerField(event.Before, "session_id")
 		newID, newOK := auditIntegerField(event.After, "session_id")
+		userID, userOK := auditIntegerField(event.After, "user_id")
+		authVersion, authOK := auditIntegerField(event.After, "auth_version")
+		epoch, epochOK := auditIntegerField(event.After, "global_epoch")
+		created, createdOK := auditIntegerField(event.After, "created_at")
+		absolute, absoluteOK := auditIntegerField(event.After, "absolute_expires_at")
+		idle, idleOK := auditIntegerField(event.After, "idle_expires_at")
+		lastSeen, lastSeenOK := auditIntegerField(event.After, "last_seen_at")
+		binding, bindingOK := auditStringField(event.After, "binding")
 		targetID, targetOK := auditPositiveDecimal(event.TargetID)
-		valid = event.TargetType == "session" && event.Result == "success" && event.Reason == "session_credential_rotated" &&
-			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && targetOK && newID == targetID &&
-			auditExactFields(event.Before, "session_id") && auditExactFields(event.After, "session_id") && oldOK && oldID > 0 && newOK && newID > 0
+		reasonOK := event.Action == "session.rotate" && event.Reason == "session_credential_rotated" || event.Action == "session.reissue" && event.Reason == "session_credential_reissued"
+		valid = event.TargetType == "session" && event.Result == "success" && reasonOK &&
+			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && *record.ActorUserID == userID && targetOK && newID == targetID &&
+			auditExactFields(event.Before, "session_id") && auditExactFields(event.After, "absolute_expires_at", "auth_version", "binding", "created_at", "global_epoch", "idle_expires_at", "last_seen_at", "session_id", "user_id") &&
+			oldOK && oldID > 0 && newOK && newID > 0 && userOK && userID > 0 && authOK && authVersion > 0 && epochOK && epoch >= 0 &&
+			createdOK && created > 0 && lastSeenOK && lastSeen >= created && idleOK && idle >= lastSeen && absoluteOK && absolute >= idle && bindingOK && validLowerHex(binding, 64)
+
+	case "session.use", "session.policy_tighten":
+		beforeAbsolute, beforeIdle, beforeLastSeen, beforeBinding, beforeOK := readSessionMutableAuditState(event.Before)
+		afterAbsolute, afterIdle, afterLastSeen, afterBinding, afterOK := readSessionMutableAuditState(event.After)
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		transitionOK := false
+		if event.Action == "session.use" {
+			transitionOK = event.Reason == "session_use_recorded" && record.AuthMethod == AuthMethodSession && record.ActorUserID != nil &&
+				afterAbsolute == beforeAbsolute && afterLastSeen > beforeLastSeen && afterIdle >= beforeIdle
+		} else {
+			transitionOK = event.Reason == "session_lifetime_policy_tightened" && record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceSystem &&
+				afterLastSeen == beforeLastSeen && afterAbsolute <= beforeAbsolute && afterIdle <= beforeIdle && (afterAbsolute < beforeAbsolute || afterIdle < beforeIdle)
+		}
+		deadlinesOK := beforeAbsolute >= beforeIdle && afterAbsolute >= afterIdle
+		if event.Action == "session.use" {
+			deadlinesOK = deadlinesOK && beforeIdle >= beforeLastSeen && afterIdle >= afterLastSeen
+		}
+		valid = event.TargetType == "session" && event.Result == "success" && targetOK && beforeOK && afterOK && transitionOK && deadlinesOK &&
+			beforeBinding != afterBinding && validLowerHex(beforeBinding, 64) && validLowerHex(afterBinding, 64)
+
+	case "token.use":
+		beforeLastUsed, beforeBinding, beforeOK := readTokenMutableAuditState(event.Before)
+		afterLastUsed, afterBinding, afterOK := readTokenMutableAuditState(event.After)
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "api_token" && event.Result == "success" && event.Reason == "token_use_recorded" &&
+			record.AuthMethod == AuthMethodAPIToken && record.ActorUserID != nil && targetOK && beforeOK && afterOK &&
+			afterLastUsed != nil && (beforeLastUsed == nil || *afterLastUsed > *beforeLastUsed) &&
+			beforeBinding != afterBinding && validLowerHex(beforeBinding, 64) && validLowerHex(afterBinding, 64)
 
 	case "session.logout":
 		before, beforeOK := auditBoolField(event.Before, "revoked")
 		after, afterOK := auditBoolField(event.After, "revoked")
 		_, targetOK := auditPositiveDecimal(event.TargetID)
 		valid = event.TargetType == "session" && event.Result == "success" && event.Reason == "current_session_revoked" &&
+			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && targetOK &&
+			auditExactFields(event.Before, "revoked") && auditExactFields(event.After, "revoked") && beforeOK && !before && afterOK && after
+
+	case "session.expire":
+		before, beforeOK := auditBoolField(event.Before, "revoked")
+		after, afterOK := auditBoolField(event.After, "revoked")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "session" && event.Result == "success" && event.Reason == "credential_expired" &&
 			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && targetOK &&
 			auditExactFields(event.Before, "revoked") && auditExactFields(event.After, "revoked") && beforeOK && !before && afterOK && after
 
@@ -401,14 +548,17 @@ func validateAuditSchema(record auditRecord) error {
 	case "token.create":
 		userID, userOK := auditIntegerField(event.After, "user_id")
 		authVersion, authOK := auditIntegerField(event.After, "auth_version")
+		createdAt, createdOK := auditIntegerField(event.After, "created_at")
 		expiresAt, expiresOK := auditIntegerField(event.After, "expires_at")
 		scopes, scopesOK := auditStringField(event.After, "scopes")
+		binding, bindingOK := auditStringField(event.After, "binding")
 		_, scopeErr := parseScopes(scopes)
 		_, targetOK := auditPositiveDecimal(event.TargetID)
 		valid = event.TargetType == "api_token" && event.Result == "success" && event.Reason == "api_token_created" &&
 			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && *record.ActorUserID == userID && targetOK &&
-			auditExactFields(event.Before) && auditExactFields(event.After, "scopes", "user_id", "auth_version", "expires_at") &&
-			userOK && userID > 0 && authOK && authVersion > 0 && expiresOK && expiresAt > 0 && scopesOK && scopeErr == nil
+			auditExactFields(event.Before) && auditExactFields(event.After, "auth_version", "binding", "created_at", "expires_at", "scopes", "user_id") &&
+			userOK && userID > 0 && authOK && authVersion > 0 && createdOK && createdAt > 0 && expiresOK && expiresAt > createdAt &&
+			scopesOK && scopeErr == nil && bindingOK && validLowerHex(binding, 64)
 
 	case "token.revoke":
 		beforeRevoked, beforeRevokedOK := auditBoolField(event.Before, "revoked")
@@ -421,56 +571,54 @@ func validateAuditSchema(record auditRecord) error {
 			auditExactFields(event.Before, "revoked", "user_id") && auditExactFields(event.After, "revoked", "user_id") &&
 			beforeRevokedOK && !beforeRevoked && afterRevokedOK && afterRevoked && beforeUserOK && beforeUserID > 0 && afterUserOK && afterUserID == beforeUserID
 
-	case "user.password.change":
-		oldAuth, oldAuthOK := auditIntegerField(event.Before, "auth_version")
-		newAuth, newAuthOK := auditIntegerField(event.After, "auth_version")
-		oldStatus, oldStatusOK := auditStringField(event.Before, "status")
-		newStatus, newStatusOK := auditStringField(event.After, "status")
-		oldUsername, oldUsernameOK := auditStringField(event.Before, "username")
-		newUsername, newUsernameOK := auditStringField(event.After, "username")
-		reset, resetOK := auditBoolField(event.After, "reset_required")
-		targetID, targetOK := auditPositiveDecimal(event.TargetID)
-		valid = event.TargetType == "user" && event.Result == "success" && event.Reason == "password_changed_credentials_revoked" &&
-			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && *record.ActorUserID == targetID && targetOK &&
-			auditExactFields(event.Before, "auth_version", "status", "username") && auditExactFields(event.After, "auth_version", "reset_required", "status", "username") &&
-			oldAuthOK && oldAuth > 0 && newAuthOK && newAuth == oldAuth+1 && oldStatusOK && oldStatus == UserStatusActive && newStatusOK && newStatus == oldStatus &&
-			oldUsernameOK && validateUsername(oldUsername) == nil && newUsernameOK && newUsername == oldUsername && resetOK && !reset
-
-	case "user.password.reset":
-		oldState, oldOK := readAuditPasswordState(event.Before, true)
-		newState, newOK := readAuditPasswordState(event.After, true)
+	case "token.expire":
+		before, beforeOK := auditBoolField(event.Before, "revoked")
+		after, afterOK := auditBoolField(event.After, "revoked")
 		_, targetOK := auditPositiveDecimal(event.TargetID)
-		valid = event.TargetType == "user" && event.Result == "success" && event.Reason == "administrator_reset_password" &&
-			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && targetOK && oldOK && newOK &&
-			newState.authVersion == oldState.authVersion+1 && !newState.resetRequired && newState.status == oldState.status && newState.username == oldState.username
+		valid = event.TargetType == "api_token" && event.Result == "success" && event.Reason == "credential_expired" &&
+			record.AuthMethod == AuthMethodAPIToken && record.ActorUserID != nil && targetOK &&
+			auditExactFields(event.Before, "revoked") && auditExactFields(event.After, "revoked") && beforeOK && !before && afterOK && after
 
 	case "user.create":
-		newState, newOK := readAuditUserState(event.After)
 		targetID, targetOK := auditPositiveDecimal(event.TargetID)
+		newState, newOK := readUserAuditState(targetID, event.After)
 		valid = event.TargetType == "user" && event.Result == "success" && event.Reason == "ordinary_user_created" &&
 			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && targetOK && targetID > 0 && auditExactFields(event.Before) && newOK &&
-			newState.authVersion == 1 && !newState.resetRequired && newState.role == RoleUser && newState.status == UserStatusActive
+			newState.AuthVersion == 1 && !newState.ResetRequired && newState.Role == RoleUser && newState.Status == UserStatusActive && newState.CreatedAt == newState.UpdatedAt
 
-	case "credentials.revoke", "user.enable", "user.disable", "user.promote", "user.demote", "user.password_reset.require":
-		oldState, oldOK := readAuditUserState(event.Before)
-		newState, newOK := readAuditUserState(event.After)
-		_, targetOK := auditPositiveDecimal(event.TargetID)
-		transitionOK := newState.authVersion == oldState.authVersion+1 && newState.username == oldState.username
+	case "user.password.change", "user.password.reset", "user.password.rehash", "credentials.revoke", "user.enable", "user.disable", "user.promote", "user.demote", "user.password_reset.require":
+		targetID, targetOK := auditPositiveDecimal(event.TargetID)
+		oldState, oldOK := readUserAuditState(targetID, event.Before)
+		newState, newOK := readUserAuditState(targetID, event.After)
+		transitionOK := oldOK && newOK && newState.Username == oldState.Username && newState.CreatedAt == oldState.CreatedAt && newState.UpdatedAt >= oldState.UpdatedAt
+		methodOK := record.AuthMethod == AuthMethodSession
 		switch event.Action {
+		case "user.password.change":
+			transitionOK = transitionOK && event.Reason == "password_changed_credentials_revoked" && record.ActorUserID != nil && *record.ActorUserID == targetID &&
+				oldState.Status == UserStatusActive && !oldState.ResetRequired && newState.AuthVersion == oldState.AuthVersion+1 &&
+				!newState.ResetRequired && newState.Role == oldState.Role && newState.Status == oldState.Status && newState.Password != oldState.Password
+		case "user.password.reset":
+			transitionOK = transitionOK && event.Reason == "administrator_reset_password" && newState.AuthVersion == oldState.AuthVersion+1 &&
+				!newState.ResetRequired && newState.Role == oldState.Role && newState.Status == oldState.Status && newState.Password != oldState.Password
+		case "user.password.rehash":
+			methodOK = record.AuthMethod == AuthMethodPassword
+			transitionOK = transitionOK && event.Reason == "password_verifier_rehashed" && record.ActorUserID != nil && *record.ActorUserID == targetID &&
+				newState.AuthVersion == oldState.AuthVersion && newState.ResetRequired == oldState.ResetRequired && newState.Role == oldState.Role &&
+				newState.Status == oldState.Status && newState.Password != oldState.Password
 		case "credentials.revoke":
-			transitionOK = transitionOK && event.Reason == "credentials_revoked" && newState.resetRequired == oldState.resetRequired && newState.role == oldState.role && newState.status == oldState.status
+			transitionOK = transitionOK && event.Reason == "credentials_revoked" && newState.AuthVersion == oldState.AuthVersion+1 && newState.ResetRequired == oldState.ResetRequired && newState.Role == oldState.Role && newState.Status == oldState.Status && newState.Password == oldState.Password
 		case "user.disable":
-			transitionOK = transitionOK && event.Reason == "user_disabled" && oldState.status != UserStatusDisabled && newState.status == UserStatusDisabled && newState.resetRequired == oldState.resetRequired && newState.role == oldState.role
+			transitionOK = transitionOK && event.Reason == "user_disabled" && newState.AuthVersion == oldState.AuthVersion+1 && oldState.Status != UserStatusDisabled && newState.Status == UserStatusDisabled && newState.ResetRequired == oldState.ResetRequired && newState.Role == oldState.Role && newState.Password == oldState.Password
 		case "user.enable":
-			transitionOK = transitionOK && event.Reason == "user_enabled" && oldState.status == UserStatusDisabled && newState.status == UserStatusActive && newState.resetRequired == oldState.resetRequired && newState.role == oldState.role
+			transitionOK = transitionOK && event.Reason == "user_enabled" && newState.AuthVersion == oldState.AuthVersion+1 && oldState.Status == UserStatusDisabled && newState.Status == UserStatusActive && newState.ResetRequired == oldState.ResetRequired && newState.Role == oldState.Role && newState.Password == oldState.Password
 		case "user.demote":
-			transitionOK = transitionOK && event.Reason == "administrator_demoted" && oldState.role == RoleAdmin && newState.role == RoleUser && newState.resetRequired == oldState.resetRequired && newState.status == oldState.status
+			transitionOK = transitionOK && event.Reason == "administrator_demoted" && newState.AuthVersion == oldState.AuthVersion+1 && oldState.Role == RoleAdmin && newState.Role == RoleUser && newState.ResetRequired == oldState.ResetRequired && newState.Status == oldState.Status && newState.Password == oldState.Password
 		case "user.promote":
-			transitionOK = transitionOK && event.Reason == "user_promoted" && oldState.role == RoleUser && newState.role == RoleAdmin && newState.resetRequired == oldState.resetRequired && newState.status == oldState.status
+			transitionOK = transitionOK && event.Reason == "user_promoted" && newState.AuthVersion == oldState.AuthVersion+1 && oldState.Role == RoleUser && newState.Role == RoleAdmin && newState.ResetRequired == oldState.ResetRequired && newState.Status == oldState.Status && newState.Password == oldState.Password
 		case "user.password_reset.require":
-			transitionOK = transitionOK && event.Reason == "password_reset_required" && !oldState.resetRequired && newState.resetRequired && newState.role == oldState.role && newState.status == oldState.status
+			transitionOK = transitionOK && event.Reason == "password_reset_required" && newState.AuthVersion == oldState.AuthVersion+1 && !oldState.ResetRequired && newState.ResetRequired && newState.Role == oldState.Role && newState.Status == oldState.Status && newState.Password == oldState.Password
 		}
-		valid = event.TargetType == "user" && event.Result == "success" && record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && targetOK && oldOK && newOK && transitionOK
+		valid = event.TargetType == "user" && event.Result == "success" && methodOK && record.ActorUserID != nil && targetOK && transitionOK
 
 	case "session.global_invalidate":
 		oldEpoch, oldOK := auditIntegerField(event.Before, "global_epoch")
@@ -478,6 +626,108 @@ func validateAuditSchema(record auditRecord) error {
 		valid = event.TargetType == "install" && event.TargetID == "1" && event.Result == "success" && event.Reason == "global_session_epoch_incremented" &&
 			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && auditExactFields(event.Before, "global_epoch") &&
 			auditExactFields(event.After, "global_epoch") && oldOK && oldEpoch >= 0 && newOK && newEpoch == oldEpoch+1
+
+	case "resource.create":
+		binding, bindingOK := auditStringField(event.After, "binding")
+		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
+		size, sizeOK := auditIntegerField(event.After, "size")
+		sha256, shaOK := auditStringField(event.After, "sha256")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "resource_created" &&
+			auditResourceActor(record) && *record.ActorUserID == ownerID && targetOK && auditExactFields(event.Before) && auditExactFields(event.After, "binding", "owner_id", "size", "sha256") &&
+			bindingOK && validLowerHex(binding, 64) && ownerOK && ownerID > 0 && sizeOK && size >= 0 && shaOK && validLowerHex(sha256, 64)
+
+	case "resource.adopt":
+		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
+		size, sizeOK := auditIntegerField(event.After, "size")
+		sha256, shaOK := auditStringField(event.After, "sha256")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "resource_adopted" &&
+			record.AuthMethod == AuthMethodSystem && record.Metadata.Source == SourceSystem && record.ActorUserID != nil && *record.ActorUserID == ownerID &&
+			targetOK && auditExactFields(event.Before) && auditExactFields(event.After, "owner_id", "size", "sha256") &&
+			ownerOK && ownerID > 0 && sizeOK && size >= 0 && shaOK && validLowerHex(sha256, 64)
+
+	case "resource.seal":
+		binding, bindingOK := auditStringField(event.After, "binding")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "resource_projection_authenticated" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceSystem && targetOK &&
+			auditExactFields(event.Before) && auditExactFields(event.After, "binding") && bindingOK && validLowerHex(binding, 64)
+
+	case "resource.delete":
+		beforeStatus, beforeOK := auditStringField(event.Before, "status")
+		afterStatus, afterOK := auditStringField(event.After, "status")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "resource_deleted" &&
+			auditResourceActor(record) && targetOK && auditExactFields(event.Before, "status") && auditExactFields(event.After, "status") &&
+			beforeOK && beforeStatus == ResourceStatusActive && afterOK && afterStatus == ResourceStatusDeleted
+
+	case "share.create":
+		binding, bindingOK := auditStringField(event.After, "binding")
+		createdAt, createdOK := auditIntegerField(event.After, "created_at")
+		creatorUserID, creatorOK := auditIntegerField(event.After, "creator_user_id")
+		resourceID, resourceOK := auditIntegerField(event.After, "resource_id")
+		expiresAt, expiresOK := auditNullableIntegerField(event.After, "expires_at")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "share" && event.Result == "success" && event.Reason == "share_created" &&
+			auditShareActor(record) && targetOK && auditExactFields(event.Before) && auditExactFields(event.After, "binding", "created_at", "creator_user_id", "expires_at", "resource_id") &&
+			bindingOK && validLowerHex(binding, 64) && createdOK && createdAt > 0 && creatorOK && creatorUserID == *record.ActorUserID &&
+			resourceOK && resourceID > 0 && expiresOK && (expiresAt == nil || *expiresAt > createdAt)
+
+	case "share.revoke":
+		beforeBinding, beforeBindingOK := auditStringField(event.Before, "binding")
+		beforeResourceID, beforeResourceOK := auditIntegerField(event.Before, "resource_id")
+		beforeRevokedAt, beforeRevokedOK := auditNullableIntegerField(event.Before, "revoked_at")
+		afterBinding, afterBindingOK := auditStringField(event.After, "binding")
+		afterResourceID, afterResourceOK := auditIntegerField(event.After, "resource_id")
+		afterRevokedAt, afterRevokedOK := auditIntegerField(event.After, "revoked_at")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "share" && event.Result == "success" && event.Reason == "share_revoked" &&
+			auditShareActor(record) && targetOK && auditExactFields(event.Before, "binding", "resource_id", "revoked_at") && auditExactFields(event.After, "binding", "resource_id", "revoked_at") &&
+			beforeBindingOK && validLowerHex(beforeBinding, 64) && afterBindingOK && validLowerHex(afterBinding, 64) &&
+			beforeResourceOK && beforeResourceID > 0 && afterResourceOK && afterResourceID == beforeResourceID &&
+			beforeRevokedOK && beforeRevokedAt == nil && afterRevokedOK && afterRevokedAt > 0
+
+	case "share.restore_revoke":
+		beforeBinding, beforeBindingOK := auditStringField(event.Before, "binding")
+		beforeResourceID, beforeResourceOK := auditIntegerField(event.Before, "resource_id")
+		beforeRevokedAt, beforeRevokedOK := auditNullableIntegerField(event.Before, "revoked_at")
+		afterBinding, afterBindingOK := auditStringField(event.After, "binding")
+		afterResourceID, afterResourceOK := auditIntegerField(event.After, "resource_id")
+		afterRevokedAt, afterRevokedOK := auditIntegerField(event.After, "revoked_at")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "share" && event.Result == "success" && event.Reason == "share_revoked" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI && targetOK &&
+			auditExactFields(event.Before, "binding", "resource_id", "revoked_at") && auditExactFields(event.After, "binding", "resource_id", "revoked_at") &&
+			beforeBindingOK && validLowerHex(beforeBinding, 64) && afterBindingOK && validLowerHex(afterBinding, 64) &&
+			beforeResourceOK && beforeResourceID > 0 && afterResourceOK && afterResourceID == beforeResourceID &&
+			beforeRevokedOK && beforeRevokedAt == nil && afterRevokedOK && afterRevokedAt > 0
+
+	case "share.expire":
+		beforeBinding, beforeBindingOK := auditStringField(event.Before, "binding")
+		beforeResourceID, beforeResourceOK := auditIntegerField(event.Before, "resource_id")
+		beforeRevokedAt, beforeRevokedOK := auditNullableIntegerField(event.Before, "revoked_at")
+		afterBinding, afterBindingOK := auditStringField(event.After, "binding")
+		afterResourceID, afterResourceOK := auditIntegerField(event.After, "resource_id")
+		afterRevokedAt, afterRevokedOK := auditIntegerField(event.After, "revoked_at")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "share" && event.Result == "success" && event.Reason == "share_expired" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceSystem && targetOK &&
+			auditExactFields(event.Before, "binding", "resource_id", "revoked_at") && auditExactFields(event.After, "binding", "resource_id", "revoked_at") &&
+			beforeBindingOK && validLowerHex(beforeBinding, 64) && afterBindingOK && validLowerHex(afterBinding, 64) &&
+			beforeResourceOK && beforeResourceID > 0 && afterResourceOK && afterResourceID == beforeResourceID &&
+			beforeRevokedOK && beforeRevokedAt == nil && afterRevokedOK && afterRevokedAt > 0
+
+	case "share.legacy_disable":
+		_, wasRevokedOK := auditBoolField(event.Before, "revoked")
+		binding, bindingOK := auditStringField(event.After, "binding")
+		resourceID, resourceOK := auditIntegerField(event.After, "resource_id")
+		revokedAt, revokedOK := auditIntegerField(event.After, "revoked_at")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "share" && event.Result == "success" && event.Reason == "legacy_share_disabled" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceSystem && targetOK &&
+			auditExactFields(event.Before, "revoked") && auditExactFields(event.After, "binding", "resource_id", "revoked_at") &&
+			wasRevokedOK && bindingOK && validLowerHex(binding, 64) && resourceOK && resourceID > 0 && revokedOK && revokedAt > 0
 
 	case "upload.reserved":
 		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
@@ -517,6 +767,92 @@ func validateAuditSchema(record auditRecord) error {
 		valid = event.TargetType == "upload" && event.Result == "success" && event.Reason == "interrupted_upload_rolled_back" &&
 			record.AuthMethod == AuthMethodSystem && record.Metadata.Source == SourceSystem && validLowerHex(event.TargetID, 64) &&
 			auditExactFields(event.Before) && auditExactFields(event.After)
+
+	case "upload.restore_rebind.prepare":
+		priorIdentity, priorOK := auditStringField(event.Before, "artifact_identity")
+		artifactID, artifactOK := auditStringField(event.After, "artifact_id")
+		newIdentity, newOK := auditStringField(event.After, "artifact_identity")
+		_, markerOK := auditBoolField(event.After, "marker_restore_required")
+		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
+		resourceID, resourceOK := auditIntegerField(event.After, "resource_id")
+		size, sizeOK := auditIntegerField(event.After, "size")
+		sha256, shaOK := auditStringField(event.After, "sha256")
+		valid = event.TargetType == "upload" && event.Result == "success" && event.Reason == "restored_artifact_rebind_prepared" &&
+			record.AuthMethod == AuthMethodSystem && record.Metadata.Source == SourceCLI && record.ActorUserID == nil && validLowerHex(event.TargetID, 64) &&
+			auditExactFields(event.Before, "artifact_identity") && auditExactFields(event.After, "artifact_id", "artifact_identity", "marker_restore_required", "owner_id", "resource_id", "sha256", "size") &&
+			priorOK && (priorIdentity == "" || validLowerHex(priorIdentity, 48)) && artifactOK && validLowerHex(artifactID, 64) && artifactID != event.TargetID &&
+			newOK && validLowerHex(newIdentity, 48) && markerOK && ownerOK && ownerID > 0 && resourceOK && resourceID > 0 &&
+			sizeOK && size >= 0 && shaOK && validLowerHex(sha256, 64)
+
+	case "upload.restore_rebind":
+		priorIdentity, priorOK := auditStringField(event.Before, "artifact_identity")
+		prepareEventID, prepareOK := auditIntegerField(event.Before, "prepare_event_id")
+		artifactID, artifactOK := auditStringField(event.After, "artifact_id")
+		newIdentity, newOK := auditStringField(event.After, "artifact_identity")
+		_, markerOK := auditBoolField(event.After, "marker_restored")
+		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
+		resourceID, resourceOK := auditIntegerField(event.After, "resource_id")
+		size, sizeOK := auditIntegerField(event.After, "size")
+		sha256, shaOK := auditStringField(event.After, "sha256")
+		valid = event.TargetType == "upload" && event.Result == "success" && event.Reason == "restored_artifact_rebound" &&
+			record.AuthMethod == AuthMethodSystem && record.Metadata.Source == SourceCLI && record.ActorUserID == nil && validLowerHex(event.TargetID, 64) &&
+			auditExactFields(event.Before, "artifact_identity", "prepare_event_id") && auditExactFields(event.After, "artifact_id", "artifact_identity", "marker_restored", "owner_id", "resource_id", "sha256", "size") &&
+			priorOK && (priorIdentity == "" || validLowerHex(priorIdentity, 48)) && prepareOK && prepareEventID > 0 &&
+			artifactOK && validLowerHex(artifactID, 64) && artifactID != event.TargetID && newOK && validLowerHex(newIdentity, 48) &&
+			markerOK && ownerOK && ownerID > 0 && resourceOK && resourceID > 0 && sizeOK && size >= 0 && shaOK && validLowerHex(sha256, 64)
+
+	case "operator.restore_finalize":
+		beforeEpoch, beforeOK := auditIntegerField(event.Before, "global_epoch")
+		afterEpoch, afterOK := auditIntegerField(event.After, "global_epoch")
+		anonymousCutoff, anonymousCutoffOK := auditIntegerField(event.After, "anonymous_login_id_cutoff")
+		anonymousDeleted, anonymousDeletedOK := auditIntegerField(event.After, "anonymous_login_rows_deleted")
+		loginCutoff, loginCutoffOK := auditIntegerField(event.After, "login_id_cutoff")
+		loginBound, loginBoundOK := auditIntegerField(event.After, "login_rows_bound")
+		loginProjection, loginProjectionOK := auditStringField(event.After, "login_projection")
+		apiCutoff, apiCutoffOK := auditIntegerField(event.After, "api_id_cutoff")
+		apiBound, apiBoundOK := auditIntegerField(event.After, "api_rows_bound")
+		apiProjection, apiProjectionOK := auditStringField(event.After, "api_projection")
+		loginRows, loginOK := auditIntegerField(event.After, "login_rows_revoked")
+		apiRows, apiOK := auditIntegerField(event.After, "api_rows_revoked")
+		shareRows, shareOK := auditIntegerField(event.After, "share_rows_revoked")
+		valid = event.TargetType == "install" && event.TargetID == "1" && event.Result == "success" && event.Reason == "restored_credentials_invalidated" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI &&
+			auditExactFields(event.Before, "global_epoch") && auditExactFields(event.After, "anonymous_login_id_cutoff", "anonymous_login_rows_deleted", "api_id_cutoff", "api_projection", "api_rows_bound", "api_rows_revoked", "global_epoch", "login_id_cutoff", "login_projection", "login_rows_bound", "login_rows_revoked", "share_rows_revoked") &&
+			beforeOK && beforeEpoch >= 0 && afterOK && afterEpoch == beforeEpoch+1 && anonymousCutoffOK && anonymousCutoff >= 0 && anonymousDeletedOK && anonymousDeleted >= 0 &&
+			loginCutoffOK && loginCutoff == anonymousCutoff && loginBoundOK && loginBound >= 0 && loginProjectionOK && validLowerHex(loginProjection, 64) &&
+			apiCutoffOK && apiCutoff >= 0 && apiBoundOK && apiBound >= 0 && apiProjectionOK && validLowerHex(apiProjection, 64) && loginOK && loginRows >= 0 && apiOK && apiRows >= 0 && shareOK && shareRows >= 0
+
+	case "operator.restore_begin":
+		valid = event.TargetType == "install" && event.TargetID == "1" && event.Result == "success" && event.Reason == "restored_operation_started" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI &&
+			auditExactFields(event.Before) && auditExactFields(event.After)
+
+	case "operator.legacy_seal":
+		beforeEpoch, beforeOK := auditIntegerField(event.Before, "global_epoch")
+		afterEpoch, afterOK := auditIntegerField(event.After, "global_epoch")
+		legacyHeadID, legacyHeadOK := auditIntegerField(event.After, "legacy_head_event_id")
+		legacyHeadHash, legacyHashOK := auditStringField(event.After, "legacy_head_event_hash")
+		keySetBinding, keySetOK := auditStringField(event.After, "key_set_binding")
+		sessionCutoff, sessionCutoffOK := auditIntegerField(event.After, "login_id_cutoff")
+		sessionDeleted, sessionDeletedOK := auditIntegerField(event.After, "login_rows_deleted")
+		apiCutoff, apiCutoffOK := auditIntegerField(event.After, "api_id_cutoff")
+		apiDeleted, apiDeletedOK := auditIntegerField(event.After, "api_rows_deleted")
+		shareCutoff, shareCutoffOK := auditIntegerField(event.After, "share_id_cutoff")
+		shareBound, shareBoundOK := auditIntegerField(event.After, "share_rows_bound")
+		shareRevoked, shareRevokedOK := auditIntegerField(event.After, "share_rows_revoked")
+		shareProjection, shareProjectionOK := auditStringField(event.After, "share_projection")
+		userRows, userRowsOK := auditIntegerField(event.After, "user_rows_bound")
+		recoveryUserID, recoveryUserOK := auditIntegerField(event.After, "recovery_user_id")
+		valid = event.TargetType == "install" && event.TargetID == "1" && event.Result == "success" && event.Reason == "legacy_authority_sealed" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI &&
+			auditExactFields(event.Before, "global_epoch") &&
+			auditExactFields(event.After, "api_id_cutoff", "api_rows_deleted", "global_epoch", "key_set_binding", "legacy_head_event_hash", "legacy_head_event_id", "login_id_cutoff", "login_rows_deleted", "recovery_user_id", "share_id_cutoff", "share_projection", "share_rows_bound", "share_rows_revoked", "user_rows_bound") &&
+			beforeOK && beforeEpoch >= 0 && afterOK && afterEpoch == beforeEpoch+1 &&
+			legacyHeadOK && legacyHeadID > 0 && legacyHashOK && validLowerHex(legacyHeadHash, 64) && keySetOK && validLowerHex(keySetBinding, 64) &&
+			sessionCutoffOK && sessionCutoff >= 0 && sessionDeletedOK && sessionDeleted >= 0 &&
+			apiCutoffOK && apiCutoff >= 0 && apiDeletedOK && apiDeleted >= 0 &&
+			shareCutoffOK && shareCutoff >= 0 && shareBoundOK && shareBound >= 0 && shareRevokedOK && shareRevoked >= 0 && shareProjectionOK && validLowerHex(shareProjection, 64) &&
+			userRowsOK && userRows > 0 && recoveryUserOK && recoveryUserID > 0
 	}
 	if !valid {
 		return ErrInvalidAuditEvent
@@ -530,15 +866,44 @@ func validateLegacyHistoricalAuditSchema(record auditRecord) error {
 	event := record.Event
 	valid := false
 	switch event.Action {
+	case "install.bootstrap":
+		userID, targetOK := auditPositiveDecimal(event.TargetID)
+		username, usernameOK := auditStringField(event.After, "username")
+		role, roleOK := auditStringField(event.After, "role")
+		status, statusOK := auditStringField(event.After, "status")
+		valid = event.TargetType == "user" && event.Result == "success" && event.Reason == "initial_administrator_created" &&
+			record.AuthMethod == AuthMethodBootstrap && record.ActorUserID != nil && *record.ActorUserID == userID && targetOK &&
+			auditExactFields(event.Before) && auditExactFields(event.After, "username", "role", "status") &&
+			usernameOK && validateUsername(username) == nil && roleOK && role == RoleAdmin && statusOK && status == UserStatusActive
+	case "session.login":
+		userID, userOK := auditIntegerField(event.After, "user_id")
+		preAuthID, preAuthOK := auditIntegerField(event.After, "preauth_session_id")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "session" && event.Result == "success" && event.Reason == "password_verified" &&
+			record.AuthMethod == AuthMethodPassword && record.ActorUserID != nil && *record.ActorUserID == userID && targetOK &&
+			auditExactFields(event.Before) && auditExactFields(event.After, "preauth_session_id", "user_id") &&
+			userOK && userID > 0 && preAuthOK && preAuthID > 0
+	case "resource.create":
+		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
+		size, sizeOK := auditIntegerField(event.After, "size")
+		sha256, shaOK := auditStringField(event.After, "sha256")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "resource_created" &&
+			auditResourceActor(record) && *record.ActorUserID == ownerID && targetOK && auditExactFields(event.Before) && auditExactFields(event.After, "owner_id", "size", "sha256") &&
+			ownerOK && ownerID > 0 && sizeOK && size >= 0 && shaOK && validLowerHex(sha256, 64)
 	case "token.create":
 		userID, userOK := auditIntegerField(event.After, "user_id")
 		authVersion, authOK := auditIntegerField(event.After, "auth_version")
 		scopes, scopesOK := auditStringField(event.After, "scopes")
 		_, scopeErr := parseScopes(scopes)
 		_, targetOK := auditPositiveDecimal(event.TargetID)
+		_, expiresPresent := event.After["expires_at"]
+		expiresAt, expiresOK := auditIntegerField(event.After, "expires_at")
+		fieldsOK := auditExactFields(event.After, "scopes", "user_id", "auth_version") ||
+			auditExactFields(event.After, "scopes", "user_id", "auth_version", "expires_at") && expiresPresent && expiresOK && expiresAt > 0
 		valid = event.TargetType == "api_token" && event.Result == "success" && event.Reason == "api_token_created" &&
 			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && *record.ActorUserID == userID && targetOK &&
-			auditExactFields(event.Before) && auditExactFields(event.After, "scopes", "user_id", "auth_version") &&
+			auditExactFields(event.Before) && fieldsOK &&
 			userOK && userID > 0 && authOK && authVersion > 0 && scopesOK && scopeErr == nil
 	case "upload.failed":
 		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
@@ -546,6 +911,33 @@ func validateLegacyHistoricalAuditSchema(record auditRecord) error {
 		valid = event.TargetType == "upload" && event.Result == "failure" && auditUploadFailureReason(event.Reason) && auditUploadActor(record, ownerID) &&
 			validLowerHex(event.TargetID, 64) && auditExactFields(event.Before) && auditExactFields(event.After, "owner_id", "storage_key") &&
 			ownerOK && ownerID > 0 && storageOK && storageKey == event.TargetID
+	case "share.create":
+		resourceID, resourceOK := auditIntegerField(event.After, "resource_id")
+		expiresAt, expiresOK := auditNullableIntegerField(event.After, "expires_at")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "share" && event.Result == "success" && event.Reason == "share_created" &&
+			auditResourceActor(record) && targetOK && auditExactFields(event.Before) && auditExactFields(event.After, "expires_at", "resource_id") &&
+			resourceOK && resourceID > 0 && expiresOK && (expiresAt == nil || *expiresAt > 0)
+	case "share.revoke":
+		beforeResourceID, beforeResourceOK := auditIntegerField(event.Before, "resource_id")
+		afterResourceID, afterResourceOK := auditIntegerField(event.After, "resource_id")
+		beforeRevoked, beforeRevokedOK := auditBoolField(event.Before, "revoked")
+		afterRevoked, afterRevokedOK := auditBoolField(event.After, "revoked")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "share" && event.Result == "success" && event.Reason == "share_revoked" &&
+			auditResourceActor(record) && targetOK && auditExactFields(event.Before, "resource_id", "revoked") && auditExactFields(event.After, "resource_id", "revoked") &&
+			beforeResourceOK && beforeResourceID > 0 && afterResourceOK && afterResourceID == beforeResourceID &&
+			beforeRevokedOK && !beforeRevoked && afterRevokedOK && afterRevoked
+	case "operator.restore_finalize":
+		beforeEpoch, beforeOK := auditIntegerField(event.Before, "global_epoch")
+		afterEpoch, afterOK := auditIntegerField(event.After, "global_epoch")
+		loginRows, loginOK := auditIntegerField(event.After, "login_rows_revoked")
+		apiRows, apiOK := auditIntegerField(event.After, "api_rows_revoked")
+		shareRows, shareOK := auditIntegerField(event.After, "share_rows_revoked")
+		valid = event.TargetType == "install" && event.TargetID == "1" && event.Result == "success" && event.Reason == "restored_credentials_invalidated" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI &&
+			auditExactFields(event.Before, "global_epoch") && auditExactFields(event.After, "api_rows_revoked", "global_epoch", "login_rows_revoked", "share_rows_revoked") &&
+			beforeOK && beforeEpoch >= 0 && afterOK && afterEpoch == beforeEpoch+1 && loginOK && loginRows >= 0 && apiOK && apiRows >= 0 && shareOK && shareRows >= 0
 	}
 	if !valid {
 		return ErrInvalidAuditEvent
@@ -646,6 +1038,21 @@ func auditIntegerField(value map[string]interface{}, name string) (int64, bool) 
 	return 0, false
 }
 
+func auditNullableIntegerField(value map[string]interface{}, name string) (*int64, bool) {
+	raw, ok := value[name]
+	if !ok {
+		return nil, false
+	}
+	if raw == nil {
+		return nil, true
+	}
+	parsed, ok := auditIntegerField(value, name)
+	if !ok {
+		return nil, false
+	}
+	return &parsed, true
+}
+
 func auditBoolField(value map[string]interface{}, name string) (bool, bool) {
 	typed, ok := value[name].(bool)
 	return typed, ok
@@ -688,6 +1095,14 @@ func auditReasonIn(value string, allowed ...string) bool {
 
 func auditUploadActor(record auditRecord, ownerID int64) bool {
 	return record.ActorUserID != nil && *record.ActorUserID == ownerID && (record.AuthMethod == AuthMethodSession || record.AuthMethod == AuthMethodAPIToken)
+}
+
+func auditResourceActor(record auditRecord) bool {
+	return record.ActorUserID != nil && (record.AuthMethod == AuthMethodSession || record.AuthMethod == AuthMethodAPIToken)
+}
+
+func auditShareActor(record auditRecord) bool {
+	return record.ActorUserID != nil && record.AuthMethod == AuthMethodSession
 }
 
 func auditUploadFailureReason(value string) bool {
@@ -751,7 +1166,7 @@ func sensitiveAuditName(value string) bool {
 }
 
 func looksLikeRawCredential(value string) bool {
-	if strings.Contains(value, sessionPrefix) || strings.Contains(value, tokenPrefix) ||
+	if strings.Contains(value, sessionPrefix) || strings.Contains(value, tokenPrefix) || strings.Contains(value, sharePrefix) ||
 		strings.Contains(value, "$argon2id$") || strings.Contains(value, "$2a$") ||
 		strings.Contains(value, "$2b$") || strings.Contains(value, "$2y$") ||
 		strings.Contains(strings.ToLower(value), "authorization:") || strings.Contains(strings.ToLower(value), "password=") {
@@ -811,6 +1226,10 @@ func nullableInt64(value *int64) interface{} {
 // It verifies the anchored head, every event, contiguous event IDs, canonical
 // keyed hashes, and installed-state non-erasure.
 func (m *Manager) VerifyAuditChain(ctx context.Context) (int64, error) {
+	return m.verifyAuditChain(ctx, false)
+}
+
+func (m *Manager) verifyAuditChain(ctx context.Context, allowPendingRestore bool) (int64, error) {
 	if err := validateContext(ctx); err != nil {
 		return 0, err
 	}
@@ -819,13 +1238,20 @@ func (m *Manager) VerifyAuditChain(ctx context.Context) (int64, error) {
 		return 0, ErrAuditIntegrity
 	}
 	defer rollback(tx)
+	return m.verifyAuditChainTx(ctx, tx, allowPendingRestore)
+}
+
+// verifyAuditChainTx verifies all installed authority against one database
+// snapshot. Online authentication and actor-authorized mutations use this
+// before trusting any durable principal state.
+func (m *Manager) verifyAuditChainTx(ctx context.Context, tx *sql.Tx, allowPendingRestore bool) (int64, error) {
 	var installed sql.NullInt64
 	if err := tx.QueryRowContext(ctx, `SELECT installed_at FROM m1_install_state WHERE id = 1`).Scan(&installed); err != nil && err != sql.ErrNoRows {
 		return 0, ErrAuditIntegrity
 	}
 	var headID int64
 	var headHash, anchor []byte
-	err = tx.QueryRowContext(ctx, `SELECT last_event_id, last_event_hash, anchor_hmac FROM m1_audit_head WHERE id = 1`).Scan(&headID, &headHash, &anchor)
+	err := tx.QueryRowContext(ctx, `SELECT last_event_id, last_event_hash, anchor_hmac FROM m1_audit_head WHERE id = 1`).Scan(&headID, &headHash, &anchor)
 	if err == sql.ErrNoRows && !installed.Valid {
 		var events int64
 		if countErr := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events`).Scan(&events); countErr == nil && events == 0 {
@@ -845,8 +1271,8 @@ func (m *Manager) VerifyAuditChain(ctx context.Context) (int64, error) {
 		}
 		return 0, nil
 	}
-	if err := m.verifyAuditEventsTx(ctx, tx, headID, headHash); err != nil {
-		return 0, err
+	if err := m.verifyAuditEventsTx(ctx, tx, headID, headHash, allowPendingRestore, true); err != nil {
+		return 0, fmt.Errorf("%w: audit events", err)
 	}
 	var bootstrapEvents, invalidPreinstall int64
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE action = 'install.bootstrap'`).Scan(&bootstrapEvents); err != nil {
@@ -867,11 +1293,20 @@ func (m *Manager) VerifyAuditChain(ctx context.Context) (int64, error) {
 			return 0, ErrAuditIntegrity
 		}
 	}
+	if installed.Valid {
+		if err := m.verifyConfiguredKeySetTx(ctx, tx); err != nil {
+			return 0, fmt.Errorf("%w: configured key set", err)
+		}
+		if err := m.verifyUserAuthorityProjectionsTx(ctx, tx); err != nil {
+			return 0, fmt.Errorf("%w: user authority projection", err)
+		}
+	}
 	return headID, nil
 }
 
-// RecordAuthenticationDenial records only package-defined boundary failures.
-// It accepts no target identifier or free-form audit payload from callers.
+// RecordAuthenticationDenial validates package-defined boundary failures.
+// Authentication failures are operational telemetry, not durable authority:
+// unauthenticated requests must not be able to grow the replayed audit chain.
 func (m *Manager) RecordAuthenticationDenial(ctx context.Context, request AuthenticationDenialRequest) error {
 	if err := validateContext(ctx); err != nil {
 		return err
@@ -880,64 +1315,141 @@ func (m *Manager) RecordAuthenticationDenial(ctx context.Context, request Authen
 	if err != nil {
 		return err
 	}
-	targetType := ""
 	allowed := false
 	switch request.Method {
 	case AuthMethodBootstrap:
-		targetType = "bootstrap"
 		allowed = auditReasonIn(request.Reason, "bootstrap_request_rejected", "bootstrap_secret_rejected", "bootstrap_already_complete")
 	case AuthMethodPassword:
-		targetType = "login"
 		allowed = auditReasonIn(request.Reason, "ambiguous_credentials", "credentials_missing", "csrf_rejected", "origin_rejected", "preauth_rejected")
 	case AuthMethodSession:
-		targetType = "session"
 		allowed = auditReasonIn(request.Reason, "ambiguous_credentials", "authentication_method_rejected", "credentials_missing", "csrf_rejected", "origin_rejected")
 	case AuthMethodAPIToken:
-		targetType = "api_token"
 		allowed = auditReasonIn(request.Reason, "ambiguous_credentials", "authentication_method_rejected")
 	}
 	if !allowed {
 		return ErrInvalidInput
 	}
-	m.mutationMu.Lock()
-	defer m.mutationMu.Unlock()
-	m.usageMu.Lock()
-	defer m.usageMu.Unlock()
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return ErrAudit
-	}
-	defer rollback(tx)
-	now := m.now()
-	if request.Method == AuthMethodBootstrap {
-		if err := m.ensureInstallStateTx(ctx, tx, now.UnixMicro()); err != nil {
-			return ErrAudit
-		}
-		if err := m.initializeAuditHead(ctx, tx, now); err != nil {
-			return err
-		}
-	} else if err := m.verifyAuditPresence(ctx, tx); err != nil {
-		return err
-	}
-	pseudonym := hex.EncodeToString(keyedHMAC(m.keys.Audit, "audit-boundary-denial", []byte(request.Method), []byte(targetType)))
-	if err := m.appendDeniedAuthTx(ctx, tx, now, request.Method, targetType, pseudonym, request.Reason, metadata); err != nil {
-		return err
-	}
-	return commit(tx)
+	request.Audit = metadata
+	m.emitAuthenticationDenial(request)
+	return nil
 }
 
-func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedID int64, expectedHash []byte) error {
+func (m *Manager) emitAuthenticationDenial(request AuthenticationDenialRequest) {
+	if m.denialSink == nil || !validOperationalAuthenticationDenial(request.Method, request.Reason) {
+		return
+	}
+	now := m.now()
+	key := authenticationDenialKey{method: request.Method, reason: request.Reason}
+	m.denialMu.Lock()
+	last, seen := m.denialLast[key]
+	if seen && now.Before(last.Add(denialSinkInterval)) {
+		m.denialMu.Unlock()
+		return
+	}
+	m.denialLast[key] = now
+	m.denialMu.Unlock()
+	defer func() { _ = recover() }()
+	m.denialSink(request)
+}
+
+func validOperationalAuthenticationDenial(method AuthMethod, reason string) bool {
+	switch method {
+	case AuthMethodBootstrap:
+		return auditReasonIn(reason, "bootstrap_request_rejected", "bootstrap_secret_rejected", "bootstrap_already_complete")
+	case AuthMethodPassword:
+		return auditReasonIn(reason, "ambiguous_credentials", "credentials_missing", "credentials_rejected", "csrf_rejected", "origin_rejected", "preauth_rejected")
+	case AuthMethodSession:
+		return auditReasonIn(reason, "ambiguous_credentials", "authentication_method_rejected", "credential_rejected", "credentials_missing", "csrf_rejected", "origin_rejected")
+	case AuthMethodAPIToken:
+		return auditReasonIn(reason, "ambiguous_credentials", "authentication_method_rejected", "credential_rejected", "scope_rejected")
+	default:
+		return false
+	}
+}
+
+func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedID int64, expectedHash []byte, allowPendingRestore, verifyProjections bool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events ORDER BY event_id`)
 	if err != nil {
 		return ErrAuditIntegrity
 	}
 	previousHash := make([]byte, 32)
 	var previousID int64
+	var pendingRestore auditRecord
+	var pendingRestoreID int64
+	operatorRestorePending := false
+	legacyAuthoritySealed := false
+	var expectedEpoch int64
 	for rows.Next() {
-		eventID, storedPrevious, storedHash, err := m.verifyAuditEventRow(rows)
+		eventID, storedPrevious, storedHash, record, err := m.verifyStoredAuditEventRow(rows)
 		if err != nil || eventID != previousID+1 || subtle.ConstantTimeCompare(previousHash, storedPrevious) != 1 {
 			_ = rows.Close()
 			return ErrAuditIntegrity
+		}
+		if pendingRestoreID != 0 {
+			if !restoreAuditPair(pendingRestore, pendingRestoreID, record) {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+			pendingRestoreID = 0
+		} else if record.Event.Action == "upload.restore_rebind" {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		} else if record.Event.Action == "upload.restore_rebind.prepare" {
+			pendingRestore = record
+			pendingRestoreID = eventID
+		}
+		if legacyAuthoritySealed && validateAuditSchema(record) != nil {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		}
+		switch record.Event.Action {
+		case "operator.restore_begin":
+			if operatorRestorePending {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+			operatorRestorePending = true
+		case "upload.restore_rebind.prepare", "upload.restore_rebind", "share.restore_revoke":
+			if !operatorRestorePending {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+		case "operator.restore_finalize":
+			if !operatorRestorePending || pendingRestoreID != 0 {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+			operatorRestorePending = false
+		default:
+			if operatorRestorePending {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+		}
+		switch record.Event.Action {
+		case "preauth.create", "session.login", "session.rotate", "session.reissue":
+			epoch, ok := auditIntegerField(record.Event.After, "global_epoch")
+			_, modernBinding := record.Event.After["binding"]
+			if (!ok || epoch != expectedEpoch) && (legacyAuthoritySealed || modernBinding) {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+		}
+		if record.Event.Action == "session.global_invalidate" || record.Event.Action == "operator.restore_finalize" || record.Event.Action == "operator.legacy_seal" {
+			beforeEpoch, beforeOK := auditIntegerField(record.Event.Before, "global_epoch")
+			afterEpoch, afterOK := auditIntegerField(record.Event.After, "global_epoch")
+			if !beforeOK || !afterOK || beforeEpoch != expectedEpoch || afterEpoch != beforeEpoch+1 {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+			expectedEpoch = afterEpoch
+		}
+		if record.Event.Action == "operator.legacy_seal" {
+			if legacyAuthoritySealed {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+			legacyAuthoritySealed = true
 		}
 		previousID = eventID
 		previousHash = append(previousHash[:0], storedHash...)
@@ -952,6 +1464,106 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 	if previousID != expectedID || len(expectedHash) != 32 || subtle.ConstantTimeCompare(previousHash, expectedHash) != 1 {
 		return ErrAuditIntegrity
 	}
+	if (pendingRestoreID != 0 || operatorRestorePending) && !allowPendingRestore {
+		return ErrAuditIntegrity
+	}
+	var durableEpoch int64
+	if err := tx.QueryRowContext(ctx, `SELECT global_epoch FROM m1_install_state WHERE id = 1`).Scan(&durableEpoch); err != nil || durableEpoch != expectedEpoch {
+		return ErrAuditIntegrity
+	}
+	var bootstrapEvents int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE action = 'install.bootstrap'`).Scan(&bootstrapEvents); err != nil || bootstrapEvents < 0 || bootstrapEvents > 1 {
+		return ErrAuditIntegrity
+	}
+	if bootstrapEvents == 0 {
+		return nil
+	}
+	if !verifyProjections {
+		return nil
+	}
+	if err := m.verifyLegacySealProjectionTx(ctx, tx); err != nil {
+		return fmt.Errorf("%w: legacy seal projection", err)
+	}
+	if err := m.verifyRestoreBearerProjectionsTx(ctx, tx); err != nil {
+		return fmt.Errorf("%w: restore bearer projection", err)
+	}
+	if err := m.verifyPreAuthProjectionsTx(ctx, tx); err != nil {
+		return fmt.Errorf("%w: preauth projection", err)
+	}
+	if err := m.verifyPostRestoreCredentialProjectionsTx(ctx, tx); err != nil {
+		return fmt.Errorf("%w: post-restore credential projection", err)
+	}
+	return nil
+}
+
+func (m *Manager) verifyRestoreBearerProjectionsTx(ctx context.Context, tx *sql.Tx) error {
+	boundary, err := legacySealBoundaryTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT event_id, after_json FROM m1_audit_events WHERE event_id > ? AND action = 'operator.restore_finalize' ORDER BY event_id`, boundary.eventID)
+	if err != nil {
+		return ErrAuditIntegrity
+	}
+	type projection struct {
+		eventID int64
+		after   map[string]interface{}
+	}
+	var projections []projection
+	for rows.Next() {
+		var eventID int64
+		var afterJSON string
+		if err := rows.Scan(&eventID, &afterJSON); err != nil {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		}
+		var after map[string]interface{}
+		if decodeCanonicalObject(afterJSON, &after) != nil {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		}
+		projections = append(projections, projection{eventID: eventID, after: after})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return ErrAuditIntegrity
+	}
+	if err := rows.Close(); err != nil {
+		return ErrAuditIntegrity
+	}
+	for _, projection := range projections {
+		after := projection.after
+		anonymousCutoff, anonymousCutoffOK := auditIntegerField(after, "anonymous_login_id_cutoff")
+		anonymousDeleted, anonymousDeletedOK := auditIntegerField(after, "anonymous_login_rows_deleted")
+		loginCutoff, loginCutoffOK := auditIntegerField(after, "login_id_cutoff")
+		loginBound, loginBoundOK := auditIntegerField(after, "login_rows_bound")
+		loginProjection, loginProjectionOK := auditStringField(after, "login_projection")
+		apiCutoff, apiCutoffOK := auditIntegerField(after, "api_id_cutoff")
+		apiBound, apiBoundOK := auditIntegerField(after, "api_rows_bound")
+		apiProjection, apiProjectionOK := auditStringField(after, "api_projection")
+		if !anonymousCutoffOK || anonymousCutoff < 0 || !anonymousDeletedOK || anonymousDeleted < 0 ||
+			!loginCutoffOK || loginCutoff < 0 || anonymousCutoff != loginCutoff || !loginBoundOK || loginBound < 0 || !loginProjectionOK ||
+			!apiCutoffOK || apiCutoff < 0 || !apiBoundOK || apiBound < 0 || !apiProjectionOK {
+			return ErrAuditIntegrity
+		}
+		var survivingAnonymous int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_sessions WHERE user_id IS NULL AND id <= ?`, anonymousCutoff).Scan(&survivingAnonymous); err != nil || survivingAnonymous != 0 {
+			return ErrAuditIntegrity
+		}
+		durableLoginProjection, durableLoginBound, err := m.restoreSessionProjectionTx(ctx, tx, loginCutoff)
+		if err != nil {
+			return err
+		}
+		durableAPIProjection, durableAPIBound, err := m.restoreTokenProjectionTx(ctx, tx, apiCutoff)
+		if err != nil {
+			return err
+		}
+		if durableLoginBound != loginBound || durableAPIBound != apiBound ||
+			subtle.ConstantTimeCompare([]byte(durableLoginProjection), []byte(loginProjection)) != 1 ||
+			subtle.ConstantTimeCompare([]byte(durableAPIProjection), []byte(apiProjection)) != 1 {
+			return ErrAuditIntegrity
+		}
+	}
 	return nil
 }
 
@@ -960,22 +1572,27 @@ type auditEventScanner interface {
 }
 
 func (m *Manager) verifyAuditEventRow(scanner auditEventScanner) (int64, []byte, []byte, error) {
+	eventID, storedPrevious, storedHash, _, err := m.verifyStoredAuditEventRow(scanner)
+	return eventID, storedPrevious, storedHash, err
+}
+
+func (m *Manager) verifyStoredAuditEventRow(scanner auditEventScanner) (int64, []byte, []byte, auditRecord, error) {
 	var eventID, occurred int64
 	var actor sql.NullInt64
 	var authMethod, targetType, action, result, requestID, source string
 	var targetID, reason, beforeJSON, afterJSON sql.NullString
 	var storedPrevious, storedHash []byte
 	if err := scanner.Scan(&eventID, &occurred, &actor, &authMethod, &targetType, &targetID, &action, &result, &reason, &requestID, &source, &beforeJSON, &afterJSON, &storedPrevious, &storedHash); err == sql.ErrNoRows {
-		return 0, nil, nil, ErrAuditIntegrity
+		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	} else if err != nil {
-		return 0, nil, nil, ErrAuditIntegrity
+		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	}
 	if len(storedPrevious) != 32 || len(storedHash) != 32 || !targetID.Valid || !reason.Valid || !beforeJSON.Valid || !afterJSON.Valid {
-		return 0, nil, nil, ErrAuditIntegrity
+		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	}
 	var before, after map[string]interface{}
 	if decodeCanonicalObject(beforeJSON.String, &before) != nil || decodeCanonicalObject(afterJSON.String, &after) != nil {
-		return 0, nil, nil, ErrAuditIntegrity
+		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	}
 	var actorID *int64
 	if actor.Valid {
@@ -985,9 +1602,41 @@ func (m *Manager) verifyAuditEventRow(scanner auditEventScanner) (int64, []byte,
 	record := auditRecord{ActorUserID: actorID, AuthMethod: AuthMethod(authMethod), Metadata: AuditMetadata{RequestID: requestID, Source: Source(source)}, Event: auditEvent{TargetType: targetType, TargetID: targetID.String, Action: action, Result: result, Reason: reason.String, Before: before, After: after}}
 	_, canonicalBefore, canonicalAfter, canonical, err := canonicalHistoricalAuditEvent(eventID, fromMicros(occurred), record)
 	if err != nil || !bytes.Equal(canonicalBefore, []byte(beforeJSON.String)) || !bytes.Equal(canonicalAfter, []byte(afterJSON.String)) || subtle.ConstantTimeCompare(keyedHMAC(m.keys.Audit, "audit-event", storedPrevious, canonical), storedHash) != 1 {
-		return 0, nil, nil, ErrAuditIntegrity
+		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	}
-	return eventID, storedPrevious, storedHash, nil
+	return eventID, storedPrevious, storedHash, record, nil
+}
+
+func restoreAuditPair(prepared auditRecord, preparedID int64, committed auditRecord) bool {
+	if preparedID <= 0 || prepared.Event.Action != "upload.restore_rebind.prepare" || committed.Event.Action != "upload.restore_rebind" ||
+		prepared.ActorUserID != nil || committed.ActorUserID != nil || prepared.AuthMethod != committed.AuthMethod ||
+		prepared.Metadata != committed.Metadata || prepared.Event.TargetType != committed.Event.TargetType || prepared.Event.TargetID != committed.Event.TargetID {
+		return false
+	}
+	preparedPrior, preparedPriorOK := auditStringField(prepared.Event.Before, "artifact_identity")
+	committedPrior, committedPriorOK := auditStringField(committed.Event.Before, "artifact_identity")
+	committedPrepareID, prepareIDOK := auditIntegerField(committed.Event.Before, "prepare_event_id")
+	preparedMarker, preparedMarkerOK := auditBoolField(prepared.Event.After, "marker_restore_required")
+	committedMarker, committedMarkerOK := auditBoolField(committed.Event.After, "marker_restored")
+	if !preparedPriorOK || !committedPriorOK || preparedPrior != committedPrior || !prepareIDOK || committedPrepareID != preparedID ||
+		!preparedMarkerOK || !committedMarkerOK || preparedMarker != committedMarker {
+		return false
+	}
+	for _, field := range []string{"artifact_id", "artifact_identity", "sha256"} {
+		preparedValue, preparedOK := auditStringField(prepared.Event.After, field)
+		committedValue, committedOK := auditStringField(committed.Event.After, field)
+		if !preparedOK || !committedOK || preparedValue != committedValue {
+			return false
+		}
+	}
+	for _, field := range []string{"owner_id", "resource_id", "size"} {
+		preparedValue, preparedOK := auditIntegerField(prepared.Event.After, field)
+		committedValue, committedOK := auditIntegerField(committed.Event.After, field)
+		if !preparedOK || !committedOK || preparedValue != committedValue {
+			return false
+		}
+	}
+	return true
 }
 
 func decodeCanonicalObject(value string, destination *map[string]interface{}) error {

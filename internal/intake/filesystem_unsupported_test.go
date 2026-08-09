@@ -28,11 +28,13 @@ func TestUnsupportedPlatformNewFailsWithoutFilesystemMutation(t *testing.T) {
 
 type unsupportedStore struct{}
 
-func (unsupportedStore) Reserve(context.Context, Reservation, AuditEvent) error    { return nil }
-func (unsupportedStore) ExpectArtifact(context.Context, Reservation) error         { return nil }
-func (unsupportedStore) BindArtifact(context.Context, ArtifactBinding) error       { return nil }
-func (unsupportedStore) CommitWithAudit(context.Context, Result, AuditEvent) error { return nil }
-func (unsupportedStore) Fail(context.Context, Failure, AuditEvent) error           { return nil }
+func (unsupportedStore) Reserve(context.Context, Reservation, AuditEvent) error { return nil }
+func (unsupportedStore) ExpectArtifact(context.Context, Reservation) error      { return nil }
+func (unsupportedStore) BindArtifact(context.Context, ArtifactBinding) error    { return nil }
+func (unsupportedStore) CommitWithAudit(context.Context, Result, AuditEvent) (int64, error) {
+	return 1, nil
+}
+func (unsupportedStore) Fail(context.Context, Failure, AuditEvent) error { return nil }
 func (unsupportedStore) ListRecovery(context.Context, RecoveryQuery) ([]RecoveryRecord, error) {
 	return nil, nil
 }

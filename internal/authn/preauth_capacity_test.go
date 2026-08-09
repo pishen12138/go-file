@@ -1,9 +1,10 @@
 package authn
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
-	"encoding/binary"
 	"errors"
 	"sync"
 	"testing"
@@ -16,7 +17,7 @@ func TestBeginLoginPreAuthCapacityAndExpiryCleanup(t *testing.T) {
 	authenticated := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
 
 	now := environment.clock.Now()
-	insertAnonymousSessions(t, environment.db, now, MaxOutstandingPreAuthSessions, false)
+	insertAnonymousSessions(t, environment.manager, MaxOutstandingPreAuthSessions)
 	auditEvents := tableRowCount(t, environment.db, "m1_audit_events")
 	if _, err := environment.manager.BeginLogin(context.Background(), requestAudit(SourceWeb)); !errors.Is(err, ErrPreAuthCapacity) {
 		t.Fatalf("BeginLogin() at capacity error = %v, want ErrPreAuthCapacity", err)
@@ -40,10 +41,63 @@ func TestBeginLoginPreAuthCapacityAndExpiryCleanup(t *testing.T) {
 	}
 	assertSessionExists(t, environment.db, authenticated.Session.SessionID)
 	if got := tableRowCount(t, environment.db, "m1_audit_events"); got != auditEvents {
-		t.Fatalf("audit event count after preauth cleanup = %d, want %d", got, auditEvents)
+		t.Fatalf("audit event count after preauth cleanup = %d, want unchanged %d", got, auditEvents)
 	}
 	if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("VerifyAuditChain() after preauth cleanup error = %v", err)
+	}
+	var preAuthEvents int64
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE target_type = 'preauth'`).Scan(&preAuthEvents); err != nil || preAuthEvents != 0 {
+		t.Fatalf("durable preauth event count = %d, %v; want 0", preAuthEvents, err)
+	}
+}
+
+func TestUnauditedPreAuthRowsAuthenticateAllAuthorizationInputs(t *testing.T) {
+	tests := []struct {
+		name      string
+		statement string
+		value     interface{}
+	}{
+		{name: "created time", statement: `UPDATE m1_sessions SET created_at = created_at + 1 WHERE id = ?`},
+		{name: "expiry", statement: `UPDATE m1_sessions SET absolute_expires_at = absolute_expires_at + 1 WHERE id = ?`},
+		{name: "epoch", statement: `UPDATE m1_sessions SET global_epoch = global_epoch + 1 WHERE id = ?`},
+		{name: "auth version", statement: `UPDATE m1_sessions SET auth_version = auth_version + 1 WHERE id = ?`},
+		{name: "session HMAC", statement: `UPDATE m1_sessions SET secret_hmac = ? WHERE id = ?`, value: bytes.Repeat([]byte{0x91}, sha256.Size)},
+		{name: "CSRF HMAC", statement: `UPDATE m1_sessions SET csrf_hmac = ? WHERE id = ?`, value: bytes.Repeat([]byte{0x92}, sha256.Size)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			environment := newTestEnvironment(t, 3)
+			bootstrapAdmin(t, environment)
+			before := tableRowCount(t, environment.db, "m1_audit_events")
+			preauth, err := environment.manager.BeginLogin(context.Background(), requestAudit(SourceWeb))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := tableRowCount(t, environment.db, "m1_audit_events"); got != before {
+				t.Fatalf("BeginLogin changed audit event count from %d to %d", before, got)
+			}
+			arguments := []interface{}{preauth.Session.SessionID}
+			if test.value != nil {
+				arguments = []interface{}{test.value, preauth.Session.SessionID}
+			}
+			if _, err := environment.db.Exec(test.statement, arguments...); err != nil {
+				t.Fatal(err)
+			}
+			if err := environment.manager.VerifyPreAuthCSRF(context.Background(), preauth.Cookie.Value, preauth.CSRFToken); !errors.Is(err, ErrCSRF) {
+				t.Fatalf("VerifyPreAuthCSRF(tampered row) error = %v, want ErrCSRF", err)
+			}
+			_, err = environment.manager.Login(context.Background(), LoginRequest{
+				Username: "admin", Password: testPassword, PreAuthCookie: preauth.Cookie.Value,
+				PreAuthCSRF: preauth.CSRFToken, Audit: requestAudit(SourceWeb),
+			})
+			if !errors.Is(err, ErrCSRF) {
+				t.Fatalf("Login(tampered preauth row) error = %v, want ErrCSRF", err)
+			}
+			if got := tableRowCount(t, environment.db, "m1_audit_events"); got != before {
+				t.Fatalf("tampered preauth changed audit event count from %d to %d", before, got)
+			}
+		})
 	}
 }
 
@@ -64,8 +118,7 @@ func TestBeginLoginReclaimsRevokedPreAuthButNotAuthenticatedHistory(t *testing.T
 		t.Fatalf("replayed preauth error = %v, want ErrCSRF", err)
 	}
 
-	now := environment.clock.Now().UnixMicro()
-	if _, err := environment.db.Exec(`UPDATE m1_sessions SET revoked_at = ?, idle_expires_at = ?, absolute_expires_at = ? WHERE id = ?`, now, now-1, now-1, authenticated.Session.SessionID); err != nil {
+	if err := environment.manager.Logout(context.Background(), authenticated.Session.Actor, metadata); err != nil {
 		t.Fatal(err)
 	}
 	orphaned := beginAndLogin(t, environment, user.Username, userPassword, SourceWeb)
@@ -89,7 +142,7 @@ func TestBeginLoginReclaimsRevokedPreAuthButNotAuthenticatedHistory(t *testing.T
 func TestBeginLoginConcurrentManagersCannotExceedCapacity(t *testing.T) {
 	environment := newTestEnvironment(t, 32)
 	bootstrapAdmin(t, environment)
-	insertAnonymousSessions(t, environment.db, environment.clock.Now(), MaxOutstandingPreAuthSessions-1, false)
+	insertAnonymousSessions(t, environment.manager, MaxOutstandingPreAuthSessions-1)
 	second := secondManager(t, environment)
 
 	const callers = 32
@@ -137,7 +190,7 @@ func TestBeginLoginCapacitySurvivesManagerRestart(t *testing.T) {
 	environment := newTestEnvironment(t, 4)
 	bootstrapAdmin(t, environment)
 	now := environment.clock.Now()
-	insertAnonymousSessions(t, environment.db, now, MaxOutstandingPreAuthSessions, false)
+	insertAnonymousSessions(t, environment.manager, MaxOutstandingPreAuthSessions)
 	restarted := secondManager(t, environment)
 
 	if _, err := restarted.BeginLogin(context.Background(), requestAudit(SourceWeb)); !errors.Is(err, ErrPreAuthCapacity) {
@@ -152,28 +205,12 @@ func TestBeginLoginCapacitySurvivesManagerRestart(t *testing.T) {
 	}
 }
 
-func insertAnonymousSessions(t *testing.T, db *sql.DB, now time.Time, count int, revoked bool) {
+func insertAnonymousSessions(t *testing.T, manager *Manager, count int) {
 	t.Helper()
-	tx, err := db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rollback(tx)
-	expires := now.Add(PreAuthLifetime).UnixMicro()
 	for index := 0; index < count; index++ {
-		lookup := make([]byte, lookupLength)
-		binary.BigEndian.PutUint64(lookup, uint64(index+1))
-		binary.BigEndian.PutUint64(lookup[8:], uint64(count-index))
-		var revokedAt interface{}
-		if revoked {
-			revokedAt = now.UnixMicro()
+		if _, err := manager.BeginLogin(context.Background(), requestAudit(SourceWeb)); err != nil {
+			t.Fatalf("BeginLogin(seed %d) error = %v", index, err)
 		}
-		if _, err := tx.Exec(`INSERT INTO m1_sessions (lookup_id, secret_hmac, csrf_hmac, user_id, idle_expires_at, absolute_expires_at, last_seen_at, revoked_at, auth_version, global_epoch, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 0, 0, ?)`, lookup, make([]byte, 32), make([]byte, 32), expires, expires, now.UnixMicro(), revokedAt, now.UnixMicro()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
 	}
 }
 

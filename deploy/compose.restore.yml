@@ -1,0 +1,9 @@
+services:
+  app-data-init:
+    ports: !reset []
+  mysql:
+    ports: !reset []
+  app:
+    ports: !reset []
+  caddy:
+    ports: !reset []

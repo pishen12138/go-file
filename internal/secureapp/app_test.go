@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -43,6 +44,13 @@ type fakeAuth struct {
 	setStatus      func(context.Context, authn.Actor, authn.SetUserStatusRequest) (authn.SessionCredentials, error)
 	requireReset   func(context.Context, authn.Actor, authn.UserMutationRequest) error
 	invalidateAll  func(context.Context, authn.Actor, authn.AuditMetadata) (int64, error)
+	listResources  func(context.Context, authn.Actor, int64, int) (authn.ResourcePage, error)
+	getResource    func(context.Context, authn.Actor, int64) (authn.Resource, error)
+	deleteResource func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	listShares     func(context.Context, authn.Actor, int64) ([]authn.Share, error)
+	createShare    func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error)
+	revokeShare    func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	resolveShare   func(context.Context, string) (authn.Resource, error)
 	bootstrapCalls int
 	beginCalls     int
 	loginCalls     int
@@ -181,9 +189,59 @@ func (f *fakeAuth) InvalidateAllSessions(ctx context.Context, actor authn.Actor,
 	return 0, authn.ErrInternal
 }
 
+func (f *fakeAuth) ListResources(ctx context.Context, actor authn.Actor, beforeID int64, limit int) (authn.ResourcePage, error) {
+	if f.listResources != nil {
+		return f.listResources(ctx, actor, beforeID, limit)
+	}
+	return authn.ResourcePage{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetResource(ctx context.Context, actor authn.Actor, resourceID int64) (authn.Resource, error) {
+	if f.getResource != nil {
+		return f.getResource(ctx, actor, resourceID)
+	}
+	return authn.Resource{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) DeleteResource(ctx context.Context, actor authn.Actor, resourceID int64, metadata authn.AuditMetadata) error {
+	if f.deleteResource != nil {
+		return f.deleteResource(ctx, actor, resourceID, metadata)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) ListShares(ctx context.Context, actor authn.Actor, resourceID int64) ([]authn.Share, error) {
+	if f.listShares != nil {
+		return f.listShares(ctx, actor, resourceID)
+	}
+	return nil, authn.ErrInternal
+}
+
+func (f *fakeAuth) CreateShare(ctx context.Context, actor authn.Actor, resourceID int64, expiresAt *time.Time, metadata authn.AuditMetadata) (authn.ShareCredentials, error) {
+	if f.createShare != nil {
+		return f.createShare(ctx, actor, resourceID, expiresAt, metadata)
+	}
+	return authn.ShareCredentials{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) RevokeShare(ctx context.Context, actor authn.Actor, shareID int64, metadata authn.AuditMetadata) error {
+	if f.revokeShare != nil {
+		return f.revokeShare(ctx, actor, shareID, metadata)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) ResolveShare(ctx context.Context, token string) (authn.Resource, error) {
+	if f.resolveShare != nil {
+		return f.resolveShare(ctx, token)
+	}
+	return authn.Resource{}, authn.ErrNotFound
+}
+
 type fakeIntake struct {
 	upload          func(context.Context, intake.Request) (intake.Result, error)
 	recordRejection func(context.Context, intake.Principal, error) error
+	openBlob        func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error)
 	rejections      []error
 }
 
@@ -202,6 +260,13 @@ func (f *fakeIntake) RecordRejection(ctx context.Context, principal intake.Princ
 	return nil
 }
 
+func (f *fakeIntake) OpenVerifiedBlob(ctx context.Context, descriptor intake.BlobDescriptor) (intake.VerifiedBlob, error) {
+	if f.openBlob != nil {
+		return f.openBlob(ctx, descriptor)
+	}
+	return nil, intake.ErrVerification
+}
+
 func validOptions(t *testing.T, authentication *fakeAuth, uploads *fakeIntake) Options {
 	t.Helper()
 	origin, err := httpsecurity.NewOriginValidator("https://app.example")
@@ -215,7 +280,7 @@ func validOptions(t *testing.T, authentication *fakeAuth, uploads *fakeIntake) O
 	return Options{
 		Auth: authentication, Intake: uploads, OriginValidator: origin,
 		TrustedProxyEvaluator: proxy, RequestIDRandom: bytes.NewReader(bytes.Repeat([]byte{1}, 64<<10)),
-		MaxUploadBytes: 1024,
+		MaxUploadBytes: 1024, PublicOrigin: "https://app.example", Ready: func(context.Context) error { return nil },
 	}
 }
 
@@ -237,6 +302,9 @@ func request(method, path string, body io.Reader) *http.Request {
 func browser(r *http.Request) {
 	r.Header.Set("Origin", "https://app.example")
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	if csrf := r.Header.Get("X-CSRF-Token"); csrf != "" {
+		r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: csrf})
+	}
 }
 
 func serve(handler http.Handler, r *http.Request) *httptest.ResponseRecorder {
@@ -287,6 +355,9 @@ func TestNewValidatesOptions(t *testing.T) {
 		{"origin", func(o *Options) { o.OriginValidator = nil }},
 		{"proxy", func(o *Options) { o.TrustedProxyEvaluator = nil }},
 		{"random", func(o *Options) { o.RequestIDRandom = nil }},
+		{"public origin", func(o *Options) { o.PublicOrigin = "" }},
+		{"public origin mismatch", func(o *Options) { o.PublicOrigin = "https://other.example" }},
+		{"ready", func(o *Options) { o.Ready = nil }},
 		{"zero clock", func(o *Options) { o.Clock = func() time.Time { return time.Time{} } }},
 		{"negative max", func(o *Options) { o.MaxUploadBytes = -1 }},
 		{"raised max", func(o *Options) { o.MaxUploadBytes = intake.HardMaxFileSize + 1 }},
@@ -321,6 +392,7 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 	}
 
 	required := []struct{ method, path string }{
+		{http.MethodGet, "/readyz"}, {http.MethodGet, "/auth/session"},
 		{http.MethodPost, "/bootstrap"}, {http.MethodPost, "/auth/login/begin"},
 		{http.MethodPost, "/auth/login"}, {http.MethodPost, "/auth/logout"},
 		{http.MethodPut, "/auth/password"}, {http.MethodPost, "/auth/sessions/invalidate-all"},
@@ -328,7 +400,10 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 		{http.MethodPost, "/users"}, {http.MethodPut, "/users/1/password"},
 		{http.MethodPut, "/users/1/role"}, {http.MethodPut, "/users/1/status"},
 		{http.MethodPut, "/users/1/reset-required"}, {http.MethodPost, "/users/1/credentials/revoke"},
-		{http.MethodPost, "/intakes"},
+		{http.MethodPost, "/intakes"}, {http.MethodGet, "/resources"},
+		{http.MethodGet, "/resources/1"}, {http.MethodGet, "/resources/1/download"},
+		{http.MethodDelete, "/resources/1"}, {http.MethodGet, "/resources/1/shares"},
+		{http.MethodPost, "/resources/1/shares"}, {http.MethodDelete, "/shares/1"},
 	}
 	for _, route := range required {
 		result := serve(handler, request(route.method, route.path, nil))
@@ -337,8 +412,11 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 		}
 		assertSecurityHeaders(t, result)
 	}
+	if methods := allowedMethods("/s/gfs_v1_token"); len(methods) != 1 || methods[0] != http.MethodGet {
+		t.Fatalf("anonymous share route methods = %v", methods)
+	}
 
-	legacy := []string{"/", "/status", "/login", "/logout", "/api/file", "/api/image", "/api/v1/file", "/upload", "/upload/x", "/image", "/image/x", "/explorer", "/video", "/healthz/", "/Healthz", "/auth//login"}
+	legacy := []string{"/status", "/login", "/logout", "/api/file", "/api/image", "/api/v1/file", "/upload", "/upload/x", "/image", "/image/x", "/explorer", "/video", "/healthz/", "/Healthz", "/auth//login"}
 	for _, path := range legacy {
 		result := serve(handler, request(http.MethodGet, path, nil))
 		if result.Code != http.StatusNotFound || result.Header().Get("Location") != "" {
@@ -392,6 +470,276 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 	malformed.Header.Set("Forwarded", "for=bad, for=worse")
 	if result := serve(proxied, malformed); result.Code != http.StatusBadRequest {
 		t.Errorf("malformed forwarding status = %d", result.Code)
+	}
+}
+
+func TestUIReadinessAndResourceQueryPolicy(t *testing.T) {
+	authentication := &fakeAuth{
+		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+			return authn.SessionPrincipal{}, nil
+		},
+		listResources: func(_ context.Context, _ authn.Actor, beforeID int64, limit int) (authn.ResourcePage, error) {
+			if beforeID != 9 || limit != 3 {
+				t.Fatalf("resource page = before %d limit %d", beforeID, limit)
+			}
+			return authn.ResourcePage{Resources: []authn.Resource{{ID: 8, OriginalFilename: "public.txt"}}}, nil
+		},
+	}
+	options := validOptions(t, authentication, &fakeIntake{})
+	readyErr := error(nil)
+	options.Ready = func(context.Context) error { return readyErr }
+	handler, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct{ path, contentType string }{
+		{path: "/", contentType: "text/html; charset=utf-8"},
+		{path: "/assets/app.css", contentType: "text/css; charset=utf-8"},
+		{path: "/assets/app.js", contentType: "text/javascript; charset=utf-8"},
+	} {
+		result := serve(handler, request(http.MethodGet, test.path, nil))
+		if result.Code != http.StatusOK || result.Header().Get("Content-Type") != test.contentType || result.Header().Get(httpsecurity.RequestIDHeader) == "" {
+			t.Fatalf("GET %s = %d Content-Type %q Request-ID %q", test.path, result.Code, result.Header().Get("Content-Type"), result.Header().Get(httpsecurity.RequestIDHeader))
+		}
+		csp := result.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") || result.Header().Get("Strict-Transport-Security") != httpsecurity.StrictTransportPolicy {
+			t.Fatalf("UI security headers for %s: CSP=%q HSTS=%q", test.path, csp, result.Header().Get("Strict-Transport-Security"))
+		}
+	}
+	if result := serve(handler, request(http.MethodGet, "/?x=1", nil)); result.Code != http.StatusBadRequest {
+		t.Fatalf("UI query status = %d", result.Code)
+	}
+	if result := serve(handler, request(http.MethodGet, "/readyz", nil)); result.Code != http.StatusNoContent {
+		t.Fatalf("ready status = %d body=%s", result.Code, result.Body.String())
+	}
+	readyErr = errors.New("private database path")
+	result := serve(handler, request(http.MethodGet, "/readyz", nil))
+	assertErrorEnvelope(t, result, http.StatusServiceUnavailable, "service_unavailable", "service is not ready")
+	if strings.Contains(result.Body.String(), "database") {
+		t.Fatalf("readiness leaked internal error: %s", result.Body.String())
+	}
+
+	valid := request(http.MethodGet, "/resources?before_id=9&limit=3", nil)
+	valid.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+	if result := serve(handler, valid); result.Code != http.StatusOK || strings.Contains(result.Body.String(), "storage_key") {
+		t.Fatalf("valid resource query = %d %s", result.Code, result.Body.String())
+	}
+	for _, query := range []string{
+		"?", "?before_id=", "?before_id=0", "?before_id=01", "?before_id=1&before_id=2",
+		"?limit=0", "?limit=101", "?limit=01", "?unknown=1", "?before_id=1%30",
+	} {
+		r := request(http.MethodGet, "/resources"+query, nil)
+		r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+		if result := serve(handler, r); result.Code != http.StatusBadRequest {
+			t.Errorf("resource query %q = %d body=%s", query, result.Code, result.Body.String())
+		}
+	}
+}
+
+func TestSessionRecoveryRequiresVerifiedCSRFCookie(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	verified := ""
+	authentication := &fakeAuth{
+		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+			return authn.SessionPrincipal{
+				UserID: 4, Username: "owner", Role: authn.RoleUser,
+				IdleExpiresAt: now.Add(time.Minute), AbsoluteExpiresAt: now.Add(time.Hour),
+			}, nil
+		},
+		verifyCSRF: func(_ context.Context, _ authn.Actor, token string) error {
+			verified = token
+			if token != "recovered-csrf" {
+				return authn.ErrCSRF
+			}
+			return nil
+		},
+	}
+	handler := newHandler(t, authentication, &fakeIntake{})
+	r := request(http.MethodGet, "/auth/session", nil)
+	r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+	r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "recovered-csrf"})
+	result := serve(handler, r)
+	if result.Code != http.StatusOK || verified != "recovered-csrf" || !strings.Contains(result.Body.String(), `"username":"owner"`) || !strings.Contains(result.Body.String(), "absolute_expires_at") {
+		t.Fatalf("session recovery = %d verified=%q body=%s", result.Code, verified, result.Body.String())
+	}
+
+	for _, cookies := range [][]http.Cookie{
+		{{Name: authn.SessionCookieName, Value: "session"}},
+		{{Name: authn.SessionCookieName, Value: "session"}, {Name: csrfCookieName, Value: "wrong"}},
+		{{Name: authn.SessionCookieName, Value: "session"}, {Name: csrfCookieName, Value: "recovered-csrf"}, {Name: csrfCookieName, Value: "duplicate"}},
+	} {
+		r := request(http.MethodGet, "/auth/session", nil)
+		for index := range cookies {
+			r.AddCookie(&cookies[index])
+		}
+		if result := serve(handler, r); result.Code != http.StatusUnauthorized {
+			t.Errorf("invalid recovery cookies %#v = %d body=%s", cookies, result.Code, result.Body.String())
+		}
+	}
+}
+
+type gatedBlob struct {
+	first       []byte
+	second      []byte
+	release     <-chan struct{}
+	firstServed bool
+	closed      bool
+}
+
+func (b *gatedBlob) Read(destination []byte) (int, error) {
+	if !b.firstServed {
+		b.firstServed = true
+		return copy(destination, b.first), nil
+	}
+	if len(b.second) == 0 {
+		return 0, io.EOF
+	}
+	<-b.release
+	n := copy(destination, b.second)
+	b.second = b.second[n:]
+	return n, nil
+}
+
+func (b *gatedBlob) Close() error { b.closed = true; return nil }
+func (b *gatedBlob) Size() int64  { return int64(len(b.first) + len(b.second)) }
+
+type firstWriteRecorder struct {
+	header     http.Header
+	status     int
+	body       bytes.Buffer
+	firstWrite chan struct{}
+	once       sync.Once
+}
+
+func (w *firstWriteRecorder) Header() http.Header { return w.header }
+func (w *firstWriteRecorder) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+func (w *firstWriteRecorder) Write(value []byte) (int, error) {
+	n, err := w.body.Write(value)
+	w.once.Do(func() { close(w.firstWrite) })
+	return n, err
+}
+
+func TestResourceDownloadStreamsWithSafeHeadersAndConcealsAccess(t *testing.T) {
+	release := make(chan struct{})
+	blob := &gatedBlob{first: []byte("abc"), second: []byte("def"), release: release}
+	resource := authn.Resource{
+		ID: 7, OwnerID: 4, OriginalFilename: "report, final.txt", ContentType: "text/plain", Size: 6,
+		SHA256: strings.Repeat("a", 64), Status: authn.ResourceStatusActive,
+		StorageKey: strings.Repeat("b", 64), ArtifactID: strings.Repeat("c", 64), ArtifactIdentity: strings.Repeat("d", 48),
+	}
+	authentication := &fakeAuth{
+		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+			return authn.SessionPrincipal{}, nil
+		},
+		getResource: func(_ context.Context, _ authn.Actor, resourceID int64) (authn.Resource, error) {
+			if resourceID != resource.ID {
+				return authn.Resource{}, authn.ErrNotFound
+			}
+			return resource, nil
+		},
+	}
+	uploads := &fakeIntake{openBlob: func(_ context.Context, descriptor intake.BlobDescriptor) (intake.VerifiedBlob, error) {
+		if descriptor.StorageKey != resource.StorageKey || descriptor.ArtifactID != resource.ArtifactID || descriptor.ArtifactIdentity != resource.ArtifactIdentity || descriptor.Size != resource.Size || descriptor.SHA256 != resource.SHA256 {
+			t.Fatalf("blob descriptor = %#v", descriptor)
+		}
+		return blob, nil
+	}}
+	handler := newHandler(t, authentication, uploads)
+	r := request(http.MethodGet, "/resources/7/download", nil)
+	r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+	recorder := &firstWriteRecorder{header: make(http.Header), firstWrite: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(recorder, r)
+		close(done)
+	}()
+	waitForTestSignal(t, recorder.firstWrite, "download was buffered until the blob finished")
+	if recorder.body.String() != "abc" {
+		t.Fatalf("first streamed bytes = %q", recorder.body.String())
+	}
+	close(release)
+	waitForTestSignal(t, done, "download did not finish")
+	if recorder.status != http.StatusOK || recorder.body.String() != "abcdef" || !blob.closed {
+		t.Fatalf("download = status %d body %q closed=%v", recorder.status, recorder.body.String(), blob.closed)
+	}
+	wantHeaders := map[string]string{
+		"Content-Type": "application/octet-stream", "Content-Length": "6", "Cache-Control": "no-store",
+		"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+		"Content-Security-Policy": httpsecurity.ContentSecurityPolicy,
+	}
+	for name, want := range wantHeaders {
+		if got := recorder.header.Get(name); got != want {
+			t.Errorf("download %s = %q, want %q", name, got, want)
+		}
+	}
+	disposition, params, err := mime.ParseMediaType(recorder.header.Get("Content-Disposition"))
+	if err != nil || disposition != "attachment" || params["filename"] != resource.OriginalFilename {
+		t.Fatalf("Content-Disposition = %q parsed=%q %#v err=%v", recorder.header.Get("Content-Disposition"), disposition, params, err)
+	}
+
+	authentication.getResource = func(context.Context, authn.Actor, int64) (authn.Resource, error) {
+		return authn.Resource{}, authn.ErrPermissionDenied
+	}
+	concealed := request(http.MethodGet, "/resources/7", nil)
+	concealed.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+	assertErrorEnvelope(t, serve(handler, concealed), http.StatusNotFound, "not_found", "resource was not found")
+}
+
+func TestDirectPanicRecoveryBeforeAndAfterCommit(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		handler    http.Handler
+		wantStatus int
+		wantBody   string
+		wantAbort  bool
+	}{
+		{
+			name: "before commit", wantStatus: http.StatusInternalServerError,
+			handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("private path") }),
+		},
+		{
+			name: "after commit", wantStatus: http.StatusOK, wantBody: "abc", wantAbort: true,
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Content-Length", "6")
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("abc"))
+				panic("private path")
+			}),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			random := bytes.NewReader(bytes.Repeat([]byte{2}, 32))
+			handler := routeAwareRecovery(httpsecurity.RequestIDMiddleware(random)(test.handler))
+			result := httptest.NewRecorder()
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				handler.ServeHTTP(result, request(http.MethodGet, "/s/gfs_v1_token", nil))
+			}()
+			if test.wantAbort && recovered != http.ErrAbortHandler || !test.wantAbort && recovered != nil {
+				t.Fatalf("recovered panic = %#v, want abort=%v", recovered, test.wantAbort)
+			}
+			if result.Code != test.wantStatus || result.Header().Get(httpsecurity.RequestIDHeader) == "" || result.Header().Get("Strict-Transport-Security") != httpsecurity.StrictTransportPolicy || result.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("panic response = %d headers=%v", result.Code, result.Header())
+			}
+			if test.wantBody != "" {
+				if result.Body.String() != test.wantBody || strings.Contains(result.Body.String(), "internal_error") {
+					t.Fatalf("committed panic body = %q", result.Body.String())
+				}
+				return
+			}
+			assertErrorEnvelope(t, result, http.StatusInternalServerError, "internal_error", "request could not be completed")
+			if strings.Contains(result.Body.String(), "private") {
+				t.Fatalf("panic leaked: %s", result.Body.String())
+			}
+		})
 	}
 }
 
@@ -584,15 +932,21 @@ func TestBeginLoginReplacesOnlyOneStaleSessionCookie(t *testing.T) {
 func assertSessionCookie(t *testing.T, response *httptest.ResponseRecorder, value string, deleted bool) {
 	t.Helper()
 	cookies := response.Result().Cookies()
-	if len(cookies) != 1 {
+	if len(cookies) != 2 {
 		t.Fatalf("Set-Cookie count = %d (%v)", len(cookies), response.Header().Values("Set-Cookie"))
 	}
-	cookie := cookies[0]
-	if cookie.Name != authn.SessionCookieName || cookie.Value != value || cookie.Path != "/" || cookie.Domain != "" || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("session cookie = %#v", cookie)
+	session, csrf := cookies[0], cookies[1]
+	if session.Name != authn.SessionCookieName || session.Value != value || session.Path != "/" || session.Domain != "" || !session.Secure || !session.HttpOnly || session.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("session cookie = %#v", session)
 	}
-	if deleted && cookie.MaxAge >= 0 {
-		t.Fatalf("deletion cookie MaxAge = %d", cookie.MaxAge)
+	if csrf.Name != csrfCookieName || csrf.Path != "/" || csrf.Domain != "" || !csrf.Secure || csrf.HttpOnly || csrf.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("CSRF cookie = %#v", csrf)
+	}
+	if deleted && (session.MaxAge >= 0 || csrf.MaxAge >= 0) {
+		t.Fatalf("deletion cookie MaxAge = %d/%d", session.MaxAge, csrf.MaxAge)
+	}
+	if !deleted && (csrf.Value == "" || csrf.Expires != session.Expires || csrf.MaxAge != session.MaxAge) {
+		t.Fatalf("CSRF cookie lifetime/value = %#v, session = %#v", csrf, session)
 	}
 }
 
@@ -813,7 +1167,7 @@ func TestIntakeAuthenticatesBeforeReadAndCommitUnknown(t *testing.T) {
 		if string(data) != "plain text" || request.ExpectedSize == nil || *request.ExpectedSize != 10 || request.OriginalFilename != "note.txt" || request.DeclaredMIME != "text/plain" {
 			t.Fatalf("intake request = %#v data=%q", request, data)
 		}
-		result := intake.Result{StorageKey: storageKey, OriginalFilename: request.OriginalFilename, MIME: request.DeclaredMIME, Size: 10}
+		result := intake.Result{ResourceID: 17, StorageKey: storageKey, OriginalFilename: request.OriginalFilename, MIME: request.DeclaredMIME, Size: 10}
 		return result, &intake.CommitUnknownError{Result: result, Cause: errors.New("database password and C:/private/path")}
 	}}
 	handler = newHandler(t, authentication, uploads)
@@ -823,7 +1177,7 @@ func TestIntakeAuthenticatesBeforeReadAndCommitUnknown(t *testing.T) {
 	r.Header.Set("Content-Type", "text/plain")
 	r.Header.Set("Content-Disposition", `attachment; filename="note.txt"`)
 	result = serve(handler, r)
-	if result.Code != http.StatusServiceUnavailable || !strings.Contains(result.Body.String(), storageKey) {
+	if result.Code != http.StatusServiceUnavailable || strings.Contains(result.Body.String(), storageKey) || !strings.Contains(result.Body.String(), `"resource_id":17`) {
 		t.Fatalf("commit unknown = %d %s", result.Code, result.Body.String())
 	}
 	if strings.Contains(result.Body.String(), "password") || strings.Contains(result.Body.String(), "private/path") {
@@ -834,10 +1188,10 @@ func TestIntakeAuthenticatesBeforeReadAndCommitUnknown(t *testing.T) {
 			Code string `json:"code"`
 		} `json:"error"`
 		Reconciliation struct {
-			StorageKey string `json:"storage_key"`
+			ResourceID int64 `json:"resource_id"`
 		} `json:"reconciliation"`
 	}
-	if err := json.Unmarshal(result.Body.Bytes(), &response); err != nil || response.Error.Code != "commit_unknown" || response.Reconciliation.StorageKey != storageKey {
+	if err := json.Unmarshal(result.Body.Bytes(), &response); err != nil || response.Error.Code != "commit_unknown" || response.Reconciliation.ResourceID != 17 {
 		t.Fatalf("commit unknown JSON = %#v, %v", response, err)
 	}
 }
@@ -945,7 +1299,7 @@ func TestMultipartIntakeIsBoundedStrictAndStreaming(t *testing.T) {
 		if !bytes.Equal(data, payload) || request.ExpectedSize == nil || *request.ExpectedSize != int64(len(payload)) || request.OriginalFilename != "note.txt" || request.DeclaredMIME != "text/plain" {
 			t.Fatalf("multipart intake request = %#v payload=%d", request, len(data))
 		}
-		return intake.Result{StorageKey: strings.Repeat("b", 64), OriginalFilename: request.OriginalFilename, MIME: request.DeclaredMIME, Size: int64(len(data))}, nil
+		return intake.Result{ResourceID: 1, StorageKey: strings.Repeat("b", 64), OriginalFilename: request.OriginalFilename, MIME: request.DeclaredMIME, Size: int64(len(data))}, nil
 	}}
 	r := multipartRequest(observed, int64(len(body)), contentType, int64(len(payload)))
 	result := serve(newHandler(t, authentication, uploads), r)
@@ -1525,7 +1879,7 @@ func TestSuccessfulSessionAuthenticationDoesNotConsumeTokenRateLimit(t *testing.
 		},
 	}
 	uploads := &fakeIntake{upload: func(context.Context, intake.Request) (intake.Result, error) {
-		return intake.Result{}, nil
+		return intake.Result{ResourceID: 1}, nil
 	}}
 	handler := newHandler(t, authentication, uploads)
 
@@ -1716,7 +2070,7 @@ func TestPreAuthCapacityAndUploadErrorMappings(t *testing.T) {
 		disposition string
 		wantReason  error
 	}{
-		{name: "content type", contentType: "application/octet-stream", disposition: `attachment; filename="note.txt"`, wantReason: intake.ErrTypeMismatch},
+		{name: "content type", contentType: "not a mime", disposition: `attachment; filename="note.txt"`, wantReason: intake.ErrTypeMismatch},
 		{name: "filename", contentType: "text/plain", disposition: `inline; filename="note.txt"`, wantReason: intake.ErrInvalidRequest},
 	} {
 		t.Run("pre-intake audit/"+test.name, func(t *testing.T) {

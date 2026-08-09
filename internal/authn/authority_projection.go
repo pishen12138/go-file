@@ -1,0 +1,364 @@
+package authn
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"time"
+)
+
+type userAuthorityProjection struct {
+	ID            int64
+	Username      string
+	PasswordHash  []byte
+	ResetRequired bool
+	Role          string
+	Status        string
+	AuthVersion   int64
+	CreatedAt     int64
+	UpdatedAt     int64
+}
+
+type userAuditState struct {
+	ID            int64
+	Username      string
+	Password      string
+	ResetRequired bool
+	Role          string
+	Status        string
+	AuthVersion   int64
+	CreatedAt     int64
+	UpdatedAt     int64
+	Binding       string
+}
+
+type userAuthorityTransition struct {
+	eventID  int64
+	occurred int64
+	actor    sql.NullInt64
+	method   AuthMethod
+	target   int64
+	action   string
+	before   map[string]interface{}
+	after    map[string]interface{}
+}
+
+func (m *Manager) userPasswordBinding(userID int64, passwordHash []byte) string {
+	parts := [][]byte{encodeInt64(userID), passwordHash}
+	sessionProof := keyedHMAC(m.keys.Sessions, "user-password-projection-v2", parts...)
+	tokenProof := keyedHMAC(m.keys.Tokens, "user-password-projection-v2", parts...)
+	csrfProof := keyedHMAC(m.keys.CSRF, "user-password-projection-v2", parts...)
+	return hex.EncodeToString(keyedHMAC(m.keys.Audit, "user-password-projection-v2", sessionProof, tokenProof, csrfProof))
+}
+
+func (m *Manager) userAuthorityBinding(projection userAuthorityProjection) string {
+	reset := byte(0)
+	if projection.ResetRequired {
+		reset = 1
+	}
+	parts := [][]byte{
+		encodeInt64(projection.ID), []byte(projection.Username), projection.PasswordHash, []byte{reset},
+		[]byte(projection.Role), []byte(projection.Status), encodeInt64(projection.AuthVersion),
+		encodeInt64(projection.CreatedAt), encodeInt64(projection.UpdatedAt),
+	}
+	sessionProof := keyedHMAC(m.keys.Sessions, "user-authority-projection-v2", parts...)
+	tokenProof := keyedHMAC(m.keys.Tokens, "user-authority-projection-v2", parts...)
+	csrfProof := keyedHMAC(m.keys.CSRF, "user-authority-projection-v2", parts...)
+	return hex.EncodeToString(keyedHMAC(m.keys.Audit, "user-authority-projection-v2", sessionProof, tokenProof, csrfProof))
+}
+
+func readUserAuthorityProjection(ctx context.Context, query rowQueryer, userID int64) (userAuthorityProjection, error) {
+	var projection userAuthorityProjection
+	var reset int64
+	err := query.QueryRowContext(ctx, `SELECT id, username, password_hash, reset_required, role, status, auth_version, created_at, updated_at FROM m1_users WHERE id = ?`, userID).
+		Scan(&projection.ID, &projection.Username, &projection.PasswordHash, &reset, &projection.Role, &projection.Status, &projection.AuthVersion, &projection.CreatedAt, &projection.UpdatedAt)
+	if err != nil || reset != 0 && reset != 1 {
+		return userAuthorityProjection{}, ErrAuditIntegrity
+	}
+	projection.ResetRequired = reset == 1
+	if !validUserAuthorityProjection(projection) {
+		return userAuthorityProjection{}, ErrAuditIntegrity
+	}
+	return projection, nil
+}
+
+func (m *Manager) readAuthenticatedUserCandidate(ctx context.Context, username string) (User, []byte, int64, error) {
+	var projection userAuthorityProjection
+	var reset int64
+	err := m.db.QueryRowContext(ctx, `SELECT id, username, password_hash, reset_required, role, status, auth_version, created_at, updated_at FROM m1_users WHERE username = ?`, username).
+		Scan(&projection.ID, &projection.Username, &projection.PasswordHash, &reset, &projection.Role, &projection.Status, &projection.AuthVersion, &projection.CreatedAt, &projection.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return User{}, nil, 0, sql.ErrNoRows
+	}
+	if err != nil || reset != 0 && reset != 1 {
+		return User{}, nil, 0, ErrAuditIntegrity
+	}
+	projection.ResetRequired = reset == 1
+	if !validUserAuthorityProjection(projection) {
+		return User{}, nil, 0, ErrAuditIntegrity
+	}
+	row := m.db.QueryRowContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE target_type = 'user' AND target_id = ? ORDER BY event_id DESC LIMIT 1`, fmt.Sprint(projection.ID))
+	_, _, _, record, err := m.verifyStoredAuditEventRow(row)
+	if err != nil {
+		return User{}, nil, 0, ErrAuditIntegrity
+	}
+	after := record.Event.After
+	if record.Event.Action == "install.bootstrap" {
+		if _, modern := after["key_set_binding"]; !modern {
+			return User{}, nil, 0, ErrAuditIntegrity
+		}
+		after = make(map[string]interface{}, len(record.Event.After)-1)
+		for name, value := range record.Event.After {
+			if name != "key_set_binding" {
+				after[name] = value
+			}
+		}
+	}
+	state, stateOK := readUserAuditState(projection.ID, after)
+	if !stateOK || projection.Username != state.Username || projection.ResetRequired != state.ResetRequired || projection.Role != state.Role ||
+		projection.Status != state.Status || projection.AuthVersion != state.AuthVersion || projection.CreatedAt != state.CreatedAt || projection.UpdatedAt != state.UpdatedAt ||
+		subtle.ConstantTimeCompare([]byte(m.userAuthorityBinding(projection)), []byte(state.Binding)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(m.userPasswordBinding(projection.ID, projection.PasswordHash)), []byte(state.Password)) != 1 {
+		return User{}, nil, 0, ErrAuditIntegrity
+	}
+	user := User{
+		ID: projection.ID, Username: projection.Username, ResetRequired: projection.ResetRequired, Role: projection.Role, Status: projection.Status,
+		AuthVersion: projection.AuthVersion, CreatedAt: time.UnixMicro(projection.CreatedAt).UTC(), UpdatedAt: time.UnixMicro(projection.UpdatedAt).UTC(),
+	}
+	return user, projection.PasswordHash, reset, nil
+}
+
+func validUserAuthorityProjection(projection userAuthorityProjection) bool {
+	return projection.ID > 0 && validateUsername(projection.Username) == nil && len(projection.PasswordHash) > 0 && len(projection.PasswordHash) <= 255 &&
+		validRole(projection.Role) && validAuditUserStatus(projection.Status) && projection.AuthVersion > 0 &&
+		projection.CreatedAt > 0 && projection.UpdatedAt >= projection.CreatedAt
+}
+
+func (m *Manager) userAuthorityAuditState(projection userAuthorityProjection) map[string]interface{} {
+	return map[string]interface{}{
+		"auth_version":     projection.AuthVersion,
+		"binding":          m.userAuthorityBinding(projection),
+		"created_at":       projection.CreatedAt,
+		"verifier_binding": m.userPasswordBinding(projection.ID, projection.PasswordHash),
+		"reset_required":   projection.ResetRequired,
+		"role":             projection.Role,
+		"status":           projection.Status,
+		"updated_at":       projection.UpdatedAt,
+		"username":         projection.Username,
+	}
+}
+
+func readUserAuditState(userID int64, value map[string]interface{}) (userAuditState, bool) {
+	state := userAuditState{ID: userID}
+	var authOK, bindingOK, createdOK, passwordOK, resetOK, roleOK, statusOK, updatedOK, usernameOK bool
+	state.AuthVersion, authOK = auditIntegerField(value, "auth_version")
+	state.Binding, bindingOK = auditStringField(value, "binding")
+	state.CreatedAt, createdOK = auditIntegerField(value, "created_at")
+	state.Password, passwordOK = auditStringField(value, "verifier_binding")
+	state.ResetRequired, resetOK = auditBoolField(value, "reset_required")
+	state.Role, roleOK = auditStringField(value, "role")
+	state.Status, statusOK = auditStringField(value, "status")
+	state.UpdatedAt, updatedOK = auditIntegerField(value, "updated_at")
+	state.Username, usernameOK = auditStringField(value, "username")
+	valid := userID > 0 && auditExactFields(value, "auth_version", "binding", "created_at", "reset_required", "role", "status", "updated_at", "username", "verifier_binding") &&
+		authOK && state.AuthVersion > 0 && bindingOK && validLowerHex(state.Binding, sha256.Size*2) && createdOK && state.CreatedAt > 0 &&
+		passwordOK && validLowerHex(state.Password, sha256.Size*2) &&
+		resetOK && roleOK && validRole(state.Role) && statusOK && validAuditUserStatus(state.Status) && updatedOK && state.UpdatedAt >= state.CreatedAt &&
+		usernameOK && validateUsername(state.Username) == nil
+	return state, valid
+}
+
+func sameUserAuditState(left, right userAuditState) bool {
+	return left.ID == right.ID && left.Username == right.Username && left.ResetRequired == right.ResetRequired && left.Role == right.Role &&
+		left.Status == right.Status && left.AuthVersion == right.AuthVersion && left.CreatedAt == right.CreatedAt && left.UpdatedAt == right.UpdatedAt &&
+		subtle.ConstantTimeCompare([]byte(left.Binding), []byte(right.Binding)) == 1 && subtle.ConstantTimeCompare([]byte(left.Password), []byte(right.Password)) == 1
+}
+
+func activeAuditUser(state userAuditState) bool {
+	return state.ID > 0 && state.Status == UserStatusActive && !state.ResetRequired
+}
+
+func activeAuditAdministrator(state userAuditState) bool {
+	return activeAuditUser(state) && state.Role == RoleAdmin
+}
+
+func validUserAuthorityCreation(states map[int64]userAuditState, item userAuthorityTransition, next userAuditState) bool {
+	return item.actor.Valid && item.method == AuthMethodSession && auditExactFields(item.before) &&
+		next.Role == RoleUser && next.Status == UserStatusActive && !next.ResetRequired && next.AuthVersion == 1 &&
+		next.CreatedAt == item.occurred && next.UpdatedAt == next.CreatedAt && activeAuditAdministrator(states[item.actor.Int64])
+}
+
+func validUserAuthorityMutation(states map[int64]userAuditState, item userAuthorityTransition, current, next userAuditState) bool {
+	previous, previousOK := readUserAuditState(item.target, item.before)
+	if !previousOK || !sameUserAuditState(current, previous) || !item.actor.Valid || next.ID != current.ID ||
+		next.Username != current.Username || next.CreatedAt != current.CreatedAt || next.UpdatedAt < current.UpdatedAt {
+		return false
+	}
+	actorState, actorOK := states[item.actor.Int64]
+	switch item.action {
+	case "user.password.change":
+		return item.method == AuthMethodSession && item.actor.Int64 == item.target && current.Status == UserStatusActive && !current.ResetRequired &&
+			next.Role == current.Role && next.Status == current.Status && !next.ResetRequired && next.AuthVersion == current.AuthVersion+1 && next.Password != current.Password
+	case "user.password.reset":
+		return item.method == AuthMethodSession && actorOK && activeAuditAdministrator(actorState) && next.Role == current.Role && next.Status == current.Status &&
+			!next.ResetRequired && next.AuthVersion == current.AuthVersion+1 && next.Password != current.Password
+	case "user.password.rehash":
+		return item.method == AuthMethodPassword && item.actor.Int64 == item.target && current.Status == UserStatusActive && !current.ResetRequired &&
+			next.Role == current.Role && next.Status == current.Status && next.ResetRequired == current.ResetRequired &&
+			next.AuthVersion == current.AuthVersion && next.Password != current.Password
+	case "credentials.revoke":
+		return item.method == AuthMethodSession && actorOK && activeAuditUser(actorState) && (item.actor.Int64 == item.target || activeAuditAdministrator(actorState)) &&
+			next.Role == current.Role && next.Status == current.Status && next.ResetRequired == current.ResetRequired && next.AuthVersion == current.AuthVersion+1 && next.Password == current.Password
+	case "user.enable":
+		return item.method == AuthMethodSession && actorOK && activeAuditAdministrator(actorState) && current.Status == UserStatusDisabled &&
+			next.Status == UserStatusActive && next.Role == current.Role && next.ResetRequired == current.ResetRequired && next.AuthVersion == current.AuthVersion+1 && next.Password == current.Password
+	case "user.disable":
+		return item.method == AuthMethodSession && actorOK && activeAuditAdministrator(actorState) && current.Status != UserStatusDisabled &&
+			next.Status == UserStatusDisabled && next.Role == current.Role && next.ResetRequired == current.ResetRequired && next.AuthVersion == current.AuthVersion+1 && next.Password == current.Password
+	case "user.promote":
+		return item.method == AuthMethodSession && actorOK && activeAuditAdministrator(actorState) && current.Role == RoleUser && next.Role == RoleAdmin &&
+			next.Status == current.Status && next.ResetRequired == current.ResetRequired && next.AuthVersion == current.AuthVersion+1 && next.Password == current.Password
+	case "user.demote":
+		return item.method == AuthMethodSession && actorOK && activeAuditAdministrator(actorState) && current.Role == RoleAdmin && next.Role == RoleUser &&
+			next.Status == current.Status && next.ResetRequired == current.ResetRequired && next.AuthVersion == current.AuthVersion+1 && next.Password == current.Password
+	case "user.password_reset.require":
+		return item.method == AuthMethodSession && actorOK && activeAuditAdministrator(actorState) && !current.ResetRequired && next.ResetRequired &&
+			next.Role == current.Role && next.Status == current.Status && next.AuthVersion == current.AuthVersion+1 && next.Password == current.Password
+	default:
+		return false
+	}
+}
+
+func (m *Manager) verifyUserAuthorityProjectionsTx(ctx context.Context, tx *sql.Tx) error {
+	boundary, err := legacySealBoundaryTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	actions := "'install.bootstrap', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+	if boundary.eventID != 0 {
+		actions = "'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_id, action, before_json, after_json FROM m1_audit_events WHERE event_id > ? AND target_type = 'user' AND action IN (`+actions+`) ORDER BY event_id`, boundary.eventID)
+	if err != nil {
+		return ErrAuditIntegrity
+	}
+	transitions := make([]userAuthorityTransition, 0)
+	for rows.Next() {
+		var item userAuthorityTransition
+		var method, targetID, beforeJSON, afterJSON string
+		if err := rows.Scan(&item.eventID, &item.occurred, &item.actor, &method, &targetID, &item.action, &beforeJSON, &afterJSON); err != nil {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		}
+		target, ok := auditPositiveDecimal(targetID)
+		if !ok || item.eventID <= 0 || item.occurred <= 0 || decodeCanonicalObject(beforeJSON, &item.before) != nil || decodeCanonicalObject(afterJSON, &item.after) != nil {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		}
+		item.target = target
+		item.method = AuthMethod(method)
+		transitions = append(transitions, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return ErrAuditIntegrity
+	}
+	if err := rows.Close(); err != nil {
+		return ErrAuditIntegrity
+	}
+
+	states := make(map[int64]userAuditState)
+	bootstrapSeen := boundary.eventID != 0
+	loginAdministrators := 0
+	for _, item := range transitions {
+		current, exists := states[item.target]
+		afterState := item.after
+		if item.action == "install.bootstrap" {
+			if !auditExactFields(item.after, "auth_version", "binding", "created_at", "key_set_binding", "reset_required", "role", "status", "updated_at", "username", "verifier_binding") {
+				return ErrAuditIntegrity
+			}
+			afterState = make(map[string]interface{}, len(item.after)-1)
+			for name, value := range item.after {
+				if name != "key_set_binding" {
+					afterState[name] = value
+				}
+			}
+		}
+		next, nextOK := readUserAuditState(item.target, afterState)
+		if !nextOK || next.UpdatedAt != item.occurred {
+			return ErrAuditIntegrity
+		}
+		switch item.action {
+		case "user.authority_seal":
+			if boundary.eventID == 0 || exists || item.actor.Valid || item.method != AuthMethodSystem || !auditExactFields(item.before) ||
+				next.UpdatedAt != item.occurred || item.target == boundary.recoveryUser && (next.Role != RoleAdmin || next.Status != UserStatusActive || next.ResetRequired) ||
+				item.target != boundary.recoveryUser && (next.Role != RoleUser || !next.ResetRequired) {
+				return ErrAuditIntegrity
+			}
+		case "install.bootstrap":
+			if bootstrapSeen || exists || !item.actor.Valid || item.actor.Int64 != item.target || item.method != AuthMethodBootstrap ||
+				!auditExactFields(item.before) || next.Role != RoleAdmin || next.Status != UserStatusActive || next.ResetRequired || next.AuthVersion != 1 ||
+				next.CreatedAt != item.occurred || next.UpdatedAt != next.CreatedAt {
+				return ErrAuditIntegrity
+			}
+			bootstrapSeen = true
+		case "user.create":
+			if !bootstrapSeen || exists || !validUserAuthorityCreation(states, item, next) {
+				return ErrAuditIntegrity
+			}
+		default:
+			if !bootstrapSeen || !exists || !validUserAuthorityMutation(states, item, current, next) {
+				return ErrAuditIntegrity
+			}
+		}
+		if exists && activeAuditAdministrator(current) {
+			loginAdministrators--
+		}
+		if activeAuditAdministrator(next) {
+			loginAdministrators++
+		}
+		if loginAdministrators < 1 {
+			return ErrAuditIntegrity
+		}
+		states[item.target] = next
+	}
+	if !bootstrapSeen {
+		return ErrAuditIntegrity
+	}
+
+	rows, err = tx.QueryContext(ctx, `SELECT id, username, password_hash, reset_required, role, status, auth_version, created_at, updated_at FROM m1_users ORDER BY id`)
+	if err != nil {
+		return ErrAuditIntegrity
+	}
+	found := 0
+	for rows.Next() {
+		var projection userAuthorityProjection
+		var reset int64
+		if err := rows.Scan(&projection.ID, &projection.Username, &projection.PasswordHash, &reset, &projection.Role, &projection.Status, &projection.AuthVersion, &projection.CreatedAt, &projection.UpdatedAt); err != nil || reset != 0 && reset != 1 {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		}
+		projection.ResetRequired = reset == 1
+		state, ok := states[projection.ID]
+		if !ok || !validUserAuthorityProjection(projection) || projection.Username != state.Username || projection.ResetRequired != state.ResetRequired ||
+			projection.Role != state.Role || projection.Status != state.Status || projection.AuthVersion != state.AuthVersion ||
+			projection.CreatedAt != state.CreatedAt || projection.UpdatedAt != state.UpdatedAt ||
+			subtle.ConstantTimeCompare([]byte(m.userAuthorityBinding(projection)), []byte(state.Binding)) != 1 ||
+			subtle.ConstantTimeCompare([]byte(m.userPasswordBinding(projection.ID, projection.PasswordHash)), []byte(state.Password)) != 1 {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		}
+		found++
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return ErrAuditIntegrity
+	}
+	if err := rows.Close(); err != nil || found != len(states) {
+		return ErrAuditIntegrity
+	}
+	return nil
+}

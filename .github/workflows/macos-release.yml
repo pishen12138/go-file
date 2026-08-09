@@ -1,11 +1,11 @@
-name: Verify macOS build
+name: Manual - Verify macOS build
 
 on:
-  pull_request:
-  push:
-    branches:
-      - '**'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

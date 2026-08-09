@@ -1,0 +1,2 @@
+schema_name,schema_version,schema_sha256,metaschema_sha256,discriminator,additional_properties,duplicate_name_policy,ijson_policy,status
+REQUIRED_SCHEMA_SET,NOT_BOUND,NOT_BOUND,NOT_BOUND,NOT_BOUND,false,REJECT,REJECT_NON_IJSON,NOT_BOUND_BLOCKING

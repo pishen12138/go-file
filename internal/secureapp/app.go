@@ -21,6 +21,7 @@ import (
 	"go-file/internal/authn"
 	"go-file/internal/httpsecurity"
 	"go-file/internal/intake"
+	"go-file/internal/webui"
 )
 
 // AuthService is the complete authentication boundary used by the adapter.
@@ -43,16 +44,25 @@ type AuthService interface {
 	AuthenticateToken(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error)
 	CreateToken(context.Context, authn.Actor, authn.CreateTokenRequest) (authn.TokenCredentials, error)
 	RevokeToken(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	ListResources(context.Context, authn.Actor, int64, int) (authn.ResourcePage, error)
+	GetResource(context.Context, authn.Actor, int64) (authn.Resource, error)
+	DeleteResource(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	ListShares(context.Context, authn.Actor, int64) ([]authn.Share, error)
+	CreateShare(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error)
+	RevokeShare(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	ResolveShare(context.Context, string) (authn.Resource, error)
 }
 
 // IntakeService is the complete private upload boundary used by the adapter.
 type IntakeService interface {
 	Upload(context.Context, intake.Request) (intake.Result, error)
 	RecordRejection(context.Context, intake.Principal, error) error
+	OpenVerifiedBlob(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error)
 }
 
 type OriginValidator interface {
 	Validate(*http.Request) error
+	ExpectedOrigin() string
 }
 
 type TrustedProxyEvaluator interface {
@@ -69,6 +79,8 @@ type Options struct {
 	Clock                 func() time.Time
 	RequestIDRandom       io.Reader
 	MaxUploadBytes        int64
+	PublicOrigin          string
+	Ready                 func(context.Context) error
 }
 
 type app struct {
@@ -79,6 +91,10 @@ type app struct {
 	requireProxy bool
 	limiter      RateLimiter
 	maxUpload    int64
+	clock        func() time.Time
+	publicOrigin string
+	ready        func(context.Context) error
+	webUI        http.Handler
 	ginHandler   http.Handler
 	requestGuard http.Handler
 }
@@ -98,7 +114,12 @@ type routeSpec struct {
 }
 
 var routeInventory = []routeSpec{
+	{method: http.MethodGet, path: "/", handler: (*app).ui},
+	{method: http.MethodGet, path: "/assets/app.css", handler: (*app).ui},
+	{method: http.MethodGet, path: "/assets/app.js", handler: (*app).ui},
 	{method: http.MethodGet, path: "/healthz", handler: (*app).health},
+	{method: http.MethodGet, path: "/readyz", handler: (*app).readiness},
+	{method: http.MethodGet, path: "/auth/session", handler: (*app).session},
 	{method: http.MethodPost, path: "/bootstrap", handler: (*app).bootstrap},
 	{method: http.MethodPost, path: "/auth/login/begin", handler: (*app).beginLogin},
 	{method: http.MethodPost, path: "/auth/login", handler: (*app).login},
@@ -114,13 +135,27 @@ var routeInventory = []routeSpec{
 	{method: http.MethodPut, path: "/users/:userID/reset-required", handler: (*app).requireUserPasswordReset},
 	{method: http.MethodPost, path: "/users/:userID/credentials/revoke", handler: (*app).revokeUserCredentials},
 	{method: http.MethodPost, path: "/intakes", handler: (*app).upload},
+	{method: http.MethodGet, path: "/resources", handler: (*app).listResources},
+	{method: http.MethodGet, path: "/resources/:resourceID", handler: (*app).getResource},
+	{method: http.MethodGet, path: "/resources/:resourceID/download", handler: (*app).downloadResource},
+	{method: http.MethodDelete, path: "/resources/:resourceID", handler: (*app).deleteResource},
+	{method: http.MethodGet, path: "/resources/:resourceID/shares", handler: (*app).listShares},
+	{method: http.MethodPost, path: "/resources/:resourceID/shares", handler: (*app).createShare},
+	{method: http.MethodDelete, path: "/shares/:shareID", handler: (*app).revokeShare},
+	{method: http.MethodGet, path: "/s/:shareToken", handler: (*app).resolveShare},
 }
 
 // New constructs the exact M1 route inventory and returns it as net/http.
 func New(options Options) (http.Handler, error) {
 	if nilInterface(options.Auth) || nilInterface(options.Intake) || nilInterface(options.OriginValidator) ||
-		nilInterface(options.TrustedProxyEvaluator) || nilInterface(options.RequestIDRandom) {
-		return nil, fmt.Errorf("secureapp: auth, intake, origin validator, proxy evaluator, and request ID random are required")
+		nilInterface(options.TrustedProxyEvaluator) || nilInterface(options.RequestIDRandom) || options.Ready == nil {
+		return nil, fmt.Errorf("secureapp: auth, intake, origin validator, proxy evaluator, request ID random, and readiness callback are required")
+	}
+	if err := validatePublicOrigin(options.PublicOrigin); err != nil {
+		return nil, err
+	}
+	if options.OriginValidator.ExpectedOrigin() != options.PublicOrigin {
+		return nil, fmt.Errorf("secureapp: public origin must match the configured browser origin")
 	}
 	if options.RateLimiter != nil && nilInterface(options.RateLimiter) {
 		return nil, fmt.Errorf("secureapp: rate limiter must not be a typed nil")
@@ -148,7 +183,8 @@ func New(options Options) (http.Handler, error) {
 	a := &app{
 		auth: options.Auth, intake: options.Intake, origin: options.OriginValidator,
 		proxy: options.TrustedProxyEvaluator, requireProxy: options.RequireTrustedProxy,
-		limiter: options.RateLimiter, maxUpload: options.MaxUploadBytes,
+		limiter: options.RateLimiter, maxUpload: options.MaxUploadBytes, clock: options.Clock,
+		publicOrigin: options.PublicOrigin, ready: options.Ready, webUI: webui.Handler(),
 	}
 	router, err := newRouter(a)
 	if err != nil {
@@ -157,8 +193,16 @@ func New(options Options) (http.Handler, error) {
 	a.ginHandler = router
 	a.requestGuard = limitConcurrentRequests(http.HandlerFunc(a.serveEvaluatedHTTP), defaultConcurrentRequestLimit)
 
-	secured := httpsecurity.Middleware(options.RequestIDRandom)(http.HandlerFunc(a.serveHTTP))
-	return scopedReadDeadline(bufferedRecovery(secured)), nil
+	requestIDs := httpsecurity.RequestIDMiddleware(options.RequestIDRandom)(http.HandlerFunc(a.serveHTTP))
+	return scopedReadDeadline(routeAwareRecovery(requestIDs)), nil
+}
+
+func validatePublicOrigin(origin string) error {
+	validator, err := httpsecurity.NewOriginValidator(origin)
+	if err != nil || validator.ExpectedOrigin() != origin {
+		return fmt.Errorf("secureapp: public origin must be an exact HTTPS origin")
+	}
+	return nil
 }
 
 func limitConcurrentRequests(next http.Handler, maximum int) http.Handler {
@@ -276,6 +320,7 @@ func nilInterface(value interface{}) bool {
 }
 
 func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Del("Strict-Transport-Security")
 	client, err := a.proxy.Evaluate(r)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "request metadata is not valid", false)
@@ -287,6 +332,8 @@ func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if client.Scheme == "https" {
 		w.Header().Set("Strict-Transport-Security", httpsecurity.StrictTransportPolicy)
+	} else {
+		w.Header().Del("Strict-Transport-Security")
 	}
 	r = r.WithContext(context.WithValue(r.Context(), clientInfoContextKey{}, client))
 	a.requestGuard.ServeHTTP(w, r)
@@ -298,11 +345,11 @@ func (a *app) serveEvaluatedHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
 		return
 	}
-	if r.URL.Path != "/healthz" && client.Scheme != "https" {
+	if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && client.Scheme != "https" {
 		writeError(w, r, http.StatusUpgradeRequired, "https_required", "HTTPS is required", false)
 		return
 	}
-	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
+	if r.URL.RawPath != "" || (r.URL.RawQuery != "" || r.URL.ForceQuery) && (r.Method != http.MethodGet || r.URL.Path != "/resources") {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
 		return
 	}
@@ -310,7 +357,30 @@ func (a *app) serveEvaluatedHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
 		return
 	}
+	if isUIPath(r.URL.Path) {
+		if r.Method == http.MethodGet {
+			if err := requireEmptyBody(r); err != nil {
+				writeMappedError(w, r, err, false)
+				return
+			}
+		}
+		a.webUI.ServeHTTP(w, r)
+		return
+	}
 	a.ginHandler.ServeHTTP(w, r)
+}
+
+func isUIPath(path string) bool {
+	return path == "/" || path == "/assets/app.css" || path == "/assets/app.js"
+}
+
+func isStreamingRoute(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	return len(parts) == 4 && parts[1] == "resources" && parts[2] != "" && parts[3] == "download" ||
+		len(parts) == 3 && parts[1] == "s" && parts[2] != ""
 }
 
 type clientInfoContextKey struct{}
@@ -395,6 +465,14 @@ func (w *bufferedWriter) resetPanic() {
 	writeErrorPayload(&w.body, "internal_error", "request could not be completed", requestID)
 }
 
+func setJSONSecurityHeaders(header http.Header) {
+	header.Set("Cache-Control", "no-store")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Content-Security-Policy", httpsecurity.ContentSecurityPolicy)
+	header.Set("Cross-Origin-Resource-Policy", "same-origin")
+	header.Set("Referrer-Policy", "no-referrer")
+}
+
 func (w *bufferedWriter) normalize() {
 	if w.status == http.StatusNoContent {
 		w.body.Reset()
@@ -409,6 +487,7 @@ func (w *bufferedWriter) normalize() {
 
 func (w *bufferedWriter) commit(destination http.ResponseWriter) {
 	stripCORS(destination.Header())
+	destination.Header().Del("Strict-Transport-Security")
 	for key, values := range w.header {
 		destination.Header()[key] = append([]string(nil), values...)
 	}
@@ -421,7 +500,10 @@ func (w *bufferedWriter) commit(destination http.ResponseWriter) {
 func bufferedRecovery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		buffer := newBufferedWriter()
-		buffer.Header().Set("Cache-Control", "no-store")
+		setJSONSecurityHeaders(buffer.Header())
+		if r.TLS != nil {
+			buffer.Header().Set("Strict-Transport-Security", httpsecurity.StrictTransportPolicy)
+		}
 		var body *trackedRequestBody
 		if r.Body != nil && r.Body != http.NoBody {
 			body = &trackedRequestBody{ReadCloser: r.Body}
@@ -445,10 +527,200 @@ func bufferedRecovery(next http.Handler) http.Handler {
 			}
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 		}
-		buffer.Header().Set("Cache-Control", "no-store")
+		setJSONSecurityHeaders(buffer.Header())
 		stripCORS(buffer.Header())
 		buffer.normalize()
 		buffer.commit(w)
+	})
+}
+
+type directWriter struct {
+	http.ResponseWriter
+	request     *http.Request
+	body        *trackedRequestBody
+	wroteHeader bool
+}
+
+func (w *directWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+	if w.body.unread(w.request.ContentLength) && w.request.ProtoMajor < 2 {
+		w.request.Close = true
+		w.Header().Set("Connection", "close")
+	}
+	stripCORS(w.Header())
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *directWriter) Write(value []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(value)
+}
+
+func (w *directWriter) resetPanic(r *http.Request) {
+	requestID, _ := httpsecurity.RequestIDFromContext(r.Context())
+	if requestID == "" {
+		requestID = w.Header().Get(httpsecurity.RequestIDHeader)
+	}
+	strictTransport := w.Header().Get("Strict-Transport-Security")
+	for key := range w.Header() {
+		delete(w.Header(), key)
+	}
+	setJSONSecurityHeaders(w.Header())
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if requestID != "" {
+		w.Header().Set(httpsecurity.RequestIDHeader, requestID)
+	}
+	if strictTransport != "" {
+		w.Header().Set("Strict-Transport-Security", strictTransport)
+	}
+	w.WriteHeader(http.StatusInternalServerError)
+	writeErrorPayload(w.ResponseWriter, "internal_error", "request could not be completed", requestID)
+}
+
+func directRecovery(next http.Handler, apiSecurity bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body *trackedRequestBody
+		if r.Body != nil && r.Body != http.NoBody {
+			body = &trackedRequestBody{ReadCloser: r.Body}
+			r.Body = body
+		}
+		writer := &directWriter{ResponseWriter: w, request: r, body: body}
+		if apiSecurity {
+			setJSONSecurityHeaders(writer.Header())
+		}
+		completed := false
+		func() {
+			defer func() {
+				_ = recover()
+				if !completed && !writer.wroteHeader {
+					writer.resetPanic(r)
+				}
+			}()
+			next.ServeHTTP(writer, r)
+			completed = true
+		}()
+		stripCORS(writer.Header())
+		if body.unread(r.ContentLength) {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		}
+	})
+}
+
+type streamWriter struct {
+	destination http.ResponseWriter
+	buffer      *bufferedWriter
+	request     *http.Request
+	body        *trackedRequestBody
+	streaming   bool
+}
+
+func (w *streamWriter) Header() http.Header { return w.buffer.Header() }
+
+func (w *streamWriter) WriteHeader(status int) {
+	if w.buffer.wroteHeader {
+		return
+	}
+	if status != http.StatusOK || w.buffer.Header().Get("Content-Type") != "application/octet-stream" {
+		w.buffer.WriteHeader(status)
+		return
+	}
+	if w.body.unread(w.request.ContentLength) && w.request.ProtoMajor < 2 {
+		w.request.Close = true
+		w.buffer.Header().Set("Connection", "close")
+	}
+	setJSONSecurityHeaders(w.buffer.Header())
+	stripCORS(w.buffer.Header())
+	stripCORS(w.destination.Header())
+	w.destination.Header().Del("Strict-Transport-Security")
+	for key, values := range w.buffer.Header() {
+		w.destination.Header()[key] = append([]string(nil), values...)
+	}
+	w.buffer.status = status
+	w.buffer.wroteHeader = true
+	w.streaming = true
+	w.destination.WriteHeader(status)
+}
+
+func (w *streamWriter) Write(value []byte) (int, error) {
+	if !w.buffer.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.streaming {
+		return w.destination.Write(value)
+	}
+	return w.buffer.body.Write(value)
+}
+
+func streamRecovery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buffer := newBufferedWriter()
+		setJSONSecurityHeaders(buffer.Header())
+		if r.TLS != nil {
+			buffer.Header().Set("Strict-Transport-Security", httpsecurity.StrictTransportPolicy)
+		}
+		var body *trackedRequestBody
+		if r.Body != nil && r.Body != http.NoBody {
+			body = &trackedRequestBody{ReadCloser: r.Body}
+			r.Body = body
+		}
+		writer := &streamWriter{destination: w, buffer: buffer, request: r, body: body}
+		completed := false
+		abortStream := false
+		func() {
+			defer func() {
+				_ = recover()
+				if !completed {
+					if writer.streaming {
+						abortStream = true
+					} else {
+						buffer.resetPanic()
+					}
+				}
+			}()
+			next.ServeHTTP(writer, r)
+			completed = true
+		}()
+		if abortStream {
+			panic(http.ErrAbortHandler)
+		}
+		if body.unread(r.ContentLength) {
+			if r.ProtoMajor < 2 && !writer.streaming {
+				r.Close = true
+				buffer.Header().Set("Connection", "close")
+			}
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		}
+		if writer.streaming {
+			return
+		}
+		setJSONSecurityHeaders(buffer.Header())
+		stripCORS(buffer.Header())
+		buffer.normalize()
+		buffer.commit(w)
+	})
+}
+
+func routeAwareRecovery(next http.Handler) http.Handler {
+	jsonHandler := bufferedRecovery(next)
+	uiHandler := directRecovery(next, true)
+	streamHandler := streamRecovery(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", httpsecurity.StrictTransportPolicy)
+		}
+		switch {
+		case isUIPath(r.URL.Path):
+			uiHandler.ServeHTTP(w, r)
+		case isStreamingRoute(r):
+			streamHandler.ServeHTTP(w, r)
+		default:
+			jsonHandler.ServeHTTP(w, r)
+		}
 	})
 }
 
@@ -468,6 +740,22 @@ func stripCORS(header http.Header) {
 func (a *app) health(c *gin.Context) {
 	if err := requireEmptyBody(c.Request); err != nil {
 		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) ui(c *gin.Context) {
+	a.webUI.ServeHTTP(c.Writer, c.Request)
+}
+
+func (a *app) readiness(c *gin.Context) {
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := a.ready(c.Request.Context()); err != nil {
+		writeError(c.Writer, c.Request, http.StatusServiceUnavailable, "service_unavailable", "service is not ready", false)
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -568,6 +856,17 @@ func strictHeader(r *http.Request, name string) (string, bool, error) {
 		return "", false, nil
 	}
 	if len(values) != 1 || values[0] == "" || strings.TrimSpace(values[0]) != values[0] || strings.Contains(values[0], ",") {
+		return "", true, errInvalidRequest
+	}
+	return values[0], true, nil
+}
+
+func singleSyntaxHeader(r *http.Request, name string) (string, bool, error) {
+	values, found := headerValues(r.Header, name)
+	if !found {
+		return "", false, nil
+	}
+	if len(values) != 1 || values[0] == "" || strings.TrimSpace(values[0]) != values[0] {
 		return "", true, errInvalidRequest
 	}
 	return values[0], true, nil

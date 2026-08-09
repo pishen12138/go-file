@@ -1,0 +1,6 @@
+ALTER USER 'gfp_app'@'%' REQUIRE SSL;
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'gfp_app'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES
+    ON `gfp`.* TO 'gfp_app'@'%';
+GRANT EXECUTE ON `gfp_guard`.* TO 'gfp_app'@'%';
+GRANT SHOW_ROUTINE ON *.* TO 'gfp_app'@'%';

@@ -15,7 +15,7 @@
 
 ## Baseline Status
 
-固定基线已在 `20260723T173237Z-m0-closeout` 执行批次重建 Windows Go 1.26.4、Linux Go 1.19.13 和 Docker/MySQL/Redis/应用启动原始记录；`20260726T033739Z-m0-signoff` 是用于生成脱敏、全量 inventory 的签署候选包。Windows/Linux 命令和 Docker 功能执行成功；仓库内不自声明签署级通过，当前证据接受状态以绑定精确治理 SHA 的仓库外 manifest/独立证明为准。Docker 默认 builder 缓存因无法与既存缓存安全分离而始终保持 `NOT_PROVEN`。无论构建是否可复现，固定基线均不满足公网部署要求。主要阻断包括固定默认管理员密码、明文密码和 Token、空密码登录、对象级授权缺失、CSRF、上传和文件路径旁路、数据库迁移不可审计、可达 Go 标准库漏洞、硬编码 Token 形状值、GPL/未知许可证资产及不可复现供应链。
+固定基线已在 `20260723T173237Z-m0-closeout` 执行批次重建 Windows Go 1.26.4、Linux Go 1.19.13 和 Docker/MySQL/Redis/应用启动原始记录；`20260726T033739Z-m0-signoff` 是用于生成脱敏、全量 inventory 的历史签署候选包。Windows/Linux 命令和 Docker 功能执行成功；其 manifest/独立证明与旧双人规则只描述历史证据，不是新候选的规范 prerequisite，也不得按 `SOLO_COOLOFF` 重签。Docker 默认 builder 缓存因无法与既存缓存安全分离而始终保持 `NOT_PROVEN`。无论构建是否可复现，固定基线均不满足公网部署要求。主要阻断包括固定默认管理员密码、明文密码和 Token、空密码登录、对象级授权缺失、CSRF、上传和文件路径旁路、数据库迁移不可审计、可达 Go 标准库漏洞、硬编码 Token 形状值、GPL/未知许可证资产及不可复现供应链。
 
 详细证据见 `docs/audits/m0-baseline-audit.md`。
 

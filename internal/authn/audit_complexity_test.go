@@ -69,6 +69,14 @@ type countingConn struct {
 	owner *countingDriver
 }
 
+func (c *countingConn) BeginTx(ctx context.Context, options driver.TxOptions) (driver.Tx, error) {
+	beginner, ok := c.Conn.(driver.ConnBeginTx)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	return beginner.BeginTx(ctx, options)
+}
+
 func (c *countingConn) ExecContext(ctx context.Context, query string, arguments []driver.NamedValue) (driver.Result, error) {
 	executor, ok := c.Conn.(driver.ExecerContext)
 	if !ok {
@@ -158,7 +166,7 @@ func TestAuditAppendQueryShapeIsConstant(t *testing.T) {
 	}
 }
 
-func TestInvalidSessionAndBearerAuditsHaveConstantQueryShape(t *testing.T) {
+func TestMalformedBearersDoNotTouchDurableAuthority(t *testing.T) {
 	var baseline []string
 	var baselineRows int
 	for _, historySize := range []int{1, 1000} {
@@ -169,6 +177,8 @@ func TestInvalidSessionAndBearerAuditsHaveConstantQueryShape(t *testing.T) {
 			manager, db := countingManager(t, environment)
 
 			auditStatementCounter.reset()
+			before := tableRowCount(t, db, "m1_audit_events")
+			auditStatementCounter.reset()
 			if _, err := manager.AuthenticateSession(context.Background(), "malformed", requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
 				t.Fatalf("AuthenticateSession() error = %v, want ErrUnauthenticated", err)
 			}
@@ -176,9 +186,8 @@ func TestInvalidSessionAndBearerAuditsHaveConstantQueryShape(t *testing.T) {
 				t.Fatalf("AuthenticateToken() error = %v, want ErrUnauthenticated", err)
 			}
 			statements, rowsRead := auditStatementCounter.snapshot()
-			assertConstantAuditStatements(t, statements)
-			if len(statements) != 12 {
-				t.Fatalf("denied-auth statement count = %d, want 12: %#v", len(statements), statements)
+			if len(statements) != 0 {
+				t.Fatalf("malformed bearer statements = %#v, want none", statements)
 			}
 			if historySize == 1 {
 				baseline = statements
@@ -186,15 +195,122 @@ func TestInvalidSessionAndBearerAuditsHaveConstantQueryShape(t *testing.T) {
 			} else if !reflect.DeepEqual(statements, baseline) {
 				t.Fatalf("denied-auth statements differ by history size\n1 event: %#v\n1000 events: %#v", baseline, statements)
 			}
-			if rowsRead != 8 || rowsRead != baselineRows {
-				t.Fatalf("denied-auth rows read = %d, baseline = %d; want 8", rowsRead, baselineRows)
+			if rowsRead != 0 || rowsRead != baselineRows {
+				t.Fatalf("malformed bearer rows read = %d, baseline = %d; want 0", rowsRead, baselineRows)
 			}
-			var denied int64
-			if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'auth.denied'`).Scan(&denied); err != nil || denied != 2 {
-				t.Fatalf("auth.denied count = %d, %v; want 2", denied, err)
+			if after := tableRowCount(t, db, "m1_audit_events"); after != before {
+				t.Fatalf("audit event count changed from %d to %d", before, after)
 			}
 		})
 	}
+}
+
+func TestUnknownCanonicalBearersUseConstantReadOnlyQueryShape(t *testing.T) {
+	var baseline []string
+	var baselineRows int
+	for _, historySize := range []int{1, 1000} {
+		t.Run(strconv.Itoa(historySize), func(t *testing.T) {
+			environment := newTestEnvironment(t, 2)
+			bootstrapAdmin(t, environment)
+			seedAuditHistory(t, environment, historySize)
+			manager, db := countingManager(t, environment)
+
+			before := tableRowCount(t, db, "m1_audit_events")
+			auditStatementCounter.reset()
+			unknownSession := sessionPrefix + strings.Repeat("A", 22) + "_" + strings.Repeat("A", 43)
+			unknownToken := tokenPrefix + strings.Repeat("A", 22) + "_" + strings.Repeat("A", 43)
+			if _, err := manager.AuthenticateSession(context.Background(), unknownSession, requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("AuthenticateSession() error = %v, want ErrUnauthenticated", err)
+			}
+			if _, err := manager.AuthenticateToken(context.Background(), unknownToken, requestAudit(SourceAPI)); !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("AuthenticateToken() error = %v, want ErrUnauthenticated", err)
+			}
+			statements, rowsRead := auditStatementCounter.snapshot()
+			if len(statements) != 2 {
+				t.Fatalf("unknown-bearer statement count = %d, want 2: %#v", len(statements), statements)
+			}
+			if historySize == 1 {
+				baseline = statements
+				baselineRows = rowsRead
+			} else if !reflect.DeepEqual(statements, baseline) {
+				t.Fatalf("unknown-bearer statements differ by history size\n1 event: %#v\n1000 events: %#v", baseline, statements)
+			}
+			if rowsRead != 2 || rowsRead != baselineRows {
+				t.Fatalf("unknown-bearer rows read = %d, baseline = %d; want 2", rowsRead, baselineRows)
+			}
+			for _, statement := range statements {
+				if strings.Contains(strings.ToUpper(statement), "M1_AUDIT_") {
+					t.Fatalf("unknown bearer touched durable audit authority: %q", statement)
+				}
+			}
+			if after := tableRowCount(t, db, "m1_audit_events"); after != before {
+				t.Fatalf("audit event count changed from %d to %d", before, after)
+			}
+		})
+	}
+}
+
+func TestWrongCanonicalBearerSecretsMatchUnknownReadOnlyShape(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	token := createToken(t, environment, session.Session.Actor, "wrong-secret-shape", []Scope{ScopeUpload}, nil)
+	manager, db := countingManager(t, environment)
+	before := tableRowCount(t, db, "m1_audit_events")
+
+	tests := []struct {
+		name    string
+		unknown string
+		wrong   string
+		auth    func(string) error
+	}{
+		{
+			name: "session", unknown: sessionPrefix + strings.Repeat("A", 22) + "_" + strings.Repeat("A", 43),
+			wrong: replaceCredentialSecret(session.Cookie.Value),
+			auth: func(raw string) error {
+				_, err := manager.AuthenticateSession(context.Background(), raw, requestAudit(SourceWeb))
+				return err
+			},
+		},
+		{
+			name: "token", unknown: tokenPrefix + strings.Repeat("A", 22) + "_" + strings.Repeat("A", 43),
+			wrong: replaceCredentialSecret(token.Token),
+			auth: func(raw string) error {
+				_, err := manager.AuthenticateToken(context.Background(), raw, requestAudit(SourceAPI), ScopeUpload)
+				return err
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			auditStatementCounter.reset()
+			if err := test.auth(test.unknown); !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("unknown credential error = %v, want ErrUnauthenticated", err)
+			}
+			unknownStatements, unknownRows := auditStatementCounter.snapshot()
+
+			auditStatementCounter.reset()
+			if err := test.auth(test.wrong); !errors.Is(err, ErrUnauthenticated) {
+				t.Fatalf("wrong secret error = %v, want ErrUnauthenticated", err)
+			}
+			wrongStatements, wrongRows := auditStatementCounter.snapshot()
+			if !reflect.DeepEqual(wrongStatements, unknownStatements) || wrongRows != unknownRows || wrongRows != 1 {
+				t.Fatalf("wrong/unknown query shape differs: wrong=%#v/%d unknown=%#v/%d", wrongStatements, wrongRows, unknownStatements, unknownRows)
+			}
+			for _, statement := range wrongStatements {
+				if strings.Contains(strings.ToUpper(statement), "M1_AUDIT_") {
+					t.Fatalf("wrong bearer secret touched durable audit authority: %q", statement)
+				}
+			}
+		})
+	}
+	if after := tableRowCount(t, db, "m1_audit_events"); after != before {
+		t.Fatalf("audit event count changed from %d to %d", before, after)
+	}
+}
+
+func replaceCredentialSecret(raw string) string {
+	return raw[:len(raw)-43] + strings.Repeat("A", 43)
 }
 
 func assertConstantAuditStatements(t *testing.T, statements []string) {
@@ -252,7 +368,7 @@ func rejectedUploadAuditFixture(ownerID int64) auditRecord {
 }
 
 func tokenCreationAuditFixture(ownerID int64) auditRecord {
-	return auditRecord{ActorUserID: &ownerID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "api_token", TargetID: "1", Action: "token.create", Result: "success", Reason: "api_token_created", After: map[string]interface{}{"scopes": string(ScopeUpload), "user_id": ownerID, "auth_version": int64(1), "expires_at": int64(1)}}}
+	return auditRecord{ActorUserID: &ownerID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "api_token", TargetID: "1", Action: "token.create", Result: "success", Reason: "api_token_created", After: map[string]interface{}{"auth_version": int64(1), "binding": strings.Repeat("a", 64), "created_at": int64(1), "expires_at": int64(2), "scopes": string(ScopeUpload), "user_id": ownerID}}}
 }
 
 func countingManager(t *testing.T, environment testEnvironment) (*Manager, *sql.DB) {
@@ -263,7 +379,7 @@ func countingManager(t *testing.T, environment testEnvironment) (*Manager, *sql.
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
-	manager, err := New(Options{DB: db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: randReader{}, PasswordHasher: environment.manager.password, Keys: environment.keys, BootstrapSecret: environment.secret})
+	manager, err := New(Options{DB: db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: randReader{}, PasswordHasher: environment.manager.password, Keys: environment.keys, ShareHMACKey: environment.shareKey, BootstrapSecret: environment.secret})
 	if err != nil {
 		t.Fatal(err)
 	}

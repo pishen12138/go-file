@@ -84,17 +84,6 @@ func (m *Manager) bootstrap(ctx context.Context, request BootstrapRequest, provi
 	m.usageMu.Lock()
 	defer m.usageMu.Unlock()
 	if state, stateErr := m.installState(ctx, m.db); stateErr == nil && state.InstalledAt != nil {
-		tx, txErr := m.db.BeginTx(ctx, nil)
-		if txErr != nil {
-			return User{}, ErrAudit
-		}
-		defer rollback(tx)
-		if err := m.appendDeniedAuthTx(ctx, tx, m.now(), AuthMethodBootstrap, "bootstrap", m.credentialPseudonym(nil), "bootstrap_already_complete", metadata); err != nil {
-			return User{}, err
-		}
-		if err := commit(tx); err != nil {
-			return User{}, err
-		}
 		m.consumeBootstrapSecret()
 		return User{}, ErrAlreadyInstalled
 	} else if stateErr != nil && stateErr != ErrNotInstalled {
@@ -128,12 +117,6 @@ func (m *Manager) bootstrap(ctx context.Context, request BootstrapRequest, provi
 		return User{}, ErrInternal
 	}
 	if changed != 1 {
-		if err := m.appendDeniedAuthTx(ctx, tx, now, AuthMethodBootstrap, "bootstrap", m.credentialPseudonym(nil), "bootstrap_already_complete", metadata); err != nil {
-			return User{}, err
-		}
-		if err := commit(tx); err != nil {
-			return User{}, err
-		}
 		m.consumeBootstrapSecret()
 		return User{}, ErrAlreadyInstalled
 	}
@@ -153,10 +136,13 @@ func (m *Manager) bootstrap(ctx context.Context, request BootstrapRequest, provi
 		return User{}, ErrInternal
 	}
 	user := User{ID: userID, Username: request.Username, Role: "admin", Status: "active", AuthVersion: 1, CreatedAt: now, UpdatedAt: now}
+	projection := userAuthorityProjection{ID: userID, Username: request.Username, PasswordHash: []byte(encoded), Role: RoleAdmin, Status: UserStatusActive, AuthVersion: 1, CreatedAt: now.UnixMicro(), UpdatedAt: now.UnixMicro()}
+	after := m.userAuthorityAuditState(projection)
+	after["key_set_binding"] = m.keySetBinding()
 	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &userID, AuthMethod: AuthMethodBootstrap, Metadata: metadata, Event: auditEvent{
 		TargetType: "user", TargetID: fmt.Sprint(userID), Action: "install.bootstrap",
 		Result: "success", Reason: "initial_administrator_created",
-		After: map[string]interface{}{"username": user.Username, "role": user.Role, "status": user.Status},
+		After: after,
 	}}); err != nil {
 		return User{}, err
 	}

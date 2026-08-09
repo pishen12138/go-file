@@ -1,6 +1,7 @@
 package authn
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"go-file/internal/httpsecurity"
+	"go-file/internal/intake"
 	"go-file/internal/migrate"
 	"go-file/internal/password"
 )
@@ -28,18 +30,47 @@ const (
 	maxNameLength      = 255
 	maxRequestIDLength = 191
 	maxBootstrapSecret = 4096
+	denialSinkInterval = time.Minute
 )
 
 type Options struct {
+	DB                       *sql.DB
+	Dialect                  migrate.Dialect
+	Clock                    func() time.Time
+	Random                   io.Reader
+	PasswordHasher           *password.Hasher
+	Keys                     KeySet
+	ShareHMACKey             []byte
+	BootstrapSecret          []byte
+	AuthenticationDenialSink func(AuthenticationDenialRequest)
+	SessionIdle              time.Duration
+	SessionAbsolute          time.Duration
+}
+
+// MaintenanceOptions constructs the narrow audit and intake coordinator used
+// by offline operator commands. All authority keys are required so continuity
+// can be proved before restore mutates durable state.
+type MaintenanceOptions struct {
 	DB              *sql.DB
 	Dialect         migrate.Dialect
 	Clock           func() time.Time
+	Keys            KeySet
+	ShareHMACKey    []byte
 	Random          io.Reader
 	PasswordHasher  *password.Hasher
-	Keys            KeySet
-	BootstrapSecret []byte
 	SessionIdle     time.Duration
 	SessionAbsolute time.Duration
+}
+
+// Maintenance exposes only operations required by offline, lease-protected
+// maintenance. It cannot authenticate users or serve requests.
+type Maintenance struct {
+	manager        *Manager
+	mu             sync.Mutex
+	closeOnce      sync.Once
+	verified       bool
+	restoreStarted bool
+	generation     uint64
 }
 
 // Manager is safe for concurrent use. Access to the injected random reader
@@ -51,7 +82,9 @@ type Manager struct {
 	random          io.Reader
 	password        *password.Hasher
 	keys            KeySet
-	dummyHash       string
+	shareHMACKey    []byte
+	dummyHash       []byte
+	denialSink      func(AuthenticationDenialRequest)
 	sessionIdle     time.Duration
 	sessionAbsolute time.Duration
 
@@ -62,6 +95,14 @@ type Manager struct {
 	usageMu           *sync.Mutex
 	bootstrapMAC      []byte
 	bootstrapConsumed bool
+	denialMu          sync.Mutex
+	denialLast        map[authenticationDenialKey]time.Time
+	closeOnce         sync.Once
+}
+
+type authenticationDenialKey struct {
+	method AuthMethod
+	reason string
 }
 
 type databaseCoordinator struct {
@@ -82,8 +123,14 @@ func NewManager(options Options) (*Manager, error) {
 	if err := validateKeys(options.Keys); err != nil {
 		return nil, err
 	}
+	if err := validateShareHMACKey(options.ShareHMACKey, options.Keys); err != nil {
+		return nil, err
+	}
 	if len(options.BootstrapSecret) > 0 && (len(options.BootstrapSecret) < hmacKeyLength || len(options.BootstrapSecret) > maxBootstrapSecret) {
 		return nil, fmt.Errorf("%w: bootstrap secret must be between 32 and %d bytes", ErrInvalidOptions, maxBootstrapSecret)
+	}
+	if len(options.BootstrapSecret) > 0 && subtle.ConstantTimeCompare(options.ShareHMACKey, options.BootstrapSecret) == 1 {
+		return nil, fmt.Errorf("%w: share HMAC key material must be dedicated", ErrInvalidKey)
 	}
 	sessionIdle, sessionAbsolute, err := validatedSessionLifetimes(options.SessionIdle, options.SessionAbsolute)
 	if err != nil {
@@ -102,11 +149,20 @@ func NewManager(options Options) (*Manager, error) {
 		db: options.DB, dialect: options.Dialect, clock: options.Clock,
 		random: options.Random, password: options.PasswordHasher,
 		keys: cloneKeys(options.Keys), mutationMu: &coordinator.mutation,
+		shareHMACKey:    append([]byte(nil), options.ShareHMACKey...),
 		usageMu:         &coordinator.usage,
+		denialSink:      options.AuthenticationDenialSink,
+		denialLast:      make(map[authenticationDenialKey]time.Time),
 		loginSlots:      make(chan struct{}, MaxPendingPasswordVerifications),
 		sessionIdle:     sessionIdle,
 		sessionAbsolute: sessionAbsolute,
 	}
+	constructed := false
+	defer func() {
+		if !constructed {
+			_ = m.Close()
+		}
+	}()
 	if len(options.BootstrapSecret) > 0 {
 		m.bootstrapMAC = keyedHMAC(m.keys.Audit, "bootstrap-config", options.BootstrapSecret)
 	}
@@ -119,15 +175,277 @@ func NewManager(options Options) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: could not initialize password verifier", ErrInvalidOptions)
 	}
-	m.dummyHash = dummyHash
-	if err := m.persistSessionLifetimePolicy(context.Background()); err != nil {
-		return nil, err
+	m.dummyHash = []byte(dummyHash)
+	if state, stateErr := m.installState(context.Background(), m.db); stateErr == nil && state.InstalledAt != nil {
+		if err := m.persistSessionLifetimePolicy(context.Background()); err != nil {
+			return nil, err
+		}
+	} else if stateErr != nil && stateErr != ErrNotInstalled {
+		return nil, stateErr
 	}
+	constructed = true
 	return m, nil
 }
 
 // New is a concise alias for NewManager.
 func New(options Options) (*Manager, error) { return NewManager(options) }
+
+// NewMaintenance constructs the narrow offline operator coordinator. Random
+// and PasswordHasher are required only by LegacySeal.
+func NewMaintenance(options MaintenanceOptions) (*Maintenance, error) {
+	if options.DB == nil || options.Clock == nil {
+		return nil, fmt.Errorf("%w: database, dialect, clock, and authority keys are required", ErrInvalidOptions)
+	}
+	if options.Dialect != migrate.SQLite && options.Dialect != migrate.MySQL {
+		return nil, fmt.Errorf("%w: unsupported dialect", ErrInvalidOptions)
+	}
+	if err := validateKeys(options.Keys); err != nil {
+		return nil, err
+	}
+	if err := validateShareHMACKey(options.ShareHMACKey, options.Keys); err != nil {
+		return nil, err
+	}
+	sessionIdle, sessionAbsolute, err := validatedSessionLifetimes(options.SessionIdle, options.SessionAbsolute)
+	if err != nil {
+		return nil, err
+	}
+	var coordinatorKey interface{} = options.DB
+	if options.Dialect == migrate.SQLite {
+		coordinatorKey = sqliteProcessCoordinatorKey
+	}
+	coordinatorValue, _ := databaseCoordinators.LoadOrStore(coordinatorKey, &databaseCoordinator{})
+	coordinator := coordinatorValue.(*databaseCoordinator)
+	manager := &Manager{
+		db: options.DB, dialect: options.Dialect, clock: options.Clock,
+		keys: cloneKeys(options.Keys), shareHMACKey: append([]byte(nil), options.ShareHMACKey...),
+		random: options.Random, password: options.PasswordHasher,
+		mutationMu: &coordinator.mutation, usageMu: &coordinator.usage,
+		sessionIdle: sessionIdle, sessionAbsolute: sessionAbsolute,
+	}
+	return &Maintenance{manager: manager}, nil
+}
+
+// Close idempotently erases authority keys and derived secret state owned by
+// the Manager. Callers must stop admitting new work before closing it.
+func (m *Manager) Close() error {
+	if m == nil {
+		return nil
+	}
+	m.closeOnce.Do(func() {
+		m.bootstrapMu.Lock()
+		defer m.bootstrapMu.Unlock()
+		m.mutationMu.Lock()
+		defer m.mutationMu.Unlock()
+		m.usageMu.Lock()
+		defer m.usageMu.Unlock()
+		m.randomMu.Lock()
+		defer m.randomMu.Unlock()
+
+		for _, material := range [][]byte{
+			m.keys.Sessions.Material,
+			m.keys.Tokens.Material,
+			m.keys.Audit.Material,
+			m.keys.CSRF.Material,
+			m.shareHMACKey,
+			m.bootstrapMAC,
+			m.dummyHash,
+		} {
+			eraseSecret(material)
+		}
+		m.keys.Sessions.Material = nil
+		m.keys.Tokens.Material = nil
+		m.keys.Audit.Material = nil
+		m.keys.CSRF.Material = nil
+		m.shareHMACKey = nil
+		m.bootstrapMAC = nil
+		m.dummyHash = nil
+		m.bootstrapConsumed = true
+	})
+	return nil
+}
+
+// Close consumes maintenance verification state and erases its cloned keys.
+func (maintenance *Maintenance) Close() error {
+	if maintenance == nil {
+		return nil
+	}
+	maintenance.closeOnce.Do(func() {
+		maintenance.mu.Lock()
+		defer maintenance.mu.Unlock()
+		maintenance.verified = false
+		maintenance.restoreStarted = false
+		maintenance.generation++
+		if maintenance.manager != nil {
+			_ = maintenance.manager.Close()
+		}
+	})
+	return nil
+}
+
+func eraseSecret(value []byte) {
+	for index := range value {
+		value[index] = 0
+	}
+}
+
+// VerifyAuditChain verifies the complete installed audit history.
+func (maintenance *Maintenance) VerifyAuditChain(ctx context.Context) (int64, error) {
+	if maintenance == nil || maintenance.manager == nil {
+		return 0, ErrInvalidOptions
+	}
+	maintenance.mu.Lock()
+	defer maintenance.mu.Unlock()
+	headID, err := maintenance.manager.verifyAuditChain(ctx, true)
+	maintenance.verified = err == nil
+	if err != nil {
+		maintenance.restoreStarted = false
+		maintenance.generation++
+	}
+	return headID, err
+}
+
+// VerifyRestoreComplete requires a valid audit chain whose head is not an
+// unfinished restore prepare event.
+func (maintenance *Maintenance) VerifyRestoreComplete(ctx context.Context) error {
+	if maintenance == nil || maintenance.manager == nil {
+		return ErrInvalidOptions
+	}
+	maintenance.mu.Lock()
+	defer maintenance.mu.Unlock()
+	_, err := maintenance.manager.verifyAuditChain(ctx, false)
+	maintenance.verified = err == nil
+	if err != nil {
+		maintenance.generation++
+	}
+	return err
+}
+
+// ReconcileLegacyResources adopts only authenticated pre-Resource uploads and
+// conservatively disables pre-binding Share capabilities before normal use.
+func (maintenance *Maintenance) ReconcileLegacyResources(ctx context.Context) error {
+	if maintenance == nil || maintenance.manager == nil {
+		return ErrInvalidOptions
+	}
+	maintenance.mu.Lock()
+	defer maintenance.mu.Unlock()
+	verified := maintenance.verified
+	maintenance.verified = false
+	maintenance.restoreStarted = false
+	maintenance.generation++
+	if !verified {
+		return ErrAuditIntegrity
+	}
+	return maintenance.manager.reconcileResources(ctx, false)
+}
+
+// RestorePending reports whether the authenticated history contains an
+// unfinished restore interval. It does not consume verification.
+func (maintenance *Maintenance) RestorePending(ctx context.Context) (bool, error) {
+	if maintenance == nil || maintenance.manager == nil {
+		return false, ErrInvalidOptions
+	}
+	maintenance.mu.Lock()
+	defer maintenance.mu.Unlock()
+	if !maintenance.verified {
+		return false, ErrAuditIntegrity
+	}
+	return maintenance.manager.restorePending(ctx)
+}
+
+// RecoveryStore returns the ordinary startup-recovery boundary used before a
+// restore interval is opened. BeginRestore invalidates the returned store.
+func (maintenance *Maintenance) RecoveryStore() (intake.Store, error) {
+	if maintenance == nil || maintenance.manager == nil {
+		return nil, ErrInvalidOptions
+	}
+	maintenance.mu.Lock()
+	defer maintenance.mu.Unlock()
+	if !maintenance.verified || maintenance.restoreStarted {
+		return nil, ErrAuditIntegrity
+	}
+	return &maintenanceIntakeStore{maintenance: maintenance, generation: maintenance.generation}, nil
+}
+
+// BeginRestore atomically reconciles restored legacy projections and durably
+// marks the offline restore as pending. Normal startup rejects this state until
+// FinalizeRestore commits credential invalidation.
+func (maintenance *Maintenance) BeginRestore(ctx context.Context) error {
+	if maintenance == nil || maintenance.manager == nil {
+		return ErrInvalidOptions
+	}
+	maintenance.mu.Lock()
+	defer maintenance.mu.Unlock()
+	verified := maintenance.verified
+	maintenance.verified = false
+	maintenance.restoreStarted = false
+	maintenance.generation++
+	if !verified {
+		return ErrAuditIntegrity
+	}
+	if err := maintenance.manager.beginRestore(ctx); err != nil {
+		return err
+	}
+	if _, err := maintenance.manager.verifyAuditChain(ctx, true); err != nil {
+		return err
+	}
+	maintenance.verified = true
+	maintenance.restoreStarted = true
+	return nil
+}
+
+// RestoreStore returns the offline restored-artifact metadata boundary.
+func (maintenance *Maintenance) RestoreStore() (intake.RestoreStore, error) {
+	if maintenance == nil || maintenance.manager == nil {
+		return nil, ErrInvalidOptions
+	}
+	maintenance.mu.Lock()
+	defer maintenance.mu.Unlock()
+	verified := maintenance.verified
+	started := maintenance.restoreStarted
+	if !verified || !started {
+		return nil, ErrAuditIntegrity
+	}
+	return &maintenanceIntakeStore{maintenance: maintenance, generation: maintenance.generation, restore: true}, nil
+}
+
+// FinalizeRestore invalidates restored bearer authority after artifact rebind.
+// It is offline-only and consumes the verified maintenance capability.
+func (maintenance *Maintenance) FinalizeRestore(ctx context.Context) error {
+	if maintenance == nil || maintenance.manager == nil {
+		return ErrInvalidOptions
+	}
+	maintenance.mu.Lock()
+	defer maintenance.mu.Unlock()
+	verified := maintenance.verified
+	started := maintenance.restoreStarted
+	maintenance.verified = false
+	maintenance.restoreStarted = false
+	maintenance.generation++
+	if !verified || !started {
+		return ErrAuditIntegrity
+	}
+	if _, err := maintenance.manager.verifyAuditChain(ctx, true); err != nil {
+		return err
+	}
+	return maintenance.manager.finalizeRestore(ctx)
+}
+
+func (m *Manager) restorePending(ctx context.Context) (bool, error) {
+	if err := validateContext(ctx); err != nil {
+		return false, err
+	}
+	var begins, finalizes int64
+	if err := m.db.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(CASE WHEN action = 'operator.restore_begin' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN action = 'operator.restore_finalize' THEN 1 ELSE 0 END), 0)
+		FROM m1_audit_events`).Scan(&begins, &finalizes); err != nil {
+		return false, ErrInternal
+	}
+	if begins < finalizes || begins > finalizes+1 {
+		return false, ErrAuditIntegrity
+	}
+	return begins == finalizes+1, nil
+}
 
 func validatedSessionLifetimes(idle, absolute time.Duration) (time.Duration, time.Duration, error) {
 	if idle == 0 {
@@ -170,19 +488,76 @@ func (m *Manager) persistSessionLifetimePolicy(ctx context.Context) error {
 	defer m.mutationMu.Unlock()
 	m.usageMu.Lock()
 	defer m.usageMu.Unlock()
-	idleMicros := m.sessionIdle.Microseconds()
-	absoluteMicros := m.sessionAbsolute.Microseconds()
-	_, err := m.db.ExecContext(ctx, `UPDATE m1_sessions SET
-idle_expires_at = CASE
-  WHEN idle_expires_at > last_seen_at + ? THEN last_seen_at + ?
-  ELSE idle_expires_at
-END,
-absolute_expires_at = CASE
-  WHEN absolute_expires_at > created_at + ? THEN created_at + ?
-  ELSE absolute_expires_at
-END
-WHERE user_id IS NOT NULL`, idleMicros, idleMicros, absoluteMicros, absoluteMicros)
+	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("%w: could not persist session lifetime policy", ErrInvalidOptions)
+	}
+	defer rollback(tx)
+	if err := m.lockOnlineAuthorityTx(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := m.verifyAuditChainTx(ctx, tx, false); err != nil {
+		return err
+	}
+	query := `SELECT id FROM m1_sessions WHERE user_id IS NOT NULL ORDER BY id`
+	if m.dialect == migrate.MySQL {
+		query += ` FOR UPDATE`
+	}
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return fmt.Errorf("%w: could not persist session lifetime policy", ErrInvalidOptions)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil || id <= 0 {
+			_ = rows.Close()
+			return fmt.Errorf("%w: could not persist session lifetime policy", ErrInvalidOptions)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("%w: could not persist session lifetime policy", ErrInvalidOptions)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("%w: could not persist session lifetime policy", ErrInvalidOptions)
+	}
+	now := m.now()
+	for _, id := range ids {
+		before, _, err := readSessionCredentialProjection(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		after := before
+		if policyAbsolute := before.CreatedAt + m.sessionAbsolute.Microseconds(); policyAbsolute < after.AbsoluteExpiresAt {
+			after.AbsoluteExpiresAt = policyAbsolute
+		}
+		if policyIdle := before.LastSeenAt + m.sessionIdle.Microseconds(); policyIdle < after.IdleExpiresAt {
+			after.IdleExpiresAt = policyIdle
+		}
+		if after.AbsoluteExpiresAt < after.IdleExpiresAt {
+			after.IdleExpiresAt = after.AbsoluteExpiresAt
+		}
+		if after.IdleExpiresAt == before.IdleExpiresAt && after.AbsoluteExpiresAt == before.AbsoluteExpiresAt {
+			continue
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE m1_sessions SET idle_expires_at = ?, absolute_expires_at = ? WHERE id = ? AND idle_expires_at = ? AND absolute_expires_at = ? AND last_seen_at = ?`,
+			after.IdleExpiresAt, after.AbsoluteExpiresAt, id, before.IdleExpiresAt, before.AbsoluteExpiresAt, before.LastSeenAt)
+		if err != nil {
+			return fmt.Errorf("%w: could not persist session lifetime policy", ErrInvalidOptions)
+		}
+		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+			return ErrAuditIntegrity
+		}
+		if err := m.appendAuditTx(ctx, tx, now, auditRecord{AuthMethod: AuthMethodSystem, Metadata: AuditMetadata{RequestID: "session-policy-tighten", Source: SourceSystem}, Event: auditEvent{
+			TargetType: "session", TargetID: fmt.Sprint(id), Action: "session.policy_tighten", Result: "success", Reason: "session_lifetime_policy_tightened",
+			Before: m.sessionMutableAuditState(before), After: m.sessionMutableAuditState(after),
+		}}); err != nil {
+			return err
+		}
+	}
+	if err := commit(tx); err != nil {
 		return fmt.Errorf("%w: could not persist session lifetime policy", ErrInvalidOptions)
 	}
 	return nil
@@ -205,6 +580,18 @@ func validateKeys(keys KeySet) error {
 			if subtle.ConstantTimeCompare(all[i].Material, all[j].Material) == 1 {
 				return fmt.Errorf("%w: key material must be dedicated", ErrInvalidKey)
 			}
+		}
+	}
+	return nil
+}
+
+func validateShareHMACKey(shareKey []byte, keys KeySet) error {
+	if len(shareKey) != hmacKeyLength || allZero(shareKey) {
+		return fmt.Errorf("%w: share HMAC key must be 32 non-zero bytes", ErrInvalidKey)
+	}
+	for _, key := range []HMACKey{keys.Sessions, keys.Tokens, keys.Audit, keys.CSRF} {
+		if subtle.ConstantTimeCompare(shareKey, key.Material) == 1 {
+			return fmt.Errorf("%w: share HMAC key material must be dedicated", ErrInvalidKey)
 		}
 	}
 	return nil
@@ -289,7 +676,7 @@ func validateUsername(username string) error {
 }
 
 func validatePasswordInput(value []byte) error {
-	if len(value) == 0 || len(value) > password.MaxPasswordLength || strings.TrimSpace(string(value)) == "" {
+	if len(value) == 0 || len(value) > password.MaxPasswordLength || len(bytes.TrimSpace(value)) == 0 {
 		return fmt.Errorf("%w: invalid password", ErrInvalidInput)
 	}
 	return nil
@@ -380,6 +767,58 @@ func (m *Manager) installState(ctx context.Context, query rowQueryer) (InstallSt
 		state.InstalledAt = &value
 	}
 	return state, nil
+}
+
+func (m *Manager) lockOnlineAuthorityTx(ctx context.Context, tx *sql.Tx) error {
+	if m.dialect == migrate.SQLite {
+		result, err := tx.ExecContext(ctx, `UPDATE m1_install_state SET updated_at = updated_at WHERE id = 1`)
+		if err != nil {
+			return ErrInternal
+		}
+		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+			return ErrAuditIntegrity
+		}
+		return nil
+	}
+	var isolation string
+	if err := tx.QueryRowContext(ctx, `SELECT @@SESSION.transaction_isolation`).Scan(&isolation); err != nil {
+		return ErrInternal
+	}
+	isolation = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(isolation), "_", "-"))
+	if isolation != "REPEATABLE-READ" && isolation != "SERIALIZABLE" {
+		return ErrAuditIntegrity
+	}
+	for _, query := range []string{
+		`SELECT id FROM m1_install_state ORDER BY id FOR UPDATE`,
+		`SELECT id FROM m1_audit_head ORDER BY id FOR UPDATE`,
+		`SELECT event_id FROM m1_audit_events ORDER BY event_id FOR UPDATE`,
+		`SELECT id FROM m1_users ORDER BY id FOR UPDATE`,
+		`SELECT id FROM m1_sessions ORDER BY id FOR UPDATE`,
+		`SELECT id FROM m1_api_tokens ORDER BY id FOR UPDATE`,
+		`SELECT id FROM m1_upload_intakes ORDER BY id FOR UPDATE`,
+		`SELECT id FROM m2_resources ORDER BY id FOR UPDATE`,
+		`SELECT id FROM m2_resource_shares ORDER BY id FOR UPDATE`,
+	} {
+		rows, err := tx.QueryContext(ctx, query)
+		if err != nil {
+			return ErrInternal
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil || id <= 0 {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return ErrInternal
+		}
+		if err := rows.Close(); err != nil {
+			return ErrInternal
+		}
+	}
+	return nil
 }
 
 func (m *Manager) GlobalEpoch(ctx context.Context) (int64, error) {

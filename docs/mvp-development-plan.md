@@ -1,0 +1,118 @@
+# MVP 开发与发布计划
+
+## 基线
+
+`docs/mvp-requirements.md` 是 MVP 需求和验收权威。本计划只管理达成该基线所需的代码、部署、测试和运维工作。旧 M0-M7、Layer A-D 及 `docs/requirements-v1.md`、`docs/development-plan-v1.md`、`docs/governance/` 等复杂治理材料仅作历史参考，对本 MVP 非阻塞；不要求修改、签署或补齐。许可证、第三方通知和安全要求不因此豁免。
+
+下表“已实现”表示当前工作树中存在相应实现，不等于当前候选已完成所有发布环境验证。2026-08-04 已在 Windows 实际通过默认、race、vet、tagged host-binding 和 whitespace 门禁；Linux、Oracle MySQL 8.4 双模式、当前 Compose 镜像和扫描仍须重新绑定最终候选执行。
+
+## 实现盘点
+
+| 项目 | 当前状态 | 发布前动作 |
+|---|---|---|
+| 安全启动、认证、Session、API Token、CSRF、审计 | 已实现 | 运行默认、race 和安全负向测试 |
+| 任意字节上传、私有存储、SHA-256 完整性 | 已实现 | SQLite E2E、Linux 文件系统和容量/故障测试 |
+| Resource 所有者/管理员列表、元数据、下载、删除 | 已实现 | 多用户隔离、管理员覆盖、附件响应验收 |
+| 高熵、可过期、可撤销的同源 Share | 已实现 | 生命周期、日志脱敏和同源剩余风险验收 |
+| 嵌入式 HTML/CSS/原生 JavaScript UI | 已实现 | 桌面/移动端、键盘和无第三方请求检查 |
+| 双方言迁移与 live schema 校验，最新 v4 | 已实现，含迁移前精确 prefix 与锁内复核 | 固定 MySQL 8.4 v1/v2/v3 upgrade、drift 和双模式实测 |
+| secret-file 输入、bootstrap 策略、`/healthz`、`/readyz` | 已实现 | Linux 权限负向测试和实际 secrets 挂载验收 |
+| 单应用实例与数据库排他租约 | 已实现 | 第二副本启动失败测试 |
+| Dockerfile | 已存在 | 构建、版本、非 root、镜像扫描和 digest 固定 |
+| Docker Compose + Caddy | 已实现并曾完成旧候选 HTTPS E2E | 用最终 immutable image 重跑并绑定证据 |
+| 无监听恢复、文件身份重绑、恢复 bearer 全失效 | 已实现 | 用最终候选对已验证备份集完成 B1 恢复/回滚演练 |
+| 备份、恢复和发布回滚 | 已有一致备份集和数据库回滚边界证据 | 完成当前 operator 协议与最终候选绑定记录 |
+
+## 阶段 1：冻结接口与范围
+
+- 以 `internal/secureapp` 的 29 条精确路由为唯一 HTTP surface，不增加 `/api` 兼容路由、重定向或结尾斜杠别名。
+- API Token 只保留 `upload` scope；Resource/Share 管理只接受 Session，按 owner/admin 授权。
+- 上传继续接受任意字节，但所有 Resource/Share 下载只允许完整 `200` 附件响应；继续全局拒绝 `Range`，不实现预览。
+- 最新 schema 固定为 migration v4；任何后续 schema 变化必须成为新迁移，不修改已发布迁移 SQL 或校验和。
+- 保持延期项不进入候选：密码 Share、Range、counts、preview、GC、API v2、Redis、多实例、legacy import。
+
+完成条件：路由清单、迁移目录和延期清单与 `docs/mvp-requirements.md` 一致。
+
+## 阶段 2：完成部署交付
+
+- 新增最小 `compose.yaml` 和 `Caddyfile`，服务仅包含 `app`、固定 Oracle MySQL 8.4 和 Caddy，不加入 Redis。
+- `app` 固定 `replicas: 1`，仅监听 Compose 私网；MySQL 仅私网可达；Caddy 暴露 `80/443` 并将同一 HTTPS origin 反向代理到应用。
+- 为 MySQL 数据、`GFP_INTAKE_ROOT` 和 Caddy 状态使用独立持久卷。文件存储不得放入容器可写临时层。
+- 使用 Compose secrets 提供 MySQL DSN、Session/Token/Audit/CSRF/Share HMAC key；fresh install 临时提供 bootstrap secret，安装后删除其配置。所有 secret 只读挂载并满足服务 UID 的 `0400`/`0440` 检查。
+- 提供只读专用 MySQL CA；应用使用 proxy TLS 模式，仅信任精确 Caddy 网络 CIDR。验证伪造或非 Caddy 的转发头不能绕过 HTTPS/客户端地址边界。
+- Caddy 访问日志不得保留完整 `/s/:shareToken`；错误与指标也不得带 capability path。UI 和 API 不加载第三方 origin。
+- healthcheck 使用 `/readyz`，编排顺序不能代替应用自身的数据库、迁移、审计和存储就绪门禁。
+
+完成条件：全新 Linux 主机能由一条受控 Compose 启动流程获得 HTTPS 服务，外部只能访问 Caddy，第二 app 副本不能取得数据库租约。
+
+## 阶段 3：数据库与迁移验证
+
+- SQLite 快速测试覆盖 v1-v4 fresh apply、重复 apply、v1/v2/v3 到 v4、迁移校验和、dirty、精确 table/index/FK/check/domain 漂移、零写入拒绝和 Resource 对已提交上传的对账。
+- Oracle MySQL 8.4 使用固定 digest、专用空库、专用 CA、`require_secure_transport=ON` 和受限账号运行 live proof。
+- MySQL 测试必须实际运行而非 skip，并分别覆盖要求的 `partial_revokes=OFF` 与 `partial_revokes=ON` 环境；两种模式都必须使用禁用 event scheduler、精确权限和 root-definer guard，逐项证明 trigger、event、procedure、function 被认证 inventory 拒绝，并记录候选 commit、容器 ID、镜像 digest 和非敏感结果。
+- 验证 MySQL InnoDB、`utf8mb4_bin`、UTC、strict SQL mode、持久化设置、外键/check/index、`CHECK ENFORCED`、index visibility/order、v1/v2/v3 prefix upgrade、精确空 ledger crash-resume、迁移锁和运行期排他租约。
+- 在迁移前生成一致备份；注入迁移失败，确认不开放 listener，且只能按恢复流程处理 dirty 状态。
+
+建议命令如下，均为待实际执行项：
+
+```text
+go test ./...
+go test -race ./...
+go run -tags=mysql84integration ./internal/liveproof/cmd/mysql84evidence
+```
+
+完成条件：SQLite 与两套 MySQL 8.4 结果全部通过，且结果明确表明目标测试实际运行、未跳过。
+
+## 阶段 4：功能与安全 E2E
+
+- Fresh bootstrap：空安装要求一次性 secret，首个管理员创建成功一次；并发或重复 bootstrap 失败；安装后带 bootstrap secret 重启失败。
+- 认证：登录轮换 Session，Session cookie/CSRF/Origin/Sec-Fetch-Site 负向用例通过；密码、角色、状态和全局失效按预期撤销凭据。
+- 上传：用空文件、随机二进制、NUL/非 UTF-8、HTML/JavaScript 标记和接近上限文件验证任意字节路径；错误长度、超限、并发和中断不留下可访问 Resource。
+- Resource：至少两个普通用户和一个管理员验证分页列表、元数据、完整下载、逻辑删除、对象存在性隐藏和管理员覆盖。
+- 下载：普通 Resource 与 Share 都固定 `application/octet-stream`、`attachment`、`nosniff`、`no-store`、CSP、`no-referrer`；正文 SHA-256 相同；任何 `Range` 返回 `400`。
+- Share：验证 token 仅创建时返回、数据库/审计/日志无明文；有效下载成功；到期、主动撤销和 Resource 删除后立即 `404`。
+- 路由：逐项检查 29 条精确路由；旧 `/api/file`、`/upload`、`/image`、`/explorer`、`/video` 及大小写/斜杠变体保持 `404` 且无重定向。
+- UI：在当前桌面与移动浏览器检查登录、上传、分页、下载、删除、Share 创建/复制/撤销；检查键盘基本可用、无横向溢出、无第三方网络请求和无内联脚本放宽 CSP。
+
+完成条件：功能正向与安全负向用例均通过，失败响应不泄露路径、DSN、secret、对象存在性或完整 Share URL。
+
+## 阶段 5：运维演练
+
+- 在 fresh Compose 环境完成 bootstrap，随后移除 bootstrap secret 挂载并重启，确认服务仍就绪。
+- 停止唯一 app 副本，备份同一点 MySQL、完整 intake 卷、五个 HMAC key、专用 CA、Compose/Caddy 配置、Caddy 状态和镜像 digest。
+- 在隔离环境恢复整套备份，不提供 bootstrap secret，并保持普通 app/Caddy 停止；仅运行 `operator restore-rebind`，确认 durable begin、文件 marker/native identity 重绑、finalize、`global_epoch` 增加及全部 restored Session/API Token/Share 撤销。
+- operator 成功后才启动普通应用；确认 migration v4、审计链、`/readyz`、旧 bearer 失效、重新登录、Resource 列表、抽样 SHA-256 下载、新 Share 和新上传。
+- 演练失败升级回滚：停止服务，恢复发布前数据库、文件和 key 的一致快照，再对该快照运行同一 offline operator，最后运行上一候选。禁止只恢复数据库或只恢复文件，也不执行手写 down migration。
+- 记录并接受边界：没有仓库外 monotonic checkpoint 时，内部一致的完整数据库历史回滚会连同 audit anchor、密码 hash 和用户状态一起回滚，数据库内验证不能自行识别。
+- 记录恢复点、开始/结束时间、命令、镜像/commit、数据量、抽样哈希和结果，不记录 DSN、key 或 Share URL。
+
+完成条件：bootstrap、备份、恢复和回滚均有候选绑定的成功记录，并满足约定恢复时间。
+
+## 测试策略
+
+| 层级 | 重点 | 发布要求 |
+|---|---|---|
+| Go 单元测试 | 密码、凭据、审计、迁移、路由、header、解析、存储故障 | Linux 候选上 `go test ./...` 通过 |
+| SQLite 集成/E2E | 快速验证完整业务、事务回滚、任意字节、Resource/Share | 默认测试实际运行且通过 |
+| Race/并发 | bootstrap、Session、审计、上传配额、删除/撤销竞态 | `go test -race ./...` 通过或记录明确平台拆分命令 |
+| MySQL 8.4 live proof | 双方言差异、权限、TLS、v4 schema、锁与事务 | 固定 digest 两个模式实际运行且通过 |
+| Compose E2E | Caddy HTTPS、secrets、卷、单副本、就绪、重启与 offline restore operator | 全新和恢复环境各通过一次 |
+| 浏览器人工检查 | 嵌入式原生 UI、桌面/移动、附件行为 | 候选版本通过并记录浏览器版本 |
+| 发布安全检查 | `go vet`、漏洞/secret/镜像扫描、许可证材料 | 无未处置 Critical/High 或真实 secret |
+
+任何命令未运行、测试 skip、环境不是固定 MySQL 8.4、结果不绑定候选 commit，状态都只能写“待验证”，不能推断为通过。
+
+## 发布清单
+
+- [ ] 候选 commit、版本、Linux 构建和镜像 digest 已固定。
+- [ ] 29 条精确路由与全部明确延期项未漂移。
+- [ ] `go test ./...`、race、SQLite E2E 已实际通过且无 skip。
+- [ ] 固定 Oracle MySQL 8.4 的两个 live proof 已实际通过且无 skip。
+- [ ] Compose+Caddy 已交付；仅 Caddy 暴露公网；HTTPS、日志脱敏和单 app 副本已验证。
+- [ ] secret 文件、专用 MySQL CA、无默认账号和一次性 bootstrap 已验证。
+- [ ] migration v4 fresh、v1/v2/v3 upgrade、dirty、结构/数据 drift 零写入场景已在 SQLite 与固定 MySQL 8.4 验证，迁移前备份存在。
+- [ ] 任意字节上传、owner/admin 隔离、附件下载、Share 过期/撤销/删除已通过 E2E。
+- [ ] `Range`、预览、旧路由、Redis 和第二 app 副本均未意外启用。
+- [ ] 备份恢复与上一候选回滚演练成功，数据库、文件和 key 为同一恢复点，offline operator 已完成文件重绑并撤销全部 restored bearer。
+- [ ] 漏洞、secret、镜像和许可证检查已完成，无未处置发布阻断项。
+- [ ] 同源 Share 剩余风险已接受，完整 capability URL 不进入日志或证据。

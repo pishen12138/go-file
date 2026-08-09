@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#111416">
+  <title>GFS Transfer Desk</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">Skip to files</a>
+
+  <main id="login-view" class="login-shell">
+    <section class="login-intro" aria-labelledby="login-title">
+      <div class="brand-lockup" aria-label="GFS Transfer Desk">
+        <span class="brand-mark" aria-hidden="true">GFS</span>
+        <span class="brand-name">Transfer Desk</span>
+      </div>
+      <div class="login-statement">
+        <p class="eyebrow">Private file exchange</p>
+        <h1 id="login-title">Files move.<br>Control stays.</h1>
+        <p>Upload without format restrictions, manage every resource, and issue links that can be revoked on your terms.</p>
+      </div>
+      <p class="system-note"><span aria-hidden="true"></span> Same-origin secure session</p>
+    </section>
+
+    <section class="login-card" aria-labelledby="sign-in-title">
+      <div>
+        <p class="sequence">01 / AUTHENTICATE</p>
+        <h2 id="sign-in-title">Open your desk</h2>
+        <p class="muted">Use your account credentials to continue.</p>
+      </div>
+      <form id="login-form" class="stacked-form">
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button id="login-button" class="button button-primary button-wide" type="submit">Sign in</button>
+      </form>
+      <p id="login-status" class="status-line" role="status" aria-live="polite">Checking session...</p>
+    </section>
+  </main>
+
+  <div id="app-view" class="app-shell" hidden>
+    <header class="topbar">
+      <a class="compact-brand" href="/" aria-label="GFS Transfer Desk home">
+        <span class="brand-mark" aria-hidden="true">GFS</span>
+        <span>Transfer Desk</span>
+      </a>
+      <div class="account-block">
+        <span class="account-label">SIGNED IN</span>
+        <strong id="account-name">Account</strong>
+        <button id="logout-button" class="button button-quiet" type="button">Log out</button>
+      </div>
+    </header>
+
+    <main id="workspace" class="workspace">
+      <section class="workspace-heading" aria-labelledby="workspace-title">
+        <div>
+          <p class="eyebrow">Owner workspace</p>
+          <h1 id="workspace-title">Your transfer ledger</h1>
+        </div>
+        <p>Private originals stay under your account. Share access is separate, temporary, and revocable.</p>
+      </section>
+
+      <section class="upload-panel" aria-labelledby="upload-title">
+        <div class="panel-index" aria-hidden="true">01</div>
+        <div class="panel-heading">
+          <p class="sequence">NEW RESOURCE</p>
+          <h2 id="upload-title">Put a file on the desk</h2>
+          <p>Any file type. One file per intake.</p>
+        </div>
+        <form id="upload-form" class="upload-form">
+          <label id="drop-zone" class="drop-zone" for="file-input">
+            <span class="drop-glyph" aria-hidden="true">+</span>
+            <span class="drop-copy">
+              <strong>Choose or drop a file</strong>
+              <span id="file-summary">No file selected</span>
+            </span>
+            <input id="file-input" name="file" type="file">
+          </label>
+          <button id="upload-button" class="button button-primary" type="submit">Upload file</button>
+        </form>
+        <p id="upload-status" class="status-line" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="resources-panel" aria-labelledby="resources-title">
+        <div class="resources-header">
+          <div>
+            <p class="sequence">02 / RESOURCE INDEX</p>
+            <h2 id="resources-title">Files under your control</h2>
+          </div>
+          <button id="refresh-button" class="button button-quiet" type="button">Refresh</button>
+        </div>
+        <p id="resource-status" class="status-line" role="status" aria-live="polite"></p>
+        <ul id="resource-list" class="resource-list" aria-label="Your resources"></ul>
+        <div class="pagination-bar">
+          <button id="load-more-button" class="button button-secondary" type="button" hidden>Load older files</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="share-dialog" class="share-dialog" aria-labelledby="share-dialog-title">
+    <div class="dialog-header">
+      <div>
+        <p class="sequence">SHARE CONTROL</p>
+        <h2 id="share-dialog-title">Resource shares</h2>
+        <p id="share-resource-name" class="muted"></p>
+      </div>
+      <button id="close-share-button" class="icon-button" type="button" aria-label="Close share controls">Close</button>
+    </div>
+
+    <section class="share-create" aria-labelledby="create-share-title">
+      <h3 id="create-share-title">Issue a new link</h3>
+      <form id="share-form" class="share-form">
+        <div class="field-group">
+          <label for="share-expiry">Expiry <span>optional</span></label>
+          <input id="share-expiry" name="expires_at" type="datetime-local">
+        </div>
+        <button id="create-share-button" class="button button-primary" type="submit">Create share</button>
+      </form>
+      <p id="share-create-status" class="status-line" role="status" aria-live="polite"></p>
+      <div id="one-time-share" class="one-time-share" hidden>
+        <p class="one-time-label">COPY NOW / SHOWN ONLY THIS TIME</p>
+        <output id="one-time-url" aria-label="One-time share URL"></output>
+        <button id="copy-share-button" class="button button-secondary" type="button">Copy URL</button>
+      </div>
+    </section>
+
+    <section class="share-index" aria-labelledby="share-index-title">
+      <div class="share-index-heading">
+        <h3 id="share-index-title">Issued shares</h3>
+        <button id="refresh-shares-button" class="button button-quiet" type="button">Refresh</button>
+      </div>
+      <p id="share-list-status" class="status-line" role="status" aria-live="polite"></p>
+      <ul id="share-list" class="share-list"></ul>
+    </section>
+  </dialog>
+
+  <noscript>
+    <div class="noscript-note">JavaScript is required to use the transfer desk.</div>
+  </noscript>
+</body>
+</html>

@@ -5,3 +5,7 @@ build
 *.exe
 *.db
 *.db-journal
+.env
+deploy/secrets/
+deploy/mysql-tls/
+deploy/backups/

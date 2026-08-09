@@ -15,11 +15,11 @@ import (
 
 func TestCatalogIsDetachedAndChecksumsAreDialectSpecific(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 3 {
-		t.Fatalf("catalog length = %d, want 3", len(catalog))
+	if len(catalog) != 4 {
+		t.Fatalf("catalog length = %d, want 4", len(catalog))
 	}
-	if catalog[0].Version() != 1 || catalog[0].Name() == "" || catalog[1].Version() != 2 || catalog[1].Name() == "" || catalog[2].Version() != 3 || catalog[2].Name() != "m1_upload_intake_artifact_expected" {
-		t.Fatalf("unexpected migration descriptors: %d/%q, %d/%q, %d/%q", catalog[0].Version(), catalog[0].Name(), catalog[1].Version(), catalog[1].Name(), catalog[2].Version(), catalog[2].Name())
+	if catalog[0].Version() != 1 || catalog[0].Name() == "" || catalog[1].Version() != 2 || catalog[1].Name() == "" || catalog[2].Version() != 3 || catalog[2].Name() != "m1_upload_intake_artifact_expected" || catalog[3].Version() != 4 || catalog[3].Name() != "m2_resources_and_shares" {
+		t.Fatalf("unexpected migration descriptors: %d/%q, %d/%q, %d/%q, %d/%q", catalog[0].Version(), catalog[0].Name(), catalog[1].Version(), catalog[1].Name(), catalog[2].Version(), catalog[2].Name(), catalog[3].Version(), catalog[3].Name())
 	}
 
 	sqliteStatements, err := catalog[0].Statements(SQLite)
@@ -99,6 +99,276 @@ func TestLaterMigrationChecksumsRemainImmutable(t *testing.T) {
 	}
 }
 
+func TestMigrationV4ChecksumsRemainImmutable(t *testing.T) {
+	for dialect, expected := range map[Dialect]string{
+		SQLite: "3cd4462689e8485987091261d6e17cb2445f3615f16670fd7a570adb101e5b21",
+		MySQL:  "56b27a8c1d9e3f2f0d434c868bcf38133a8aa9b2c47382ed5f2f5747197374d6",
+	} {
+		checksum, err := Catalog()[3].Checksum(dialect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checksum != expected {
+			t.Fatalf("migration v4 %s checksum = %s, want %s", dialect, checksum, expected)
+		}
+	}
+}
+
+func TestVerifySQLiteCatalogPrefixes(t *testing.T) {
+	for applied := 1; applied <= len(Catalog()); applied++ {
+		t.Run(fmt.Sprintf("v%d", applied), func(t *testing.T) {
+			db := openSQLite(t)
+			applySQLiteCatalogPrefix(t, db, applied)
+			if err := VerifyCatalogPrefixSchema(context.Background(), db, SQLite, applied); err != nil {
+				t.Fatalf("VerifyCatalogPrefixSchema(v%d) error = %v", applied, err)
+			}
+		})
+	}
+}
+
+func TestVerifySQLiteCatalogPrefixRejectsStructuralDrift(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		mutate []string
+	}{
+		{name: "missing index", mutate: []string{`DROP INDEX m1_sessions_expiry_idx`}},
+		{name: "renamed index", mutate: []string{`DROP INDEX m1_sessions_expiry_idx`, `CREATE INDEX renamed_expiry_idx ON m1_sessions(idle_expires_at, absolute_expires_at)`}},
+		{name: "descending index", mutate: []string{`DROP INDEX m1_sessions_expiry_idx`, `CREATE INDEX m1_sessions_expiry_idx ON m1_sessions(idle_expires_at DESC, absolute_expires_at)`}},
+		{name: "unexpected trigger", mutate: []string{`CREATE TRIGGER drift_trigger AFTER INSERT ON m1_users BEGIN UPDATE m1_install_state SET updated_at = updated_at; END`}},
+		{name: "unexpected table", mutate: []string{`CREATE TABLE drift_state (id INTEGER PRIMARY KEY)`}},
+		{name: "unexpected view", mutate: []string{`CREATE VIEW drift_users AS SELECT id FROM m1_users`}},
+		{name: "missing lock row", mutate: []string{`DELETE FROM schema_migration_lock`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := openSQLite(t)
+			applySQLiteCatalogPrefix(t, db, 1)
+			for _, statement := range test.mutate {
+				if _, err := db.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := VerifyCatalogPrefixSchema(context.Background(), db, SQLite, 1); !errors.Is(err, ErrSchemaDrift) {
+				t.Fatalf("VerifyCatalogPrefixSchema() error = %v; want ErrSchemaDrift", err)
+			}
+		})
+	}
+}
+
+func TestSQLiteV3DomainDriftDoesNotAdvanceMigration(t *testing.T) {
+	db := openSQLite(t)
+	applySQLiteCatalogPrefix(t, db, 3)
+	if _, err := db.Exec(`INSERT INTO m1_upload_intakes (lookup_id, original_filename, storage_key, artifact_id, content_type, expected_size, received_size, status, created_at, updated_at, artifact_expected) VALUES (X'01', 'drift.bin', 'drift-storage', 'drift-artifact', 'application/octet-stream', 1, 1, 'staged', 1, 1, 0)`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Apply(context.Background(), db, SQLite); !errors.Is(err, ErrSchemaDrift) {
+		t.Fatalf("Apply(v3 data drift) error = %v; want ErrSchemaDrift", err)
+	}
+	var migrations int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
+		t.Fatal(err)
+	}
+	if migrations != 3 || tableExists(t, db, "m2_resources") || tableExists(t, db, "m2_resource_shares") {
+		t.Fatalf("v3 drift advanced migration: rows=%d resources=%t shares=%t", migrations, tableExists(t, db, "m2_resources"), tableExists(t, db, "m2_resource_shares"))
+	}
+	var artifactExpected int
+	if err := db.QueryRow(`SELECT artifact_expected FROM m1_upload_intakes WHERE storage_key = 'drift-storage'`).Scan(&artifactExpected); err != nil {
+		t.Fatal(err)
+	}
+	if artifactExpected != 0 {
+		t.Fatalf("artifact_expected = %d, want unchanged 0", artifactExpected)
+	}
+}
+
+func applySQLiteCatalogPrefix(t *testing.T, db *sql.DB, applied int) {
+	t.Helper()
+	if _, err := db.Exec(sqliteLedgerSQL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(sqliteLockSQL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migration_lock (id) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range Catalog()[:applied] {
+		statements, err := migration.Statements(SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checksum, err := migration.Checksum(SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, ?, ?, 0, ?)`, migration.Version(), migration.Name(), checksum, migration.Version()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSQLiteResourceMigrationAndConstraints(t *testing.T) {
+	db := openSQLite(t)
+	ctx := context.Background()
+	if _, err := db.Exec(sqliteLockSQL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migration_lock (id) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(sqliteLedgerSQL); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range Catalog()[:3] {
+		statements, err := migration.Statements(SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checksum, err := migration.Checksum(SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, ?, ?, 0, ?)`, migration.Version(), migration.Name(), checksum, migration.Version()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tableExists(t, db, "m2_resources") || tableExists(t, db, "m2_resource_shares") {
+		t.Fatal("M2 tables exist before migration v4")
+	}
+	plan, err := Plan(ctx, db, SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan) != 1 || plan[0].Version != 4 || plan[0].Name != "m2_resources_and_shares" {
+		t.Fatalf("upgrade plan = %+v, want only version 4", plan)
+	}
+	if err := Apply(ctx, db, SQLite); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyLiveSchema(ctx, db, SQLite); err != nil {
+		t.Fatalf("VerifyLiveSchema() error = %v", err)
+	}
+
+	userResult, err := db.Exec(`INSERT INTO m1_users (username, password_hash, reset_required, role, status, auth_version, created_at, updated_at) VALUES ('resource-owner', X'01', 0, 'user', 'active', 1, 1, 1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userID, err := userResult.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	intakeResult, err := db.Exec(`INSERT INTO m1_upload_intakes (lookup_id, user_id, original_filename, storage_key, artifact_id, content_type, expected_size, received_size, status, created_at, updated_at, artifact_expected) VALUES (X'01', ?, 'resource.txt', 'resource-storage', 'resource-artifact', 'text/plain', 1, 1, 'staged', 1, 1, 1)`, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intakeID, err := intakeResult.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO m2_resources (id, owner_id, status, deleted_at, created_at, updated_at) VALUES (?, ?, 'active', NULL, 2, 2)`, intakeID, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE m2_resources SET status = 'deleted' WHERE id = ?`, intakeID); err == nil {
+		t.Fatal("schema accepted deleted resource without deleted_at")
+	}
+	if _, err := db.Exec(`UPDATE m2_resources SET status = 'deleted', deleted_at = 3, updated_at = 3 WHERE id = ?`, intakeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE m2_resources SET status = 'active' WHERE id = ?`, intakeID); err == nil {
+		t.Fatal("schema accepted active resource with deleted_at")
+	}
+	if _, err := db.Exec(`UPDATE m2_resources SET status = 'active', deleted_at = NULL, updated_at = 4 WHERE id = ?`, intakeID); err != nil {
+		t.Fatal(err)
+	}
+
+	tokenHMAC := make([]byte, 32)
+	for index := range tokenHMAC {
+		tokenHMAC[index] = byte(index + 1)
+	}
+	if _, err := db.Exec(`INSERT INTO m2_resource_shares (resource_id, creator_user_id, token_hmac, key_id, expires_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, 'share-key_1', NULL, NULL, 5, 5)`, intakeID, userID, tokenHMAC); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name  string
+		hmac  interface{}
+		keyID string
+	}{
+		{name: "short HMAC", hmac: make([]byte, 31), keyID: "key"},
+		{name: "text HMAC", hmac: strings.Repeat("a", 32), keyID: "key"},
+		{name: "empty key ID", hmac: append([]byte{1}, make([]byte, 31)...), keyID: ""},
+		{name: "long key ID", hmac: append([]byte{2}, make([]byte, 31)...), keyID: strings.Repeat("a", 65)},
+		{name: "non-ASCII key ID", hmac: append([]byte{3}, make([]byte, 31)...), keyID: "key-\u00e9"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := db.Exec(`INSERT INTO m2_resource_shares (resource_id, creator_user_id, token_hmac, key_id, created_at, updated_at) VALUES (?, ?, ?, ?, 6, 6)`, intakeID, userID, test.hmac, test.keyID); err == nil {
+				t.Fatal("schema accepted invalid share credential metadata")
+			}
+		})
+	}
+	if _, err := db.Exec(`INSERT INTO m2_resource_shares (resource_id, creator_user_id, token_hmac, key_id, created_at, updated_at) VALUES (?, ?, ?, 'different-key', 6, 6)`, intakeID, userID, tokenHMAC); err == nil {
+		t.Fatal("schema accepted duplicate token_hmac")
+	}
+	if _, err := db.Exec(`DELETE FROM m1_upload_intakes WHERE id = ?`, intakeID); err == nil {
+		t.Fatal("resource intake foreign key did not restrict deletion")
+	}
+	if _, err := db.Exec(`DELETE FROM m1_users WHERE id = ?`, userID); err == nil {
+		t.Fatal("resource owner/creator foreign keys did not restrict deletion")
+	}
+	if _, err := db.Exec(`DELETE FROM m2_resources WHERE id = ?`, intakeID); err != nil {
+		t.Fatal(err)
+	}
+	var shares int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM m2_resource_shares WHERE resource_id = ?`, intakeID).Scan(&shares); err != nil || shares != 0 {
+		t.Fatalf("shares after resource deletion = %d, %v; want 0", shares, err)
+	}
+}
+
+func TestMigrationV4ContainsSeparateDialectDDL(t *testing.T) {
+	migration := Catalog()[3]
+	sqliteStatements, err := migration.Statements(SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mysqlStatements, err := migration.Statements(MySQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name       string
+		statements []string
+		resourceID string
+		tokenHMAC  string
+		keyID      string
+	}{
+		{name: "sqlite", statements: sqliteStatements, resourceID: "id INTEGER NOT NULL PRIMARY KEY", tokenHMAC: "token_hmac BLOB NOT NULL UNIQUE CHECK", keyID: "key_id TEXT NOT NULL COLLATE BINARY CHECK"},
+		{name: "mysql", statements: mysqlStatements, resourceID: "id BIGINT NOT NULL PRIMARY KEY", tokenHMAC: "token_hmac BINARY(32) NOT NULL", keyID: "key_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			resources := createTableStatement(t, test.statements, "m2_resources")
+			shares := createTableStatement(t, test.statements, "m2_resource_shares")
+			for _, required := range []string{test.resourceID, "owner_id", "status", "deleted_at", "created_at", "updated_at"} {
+				if !strings.Contains(resources, required) {
+					t.Errorf("m2_resources does not contain %q:\n%s", required, resources)
+				}
+			}
+			for _, required := range []string{test.tokenHMAC, test.keyID, "resource_id", "creator_user_id", "expires_at", "revoked_at", "created_at", "updated_at"} {
+				if !strings.Contains(shares, required) {
+					t.Errorf("m2_resource_shares does not contain %q:\n%s", required, shares)
+				}
+			}
+		})
+	}
+}
+
 func TestSQLiteTokenExpiryMigrationRevokesIndefiniteTokens(t *testing.T) {
 	db := openSQLite(t)
 	ctx := context.Background()
@@ -143,8 +413,8 @@ func TestSQLiteTokenExpiryMigrationRevokesIndefiniteTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 2 || plan[0].Version != 2 || plan[1].Version != 3 {
-		t.Fatalf("upgrade plan = %+v, want versions 2 and 3", plan)
+	if len(plan) != 3 || plan[0].Version != 2 || plan[1].Version != 3 || plan[2].Version != 4 {
+		t.Fatalf("upgrade plan = %+v, want versions 2, 3, and 4", plan)
 	}
 	if err := Apply(ctx, db, SQLite); err != nil {
 		t.Fatal(err)
@@ -230,8 +500,8 @@ func TestSQLiteArtifactExpectationMigrationBackfillsActiveRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 1 || plan[0].Version != 3 {
-		t.Fatalf("upgrade plan = %+v, want only version 3", plan)
+	if len(plan) != 2 || plan[0].Version != 3 || plan[1].Version != 4 {
+		t.Fatalf("upgrade plan = %+v, want versions 3 and 4", plan)
 	}
 	if err := Apply(ctx, db, SQLite); err != nil {
 		t.Fatal(err)
@@ -482,24 +752,11 @@ func TestVerifyDatabaseSettingsSQLite(t *testing.T) {
 func TestApplyAndReentry(t *testing.T) {
 	db := openSQLite(t)
 	ctx := context.Background()
-	if _, err := db.Exec(`CREATE TABLE legacy_users (id INTEGER PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO legacy_users (id, value) VALUES (7, 'untouched')`); err != nil {
-		t.Fatal(err)
-	}
 
 	if err := Apply(ctx, db, SQLite); err != nil {
 		t.Fatal(err)
 	}
-	assertM1Tables(t, db)
-	var legacyValue string
-	if err := db.QueryRow(`SELECT value FROM legacy_users WHERE id = 7`).Scan(&legacyValue); err != nil {
-		t.Fatalf("read legacy row: %v", err)
-	}
-	if legacyValue != "untouched" {
-		t.Fatalf("legacy row = %q, want untouched", legacyValue)
-	}
+	assertCatalogTables(t, db)
 
 	var name, checksum string
 	var dirty, appliedAt int64
@@ -893,29 +1150,181 @@ func TestMySQLSchemaGrantMatches(t *testing.T) {
 	}
 }
 
-func TestMySQLHasExactSchemaTriggerPrivilege(t *testing.T) {
+func TestMySQLHasExactSchemaPrivileges(t *testing.T) {
+	complete := func(appPattern, guardPattern string) []mysqlSchemaPrivilege {
+		privileges := make([]mysqlSchemaPrivilege, 0, len(requiredMySQLSchemaPrivileges)+1)
+		for privilege := range requiredMySQLSchemaPrivileges {
+			privileges = append(privileges, mysqlSchemaPrivilege{pattern: appPattern, privilege: privilege})
+		}
+		return append(privileges, mysqlSchemaPrivilege{pattern: guardPattern, privilege: "EXECUTE"})
+	}
 	tests := []struct {
 		name           string
 		privileges     []mysqlSchemaPrivilege
 		partialRevokes bool
 		want           bool
 	}{
-		{name: "one exact trigger", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "TRIGGER"}}, want: true},
-		{name: "other privileges on exact pattern", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "SELECT"}, {pattern: `gfp\_evidence`, privilege: "TRIGGER"}}, want: true},
-		{name: "exact pattern without trigger", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "SELECT"}}},
-		{name: "wrong pattern trigger", privileges: []mysqlSchemaPrivilege{{pattern: `other\_schema`, privilege: "TRIGGER"}}},
-		{name: "range grant rejected", privileges: []mysqlSchemaPrivilege{{pattern: `gfp%`, privilege: "TRIGGER"}}},
-		{name: "equivalent pattern without trigger is ambiguous", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "TRIGGER"}, {pattern: `\gfp\_evidence`, privilege: "SELECT"}}},
-		{name: "equivalent trigger patterns", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "TRIGGER"}, {pattern: `\gfp\_evidence`, privilege: "TRIGGER"}}, want: true},
-		{name: "partial revokes literal trigger", privileges: []mysqlSchemaPrivilege{{pattern: "gfp_evidence", privilege: "TRIGGER"}}, partialRevokes: true, want: true},
-		{name: "partial revokes escaped pattern rejected", privileges: []mysqlSchemaPrivilege{{pattern: `gfp\_evidence`, privilege: "TRIGGER"}}, partialRevokes: true},
+		{name: "complete exact grants", privileges: complete(`gfp\_evidence`, `gfp\_guard`), want: true},
+		{name: "missing app privilege", privileges: complete(`gfp\_evidence`, `gfp\_guard`)[:len(requiredMySQLSchemaPrivileges)]},
+		{name: "extra app privilege", privileges: append(complete(`gfp\_evidence`, `gfp\_guard`), mysqlSchemaPrivilege{pattern: `gfp\_evidence`, privilege: "TRIGGER"})},
+		{name: "extra guard privilege", privileges: append(complete(`gfp\_evidence`, `gfp\_guard`), mysqlSchemaPrivilege{pattern: `gfp\_guard`, privilege: "SELECT"})},
+		{name: "wrong app pattern", privileges: complete(`other\_schema`, `gfp\_guard`)},
+		{name: "range grant rejected", privileges: complete(`gfp%`, `gfp\_guard`)},
+		{name: "equivalent app pattern is ambiguous", privileges: append(complete(`gfp\_evidence`, `gfp\_guard`), mysqlSchemaPrivilege{pattern: `\gfp\_evidence`, privilege: "SELECT"})},
+		{name: "partial revokes literal grants", privileges: complete("gfp_evidence", "gfp_guard"), partialRevokes: true, want: true},
+		{name: "partial revokes escaped patterns rejected", privileges: complete(`gfp\_evidence`, `gfp\_guard`), partialRevokes: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := mysqlHasExactSchemaTriggerPrivilege(test.privileges, "gfp_evidence", test.partialRevokes); got != test.want {
-				t.Fatalf("mysqlHasExactSchemaTriggerPrivilege() = %t, want %t", got, test.want)
+			if got := mysqlHasExactSchemaPrivileges(test.privileges, "gfp_evidence", test.partialRevokes); got != test.want {
+				t.Fatalf("mysqlHasExactSchemaPrivileges() = %t, want %t", got, test.want)
 			}
 		})
+	}
+}
+
+func TestVerifyMySQLExecutableObjectRows(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		query     string
+		wantDrift bool
+	}{
+		{
+			name:  "one authenticated sentinel",
+			query: `SELECT 'gfp_evidence' AS guarded_schema, 'gfp-executable-guard-v1' AS object_name, 'guard' AS object_type`,
+		},
+		{
+			name:      "missing sentinel",
+			query:     `SELECT 'gfp_evidence' AS guarded_schema, 'event_name' AS object_name, 'event' AS object_type WHERE 0`,
+			wantDrift: true,
+		},
+		{
+			name:      "duplicate sentinel",
+			query:     `SELECT 'gfp_evidence' AS guarded_schema, 'gfp-executable-guard-v1' AS object_name, 'guard' AS object_type UNION ALL SELECT 'gfp_evidence', 'gfp-executable-guard-v1', 'guard'`,
+			wantDrift: true,
+		},
+		{
+			name:      "wrong sentinel schema",
+			query:     `SELECT 'other' AS guarded_schema, 'gfp-executable-guard-v1' AS object_name, 'guard' AS object_type`,
+			wantDrift: true,
+		},
+		{
+			name:      "wrong result columns",
+			query:     `SELECT 'gfp_evidence' AS schema_name, 'gfp-executable-guard-v1' AS object_name, 'guard' AS object_type`,
+			wantDrift: true,
+		},
+		{
+			name:      "trigger rejected",
+			query:     `SELECT 'gfp_evidence' AS guarded_schema, 'gfp-executable-guard-v1' AS object_name, 'guard' AS object_type UNION ALL SELECT 'gfp_evidence', 'drift_trigger', 'trigger'`,
+			wantDrift: true,
+		},
+		{
+			name:      "event rejected",
+			query:     `SELECT 'gfp_evidence' AS guarded_schema, 'gfp-executable-guard-v1' AS object_name, 'guard' AS object_type UNION ALL SELECT 'gfp_evidence', 'drift_event', 'event'`,
+			wantDrift: true,
+		},
+		{
+			name:      "procedure rejected",
+			query:     `SELECT 'gfp_evidence' AS guarded_schema, 'gfp-executable-guard-v1' AS object_name, 'guard' AS object_type UNION ALL SELECT 'gfp_evidence', 'drift_procedure', 'procedure'`,
+			wantDrift: true,
+		},
+		{
+			name:      "function rejected",
+			query:     `SELECT 'gfp_evidence' AS guarded_schema, 'gfp-executable-guard-v1' AS object_name, 'guard' AS object_type UNION ALL SELECT 'gfp_evidence', 'drift_function', 'function'`,
+			wantDrift: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := openSQLite(t)
+			rows, err := db.Query(test.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = verifyMySQLExecutableObjectRows(rows, "gfp_evidence")
+			if closeErr := rows.Close(); err == nil {
+				err = closeErr
+			}
+			if test.wantDrift && !errors.Is(err, ErrSchemaDrift) {
+				t.Fatalf("verifyMySQLExecutableObjectRows() error = %v; want ErrSchemaDrift", err)
+			}
+			if !test.wantDrift && err != nil {
+				t.Fatalf("verifyMySQLExecutableObjectRows() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestSafeMySQLGuardDatabase(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "gfp", want: true},
+		{value: "gfp_evidence", want: true},
+		{value: "tenant9", want: true},
+		{value: ""},
+		{value: "GFP"},
+		{value: "gfp-evidence"},
+		{value: "gfp`evidence"},
+		{value: strings.Repeat("a", 65)},
+	} {
+		if got := safeMySQLGuardDatabase(test.value); got != test.want {
+			t.Errorf("safeMySQLGuardDatabase(%q) = %t, want %t", test.value, got, test.want)
+		}
+	}
+}
+
+func TestMySQLHasExactGrantStatements(t *testing.T) {
+	off := []string{
+		"GRANT USAGE ON *.* TO `gfp_app`@`%`",
+		"GRANT SHOW_ROUTINE ON *.* TO `gfp_app`@`%`",
+		"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER ON `gfp\\_evidence`.* TO `gfp_app`@`%`",
+		"GRANT EXECUTE ON `gfp\\_guard`.* TO `gfp_app`@`%`",
+	}
+	on := []string{
+		off[0],
+		off[1],
+		"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER ON `gfp_evidence`.* TO `gfp_app`@`%`",
+		"GRANT EXECUTE ON `gfp_guard`.* TO `gfp_app`@`%`",
+	}
+	for _, test := range []struct {
+		name       string
+		statements []string
+		partial    bool
+		want       bool
+	}{
+		{name: "off exact escaped inventory", statements: off, want: true},
+		{name: "off display escaped inventory rejected", statements: []string{off[0], off[1], strings.ReplaceAll(off[2], `\_`, `\\_`), strings.ReplaceAll(off[3], `\_`, `\\_`)}},
+		{name: "off literal inventory rejected", statements: on},
+		{name: "on exact literal inventory", statements: on, partial: true, want: true},
+		{name: "on escaped inventory rejected", statements: off, partial: true},
+		{name: "order independent", statements: []string{off[3], off[1], off[0], off[2]}, want: true},
+		{name: "missing guard execute", statements: off[:3]},
+		{name: "direct routine grant", statements: append(append([]string(nil), off...), "GRANT EXECUTE ON PROCEDURE `gfp_evidence`.`drift` TO `gfp_app`@`%`")},
+		{name: "proxy grant", statements: append(append([]string(nil), off...), "GRANT PROXY ON ``@`` TO `gfp_app`@`%`")},
+		{name: "role grant", statements: append(append([]string(nil), off...), "GRANT `app_role`@`%` TO `gfp_app`@`%`")},
+		{name: "grant option", statements: []string{off[0], off[1], off[3], off[2] + " WITH GRANT OPTION"}},
+		{name: "wrong database", statements: []string{off[0], off[1], off[3], strings.Replace(off[2], `gfp\_evidence`, "other", 1)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := mysqlHasExactGrantStatements(test.statements, "gfp_evidence", test.partial); got != test.want {
+				t.Fatalf("mysqlHasExactGrantStatements() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestMySQLGuardRoutineBodyMatchesMySQL84Metadata(t *testing.T) {
+	metadata := "SELECT 'gfp_evidence' AS guarded_schema, 'gfp-executable-guard-v1' AS object_name, 'guard' AS object_type UNION ALL SELECT 'gfp_evidence', trigger_name, 'trigger' FROM information_schema.triggers WHERE BINARY trigger_schema = BINARY 'gfp_evidence' UNION ALL SELECT 'gfp_evidence', event_name, 'event' FROM information_schema.events WHERE BINARY event_schema = BINARY 'gfp_evidence' UNION ALL SELECT 'gfp_evidence', routine_name, LOWER(routine_type) FROM information_schema.routines WHERE BINARY routine_schema = BINARY 'gfp_evidence'"
+	for _, value := range []string{metadata, metadata + ";"} {
+		if !mysqlGuardRoutineDefinitionMatches(value, "gfp_evidence") {
+			t.Fatalf("guard body rejected MySQL 8.4 metadata %q", value)
+		}
+	}
+	for _, value := range []string{metadata + ";;", strings.Replace(metadata, "event_name", "event_definition", 1)} {
+		if mysqlGuardRoutineDefinitionMatches(value, "gfp_evidence") {
+			t.Fatalf("guard body accepted altered metadata %q", value)
+		}
 	}
 }
 
@@ -939,6 +1348,13 @@ func TestDDLNormalizationPreservesLiteralAndQuoteSemantics(t *testing.T) {
 	}
 	if got := normalizeCheck("(('a ) b' = 'a ) b'))"); got != "'a ) b'='a ) b'" {
 		t.Fatalf("normalizeCheck() = %q; quote-contained parenthesis changed balancing", got)
+	}
+	actualMySQL84 := "(((`status` = _utf8mb4\\'active\\') and (`deleted_at` is null)) or ((`status` = _utf8mb4\\'deleted\\') and (`deleted_at` is not null)))"
+	if got, want := normalizeCheck(actualMySQL84), normalizeCheck(expectedMySQLChecks["m2_resources"]["m2_resources_state_ck"][1]); got != want {
+		t.Fatalf("MySQL 8.4 CHECK normalized differently:\n got %q\nwant %q", got, want)
+	}
+	if normalizeCheck(`value = _utf8mb4\'admin user\'`) == normalizeCheck(`value = 'admin user'`) {
+		t.Fatal("unsafe metadata literal was normalized")
 	}
 }
 
@@ -1014,6 +1430,19 @@ func TestVerifyLiveSQLiteSchemaRejectsDrift(t *testing.T) {
 			t.Fatalf("VerifyLiveSchema() error = %v; want ErrSchemaDrift", err)
 		}
 	})
+
+	t.Run("missing resource index", func(t *testing.T) {
+		db := openSQLite(t)
+		if err := Apply(context.Background(), db, SQLite); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`DROP INDEX m2_resources_status_id_idx`); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyLiveSchema(context.Background(), db, SQLite); !errors.Is(err, ErrSchemaDrift) {
+			t.Fatalf("VerifyLiveSchema() error = %v; want ErrSchemaDrift", err)
+		}
+	})
 }
 
 func TestSQLiteRoleStatusAndIntakeStatusConstraints(t *testing.T) {
@@ -1061,28 +1490,18 @@ func TestNewerVersionFailsClosed(t *testing.T) {
 	}
 }
 
-func TestMigrationFailurePersistsDirtyAndBlocksRetry(t *testing.T) {
+func TestNoLedgerSchemaDriftDoesNotMutate(t *testing.T) {
 	db := openSQLite(t)
 	if _, err := db.Exec(`CREATE TABLE m1_install_state (unexpected INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
 
 	err := Apply(context.Background(), db, SQLite)
-	if !errors.Is(err, ErrMigrationFailed) {
-		t.Fatalf("Apply error = %v, want ErrMigrationFailed", err)
+	if !errors.Is(err, ErrSchemaDrift) {
+		t.Fatalf("Apply error = %v, want ErrSchemaDrift", err)
 	}
-	var dirty int64
-	if err := db.QueryRow(`SELECT dirty FROM schema_migrations WHERE version = 1`).Scan(&dirty); err != nil {
-		t.Fatalf("read dirty ledger row: %v", err)
-	}
-	if dirty != 1 {
-		t.Fatalf("dirty = %d, want 1", dirty)
-	}
-	if tableExists(t, db, "m1_users") {
-		t.Fatal("statement after failed DDL was executed")
-	}
-	if err := Apply(context.Background(), db, SQLite); !errors.Is(err, ErrDirtyMigration) {
-		t.Fatalf("retry error = %v, want ErrDirtyMigration", err)
+	if tableExists(t, db, "schema_migrations") || tableExists(t, db, "schema_migration_lock") || tableExists(t, db, "m1_users") {
+		t.Fatal("no-ledger schema drift was mutated")
 	}
 }
 
@@ -1165,7 +1584,7 @@ func tableExists(t *testing.T, db *sql.DB, table string) bool {
 	return count == 1
 }
 
-func assertM1Tables(t *testing.T, db *sql.DB) {
+func assertCatalogTables(t *testing.T, db *sql.DB) {
 	t.Helper()
 	for _, table := range []string{
 		"m1_install_state",
@@ -1176,6 +1595,8 @@ func assertM1Tables(t *testing.T, db *sql.DB) {
 		"m1_audit_events",
 		"m1_upload_intakes",
 		"m1_quota_reservations",
+		"m2_resources",
+		"m2_resource_shares",
 	} {
 		if !tableExists(t, db, table) {
 			t.Errorf("table %s does not exist", table)

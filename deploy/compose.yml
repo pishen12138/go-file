@@ -1,0 +1,262 @@
+name: go-file-platform
+
+services:
+  app-data-init:
+    image: debian:bookworm-slim@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e
+    pull_policy: always
+    restart: "no"
+    user: "0:0"
+    read_only: true
+    entrypoint: ["/bin/sh", "/run/gfp-init/app-data-init.sh"]
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    network_mode: none
+    environment:
+      GFP_APP_IMAGE_REF: ${APP_IMAGE:?set APP_IMAGE to an immutable image reference ending in @sha256:<64 hex>}
+      GFP_CADDY_IMAGE_REF: ${CADDY_IMAGE:?set CADDY_IMAGE to an immutable image reference ending in @sha256:<64 hex>}
+    volumes:
+      - type: volume
+        source: app_data
+        target: /data
+        volume:
+          nocopy: true
+      - type: bind
+        source: ./app-data-init.sh
+        target: /run/gfp-init/app-data-init.sh
+        read_only: true
+
+  mysql:
+    image: mysql@sha256:8dbcf531a03aade657e181b9cf2f1d1803ce621a1d55610cb44cb531ab7d7db6
+    pull_policy: always
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: gfp
+      MYSQL_USER: gfp_app
+      MYSQL_PASSWORD_FILE: /run/secrets/mysql_app_password
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
+      TZ: UTC
+    volumes:
+      - type: volume
+        source: mysql_data
+        target: /var/lib/mysql
+      - type: bind
+        source: ./mysql/mysql.cnf
+        target: /etc/mysql/conf.d/gfp.cnf
+        read_only: true
+      - type: bind
+        source: ./mysql/init/10-gfp-app.sql
+        target: /docker-entrypoint-initdb.d/10-gfp-app.sql
+        read_only: true
+      - type: bind
+        source: ./mysql/startup/10-gfp-guard.sql
+        target: /etc/mysql/gfp-startup.sql
+        read_only: true
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/mysql_root_password
+        target: /run/secrets/mysql_root_password
+        read_only: true
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/mysql_app_password
+        target: /run/secrets/mysql_app_password
+        read_only: true
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/mysql_health.cnf
+        target: /run/secrets/mysql_health.cnf
+        read_only: true
+      - type: bind
+        source: ${MYSQL_TLS_DIR:?set MYSQL_TLS_DIR}/ca.pem
+        target: /etc/mysql/gfp-ca.pem
+        read_only: true
+      - type: bind
+        source: ${MYSQL_TLS_DIR:?set MYSQL_TLS_DIR}/server-cert.pem
+        target: /etc/mysql/gfp-server-cert.pem
+        read_only: true
+      - type: bind
+        source: ${MYSQL_TLS_DIR:?set MYSQL_TLS_DIR}/server-key.pem
+        target: /etc/mysql/gfp-server-key.pem
+        read_only: true
+    networks:
+      database:
+        ipv4_address: 172.30.20.3
+    healthcheck:
+      test: ["CMD", "mysqladmin", "--defaults-extra-file=/run/secrets/mysql_health.cnf", "ping", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 2m
+
+  app:
+    image: ${APP_IMAGE:?set APP_IMAGE to an immutable image reference ending in @sha256:<64 hex>}
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    environment:
+      GFP_DATABASE_DIALECT: mysql
+      GFP_MYSQL_DSN_FILE: /run/secrets/gfp/mysql_dsn
+      GFP_MYSQL_CA_FILE: /run/mysql-ca/ca.pem
+      GFP_INTAKE_ROOT: /data/intake
+      GFP_ORIGIN: ${GFP_ORIGIN:?set GFP_ORIGIN to the exact canonical HTTPS origin}
+      GFP_LISTEN_ADDR: 0.0.0.0:3000
+      GFP_TLS_MODE: proxy
+      GFP_TRUSTED_PROXY_CIDRS: 172.30.10.2/32
+      GFP_SESSION_HMAC_KEY_FILE: /run/secrets/gfp/session_hmac_key
+      GFP_TOKEN_HMAC_KEY_FILE: /run/secrets/gfp/token_hmac_key
+      GFP_AUDIT_HMAC_KEY_FILE: /run/secrets/gfp/audit_hmac_key
+      GFP_CSRF_HMAC_KEY_FILE: /run/secrets/gfp/csrf_hmac_key
+      GFP_SHARE_HMAC_KEY_FILE: /run/secrets/gfp/share_hmac_key
+      TZ: UTC
+    volumes:
+      - type: volume
+        source: app_data
+        target: /data
+        volume:
+          nocopy: true
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/mysql_dsn
+        target: /run/secrets/gfp/mysql_dsn
+        read_only: true
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/session_hmac_key
+        target: /run/secrets/gfp/session_hmac_key
+        read_only: true
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/token_hmac_key
+        target: /run/secrets/gfp/token_hmac_key
+        read_only: true
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/audit_hmac_key
+        target: /run/secrets/gfp/audit_hmac_key
+        read_only: true
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/csrf_hmac_key
+        target: /run/secrets/gfp/csrf_hmac_key
+        read_only: true
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/share_hmac_key
+        target: /run/secrets/gfp/share_hmac_key
+        read_only: true
+      - type: bind
+        source: ${MYSQL_TLS_DIR:?set MYSQL_TLS_DIR}/ca.pem
+        target: /run/mysql-ca/ca.pem
+        read_only: true
+    networks:
+      proxy:
+        ipv4_address: 172.30.10.3
+      database:
+        ipv4_address: 172.30.20.2
+    depends_on:
+      app-data-init:
+        condition: service_completed_successfully
+      mysql:
+        condition: service_healthy
+        restart: true
+    deploy:
+      replicas: 1
+    stop_grace_period: 40s
+
+  caddy:
+    image: ${CADDY_IMAGE:?set CADDY_IMAGE to an immutable image reference ending in @sha256:<64 hex>}
+    pull_policy: always
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    environment:
+      GFP_ORIGIN: ${GFP_ORIGIN:?set GFP_ORIGIN to the exact canonical HTTPS origin}
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+      NO_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+      all_proxy: ""
+      no_proxy: ""
+    ports:
+      - target: 80
+        published: "80"
+        protocol: tcp
+        mode: host
+      - target: 443
+        published: "443"
+        protocol: tcp
+        mode: host
+      - target: 443
+        published: "443"
+        protocol: udp
+        mode: host
+    volumes:
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+      - type: volume
+        source: caddy_data
+        target: /data
+      - type: volume
+        source: caddy_config
+        target: /config
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    networks:
+      edge:
+        ipv4_address: 172.30.30.2
+      proxy:
+        ipv4_address: 172.30.10.2
+    depends_on:
+      app:
+        condition: service_started
+        restart: true
+    healthcheck:
+      test: ["CMD-SHELL", "host=$${GFP_ORIGIN#https://}; exec curl --disable --noproxy '*' --fail --silent --show-error --output /dev/null --resolve $${host}:443:127.0.0.1 $${GFP_ORIGIN}/readyz"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 2m
+    stop_grace_period: 30s
+
+networks:
+  edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.30.0/28
+  proxy:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.10.0/28
+  database:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.20.0/28
+
+volumes:
+  app_data:
+  mysql_data:
+  caddy_data:
+  caddy_config:

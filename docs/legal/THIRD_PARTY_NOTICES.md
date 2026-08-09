@@ -4,8 +4,8 @@ This file records the retained browser assets, Go module source closure,
 compiled Go standard library, Debian dynamic container runtime, and known
 build, test, and CI inputs. The root `LICENSE` covers project-authored code
 only; it does not relicense these components. Candidate-image ELF/SBOM
-verification, Debian source-availability fulfillment, and independent legal
-review remain explicitly open below, so this is not yet a complete release
+verification, Debian source-availability fulfillment, and any required
+authenticated qualified `LEGAL` disposition remain explicitly open below, so this is not yet a complete release
 license closure.
 
 The hashes below are SHA-256 hashes of exact embedded assets in this working
@@ -13,7 +13,7 @@ tree or license files resolved from its pinned module and toolchain caches. A
 release must regenerate this inventory against its exact commit and clean
 dependency cache, then retain the resulting manifest outside the repository.
 This document is not a legal approval and does not close `G-M0B-LICENSE`
-without independent review.
+until mechanical evidence closes all obligations or a remaining legal ambiguity has an authenticated, scope-bound qualified `LEGAL` disposition.
 
 ## Embedded Browser Assets
 
@@ -124,6 +124,27 @@ requirements are removed or excluded from a source release.
 Their complete module-level license texts and notices are consolidated with
 the production module notices in `LICENSES-GO-RUNTIME.md`.
 
+## Unclosed Declared Go Module-Graph Inputs
+
+The following ten indirect requirements remain in `go.mod` and `go.sum` but
+are not in the selected 29-module `go list -deps ./...` closure recorded
+above: `github.com/bytedance/sonic` v1.11.3,
+`github.com/chenzhuoyu/base64x`
+v0.0.0-20230717121745-296ad89f973d, `github.com/chenzhuoyu/iasm`
+v0.9.1, `github.com/goccy/go-json` v0.10.2,
+`github.com/json-iterator/go` v1.1.12, `github.com/klauspost/cpuid/v2`
+v2.2.7, `github.com/modern-go/concurrent`
+v0.0.0-20180306012644-bacd9c7ef1dd, `github.com/modern-go/reflect2`
+v1.0.2, `github.com/twitchyliquid64/golang-asm` v0.15.1, and
+`golang.org/x/arch` v0.7.0.
+
+They are module-graph/build-tag inputs, not asserted compiled runtime
+components. Their upstream source revisions, raw artifact SHA-256 values,
+licenses/notices, and source-availability dispositions have not been recorded.
+They must be removed by a controlled module-graph change or fully inventoried
+before `G-M0B-LICENSE` can pass. A Go `h1:` checksum or abbreviated
+pseudoversion suffix is not a 64-hex artifact SHA-256.
+
 ## Go Standard Library
 
 Application binaries include the Go 1.26.5 standard library. Its complete
@@ -187,15 +208,31 @@ are included so the build boundary is explicit.
 
 | Component | Fixed identity | Scope | License/disposition |
 |---|---|---|---|
-| Go builder | `golang:1.26.5-bookworm@sha256:5ab8e9af080c5f58dab00dd8055ea9309ec54c47722681b5ee8d0a3602f85316` | Docker build input | Go license is packaged; builder package inventory and candidate build provenance still require verification |
+| Go builder | `golang:1.26.5-bookworm@sha256:5ab8e9af080c5f58dab00dd8055ea9309ec54c47722681b5ee8d0a3602f85316` | Docker build input | Go license is packaged; Linux CGO compiler/linker/header and builder utility package closure plus candidate provenance remain open |
 | Debian dynamic runtime | `debian:bookworm-slim@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e` (`linux/amd64`) | Final image runtime | Fixed 88-package closure and source/license index are recorded; candidate ELF/SBOM and legal review remain open |
 | Operator-supplied MySQL CA | Absolute file named by `GFP_MYSQL_CA_FILE` | Deployment-only trust input | Dedicated CA is not shipped in the image and must not fall back to a system public CA pool |
-| Oracle MySQL test service | `mysql@sha256:8dbcf531a03aade657e181b9cf2f1d1803ce621a1d55610cb44cb531ab7d7db6` | Authorized isolated test only | MySQL Community Server GPL distribution; not shipped by this project |
+| Oracle MySQL service | `mysql@sha256:8dbcf531a03aade657e181b9cf2f1d1803ce621a1d55610cb44cb531ab7d7db6` | MVP deployment and isolated proof | MySQL Community Server GPL distribution is selected as a separately deployed service, not included in the application image; exact image SBOM, corresponding source and distribution obligations remain open |
+| Caddy HTTPS service | `caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648` | MVP deployment | Separately deployed fixed image; exact module/SBOM, license texts, corresponding source and distribution obligations remain open |
 | Redis test service | `redis:7-alpine` in historical test harness | Authorized isolated test only | Test-only image; exact current digest and license inventory are not release evidence |
 | actions/checkout | `11bd71901bbe5b1630ceea73d27597364c9af683` (v4.2.2) | CI-only | MIT; CI-only and not shipped |
 | actions/setup-go | `d35c59abb061a4a6fb18e82ac0862c26744d6ab5` (v5.5.0) | CI-only | MIT; CI-only and not shipped |
 | Gitleaks | v8.18.4, Linux archive SHA-256 `ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d` | CI-only scanner | MIT; scanner is not shipped in the application |
-| GitHub-hosted runner image | `ubuntu-24.04`, `windows-2025`, `macos-15` | CI execution environment | Mutable host input; not a distributed component and not an immutable provenance proof |
+| GitHub-hosted runner and Actions runtime | `ubuntu-24.04`, `windows-2025`, `macos-15` mutable aliases | CI execution environment | Exact image build ID, Actions runner/Node runtime, Git, shell, host Go, native compiler/SDK, evidence utilities, software manifest, licenses, and source availability are not fixed |
+| Docker client/server/runtime/build backend | Runner-provided and not fixed | Container build and verification | Client/server/runtime versions, executable hashes, selected BuildKit or legacy backend, and Dockerfile frontend identity are open |
+| Go platform toolchain artifacts | `go1.26.5` selected by setup-go; Docker-job host Go not fixed | Compiler/runtime and CI verifier | Record Go source revision separately from every selected platform archive SHA-256 and pin or eliminate the host verifier Go |
+| Go module proxy/checksum services and archives | `proxy.golang.org`, `sum.golang.org`, `go.mod`, and `go.sum` | Network build resolution | Candidate-bound clean-cache module archive identities/raw hashes and source/license mapping are open; `h1:` is not a raw 64-hex artifact SHA-256 |
+| Git and CI utility closure | Runner/builder-provided versions | Source binding and evidence tooling | Record executable path/version/hash and supplying package for Git, shells, curl, tar, coreutils, binutils, ldd, and other evidence-producing tools |
+
+## Tier-1 Deployment Inputs
+
+The current MVP baseline selects a single application instance with Oracle
+MySQL 8.4 and Caddy HTTPS through `deploy/compose.yml`; Redis is deliberately
+outside this single-instance MVP. Older M0-M7 documents that name Redis are
+historical under `docs/mvp-requirements.md` and do not change the current
+topology. MySQL and Caddy now have fixed service digests and reviewed source
+configuration, but the final application image, candidate-bound Compose proof,
+image SBOMs, license/source obligations, and distribution evidence remain open
+in `frontend-components.csv`. Selection is not legal or release closure.
 
 Candidate-image ELF/SBOM evidence, Debian source-availability fulfillment and
 legal review, builder package composition, runner image composition, and

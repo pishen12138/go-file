@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,12 +11,13 @@ import (
 )
 
 const (
-	mysqlLockName    = "go-file:schema-migrations"
 	mysqlLockTimeout = 30
 	mysqlReleaseWait = 5 * time.Second
 	sqliteLockWait   = 30 * time.Second
 	sqliteLockRetry  = 10 * time.Millisecond
 )
+
+const mysqlLockExpression = `CONCAT('gfp-schema-', LEFT(SHA2(DATABASE(), 256), 53))`
 
 const sqliteLedgerSQL = `CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER NOT NULL PRIMARY KEY,
@@ -56,10 +58,6 @@ type ledgerRow struct {
 
 type queryer interface {
 	QueryContext(context.Context, string, ...interface{}) (*sql.Rows, error)
-}
-
-type execer interface {
-	ExecContext(context.Context, string, ...interface{}) (sql.Result, error)
 }
 
 // Plan validates the existing ledger and returns pending migrations without
@@ -121,7 +119,7 @@ func validateDialect(dialect Dialect) error {
 	}
 }
 
-func ledgerExists(ctx context.Context, db *sql.DB, dialect Dialect) (bool, error) {
+func ledgerExists(ctx context.Context, db schemaQueryer, dialect Dialect) (bool, error) {
 	var marker int
 	var err error
 	switch dialect {
@@ -258,13 +256,6 @@ func applySQLite(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 
-	if err := execSQLiteWithLockRetry(ctx, conn, lockDeadline, sqliteLockSQL); err != nil {
-		return fmt.Errorf("migrate: create SQLite lock table: %w", err)
-	}
-	if err := execSQLiteWithLockRetry(ctx, conn, lockDeadline, `INSERT OR IGNORE INTO schema_migration_lock (id) VALUES (1)`); err != nil {
-		return fmt.Errorf("migrate: initialize SQLite lock row: %w", err)
-	}
-
 	if err := acquireSQLiteLock(ctx, conn, lockDeadline); err != nil {
 		return err
 	}
@@ -272,17 +263,45 @@ func applySQLite(ctx context.Context, db *sql.DB) error {
 		_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
 	}()
 
-	if _, err := conn.ExecContext(ctx, sqliteLedgerSQL); err != nil {
-		return fmt.Errorf("migrate: create SQLite ledger: %w", err)
-	}
-
-	rows, err := readLedger(ctx, conn)
+	exists, err := ledgerExists(ctx, conn, SQLite)
 	if err != nil {
-		return err
+		return fmt.Errorf("migrate: inspect SQLite ledger under lock: %w", err)
+	}
+	var rows []ledgerRow
+	if exists {
+		rows, err = readLedger(ctx, conn)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return &SchemaDriftError{Object: "migration prefix", Detail: "ledger exists without an applied catalog prefix"}
+		}
+	} else {
+		objects, err := queryStrings(ctx, conn, `SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND type IN ('table', 'view', 'trigger') ORDER BY name`)
+		if err != nil {
+			return fmt.Errorf("migrate: inspect pristine SQLite database: %w", err)
+		}
+		if len(objects) != 0 {
+			return &SchemaDriftError{Object: "migration prefix", Detail: "database without a ledger contains user objects"}
+		}
+		if _, err := conn.ExecContext(ctx, sqliteLockSQL); err != nil {
+			return fmt.Errorf("migrate: create SQLite lock table: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO schema_migration_lock (id) VALUES (1)`); err != nil {
+			return fmt.Errorf("migrate: initialize SQLite lock row: %w", err)
+		}
+		if _, err := conn.ExecContext(ctx, sqliteLedgerSQL); err != nil {
+			return fmt.Errorf("migrate: create SQLite ledger: %w", err)
+		}
 	}
 	plan, err := pendingPlan(SQLite, rows)
 	if err != nil {
 		return err
+	}
+	if len(rows) > 0 {
+		if err := verifySQLiteCatalogPrefixWith(ctx, conn, len(rows)); err != nil {
+			return err
+		}
 	}
 
 	for _, migration := range plan {
@@ -348,21 +367,6 @@ func reserveSQLiteConnection(ctx context.Context, db *sql.DB, deadline time.Time
 	}
 }
 
-func execSQLiteWithLockRetry(ctx context.Context, db execer, deadline time.Time, statement string) error {
-	for {
-		if _, err := db.ExecContext(ctx, statement); err != nil {
-			if !isSQLiteLockError(err) {
-				return err
-			}
-			if waitErr := waitForSQLiteLock(ctx, deadline, err); waitErr != nil {
-				return waitErr
-			}
-			continue
-		}
-		return nil
-	}
-}
-
 func acquireSQLiteLock(ctx context.Context, conn *sql.Conn, deadline time.Time) error {
 	for {
 		if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err == nil {
@@ -374,12 +378,6 @@ func acquireSQLiteLock(ctx context.Context, conn *sql.Conn, deadline time.Time) 
 		}
 	}
 
-	// The no-op row update makes lock ownership explicit without changing
-	// persistent state. SQLite serializes the surrounding write transaction.
-	if _, err := conn.ExecContext(ctx, `UPDATE schema_migration_lock SET id = id WHERE id = 1`); err != nil {
-		_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
-		return fmt.Errorf("%w: SQLite lock row: %v", ErrLockUnavailable, err)
-	}
 	return nil
 }
 
@@ -437,7 +435,7 @@ func applyMySQL(ctx context.Context, db *sql.DB) error {
 	}
 
 	var acquired sql.NullInt64
-	if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK(?, ?)`, mysqlLockName, mysqlLockTimeout).Scan(&acquired); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT GET_LOCK(`+mysqlLockExpression+`, ?)`, mysqlLockTimeout).Scan(&acquired); err != nil {
 		return fmt.Errorf("%w: MySQL GET_LOCK: %v", ErrLockUnavailable, err)
 	}
 	if !acquired.Valid || acquired.Int64 != 1 {
@@ -447,12 +445,13 @@ func applyMySQL(ctx context.Context, db *sql.DB) error {
 	applyErr := applyMySQLLocked(ctx, conn)
 	var released sql.NullInt64
 	releaseCtx, cancelRelease := context.WithTimeout(context.Background(), mysqlReleaseWait)
-	releaseErr := conn.QueryRowContext(releaseCtx, `SELECT RELEASE_LOCK(?)`, mysqlLockName).Scan(&released)
+	releaseErr := conn.QueryRowContext(releaseCtx, `SELECT RELEASE_LOCK(`+mysqlLockExpression+`)`).Scan(&released)
 	cancelRelease()
 	if releaseErr == nil && (!released.Valid || released.Int64 != 1) {
 		releaseErr = fmt.Errorf("RELEASE_LOCK returned %v", released)
 	}
 	if releaseErr != nil {
+		_ = conn.Raw(func(interface{}) error { return driver.ErrBadConn })
 		releaseErr = fmt.Errorf("%w: %v", ErrLockRelease, releaseErr)
 		if applyErr != nil {
 			return &combinedError{primary: applyErr, secondary: releaseErr}
@@ -463,16 +462,52 @@ func applyMySQL(ctx context.Context, db *sql.DB) error {
 }
 
 func applyMySQLLocked(ctx context.Context, conn *sql.Conn) error {
-	if _, err := conn.ExecContext(ctx, mysqlLedgerSQL); err != nil {
-		return fmt.Errorf("migrate: create MySQL ledger: %w", err)
+	var version, versionComment string
+	if err := conn.QueryRowContext(ctx, `SELECT VERSION(), @@version_comment`).Scan(&version, &versionComment); err != nil {
+		return fmt.Errorf("migrate: classify MySQL under migration lock: %w", err)
 	}
-	rows, err := readLedger(ctx, conn)
+	compatibility, err := ClassifyMySQLVersion(version, versionComment)
 	if err != nil {
 		return err
+	}
+	if err := verifyMySQLExecutableObjectAuthorityConn(ctx, conn, compatibility); err != nil {
+		return err
+	}
+	exists, err := ledgerExists(ctx, conn, MySQL)
+	if err != nil {
+		return fmt.Errorf("migrate: inspect MySQL ledger under lock: %w", err)
+	}
+	var rows []ledgerRow
+	if exists {
+		rows, err = readLedger(ctx, conn)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			if err := verifyEmptyMySQLLedgerWith(ctx, conn, compatibility); err != nil {
+				return err
+			}
+		}
+	} else {
+		var objects int
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()`).Scan(&objects); err != nil {
+			return fmt.Errorf("migrate: inspect pristine MySQL database: %w", err)
+		}
+		if objects != 0 {
+			return &SchemaDriftError{Object: "migration prefix", Detail: "database without a ledger contains user objects"}
+		}
+		if _, err := conn.ExecContext(ctx, mysqlLedgerSQL); err != nil {
+			return fmt.Errorf("migrate: create MySQL ledger: %w", err)
+		}
 	}
 	plan, err := pendingPlan(MySQL, rows)
 	if err != nil {
 		return err
+	}
+	if len(rows) > 0 {
+		if err := verifyMySQLCatalogPrefixWith(ctx, conn, len(rows), compatibility); err != nil {
+			return err
+		}
 	}
 
 	for _, migration := range plan {
@@ -510,4 +545,3 @@ func applyMySQLLocked(ctx context.Context, conn *sql.Conn) error {
 var _ queryer = (*sql.DB)(nil)
 var _ queryer = (*sql.Tx)(nil)
 var _ queryer = (*sql.Conn)(nil)
-var _ execer = (*sql.DB)(nil)

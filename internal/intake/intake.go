@@ -3,7 +3,6 @@
 package intake
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,7 +42,6 @@ const (
 	keyBytes       = 32
 	keyAttempts    = 8
 	streamBuffer   = 32 * 1024
-	sniffBytes     = 512
 	maxFilenameLen = 1024
 )
 
@@ -66,6 +64,7 @@ var (
 	ErrReserveUnknown           = errors.New("intake: reservation outcome is unknown")
 	ErrExpectArtifactUnknown    = errors.New("intake: artifact expectation outcome is unknown")
 	ErrBindArtifactUnknown      = errors.New("intake: artifact binding outcome is unknown")
+	ErrRestoreRebindUnknown     = errors.New("intake: restored artifact rebind outcome is unknown")
 	ErrStore                    = errors.New("intake: store operation failed")
 	ErrCommitAborted            = errors.New("intake: commit transaction was rolled back")
 	ErrCommitUnknown            = errors.New("intake: commit outcome is unknown")
@@ -124,6 +123,7 @@ type Reservation struct {
 // Result describes a verified blob in the private staged directory.
 // SHA256 is lowercase hexadecimal over the actual payload bytes.
 type Result struct {
+	ResourceID       int64
 	StorageKey       string
 	ArtifactIdentity string
 	OwnerID          string
@@ -133,6 +133,24 @@ type Result struct {
 	Size             int64
 	SHA256           string
 	Durability       Durability
+}
+
+// BlobDescriptor identifies a committed private blob without exposing its
+// filesystem path.
+type BlobDescriptor struct {
+	StorageKey       string
+	ArtifactID       string
+	ArtifactIdentity string
+	Size             int64
+	SHA256           string
+}
+
+// VerifiedBlob is a fully verified private blob. Close releases the service
+// activity lock retained for the lifetime of the read.
+type VerifiedBlob interface {
+	Read([]byte) (int, error)
+	Close() error
+	Size() int64
 }
 
 // Failure describes an idempotent failed-state transition.
@@ -169,6 +187,28 @@ type ArtifactBinding struct {
 	StorageKey string
 	ArtifactID string
 	Identity   string
+}
+
+// RestoreArtifactRecord is authoritative committed metadata used only by the
+// offline restore reconciler. PriorIdentity is the native identity captured
+// before backup; ordinary startup never replaces it.
+type RestoreArtifactRecord struct {
+	ResourceID    int64
+	OwnerID       int64
+	StorageKey    string
+	ArtifactID    string
+	PriorIdentity string
+	Size          int64
+	SHA256        string
+}
+
+// RestoreArtifactBinding compare-and-swaps one verified restored artifact to
+// the native identity captured from its retained post-restore file handle.
+type RestoreArtifactBinding struct {
+	RestoreArtifactRecord
+	NewIdentity    string
+	MarkerRestored bool
+	PrepareEventID int64
 }
 
 // RecoveryQuery pages startup recovery. IncludeStaged also returns committed
@@ -209,11 +249,12 @@ func (e *CommitUnknownError) Is(target error) bool {
 
 // Store is the recoverable metadata and quota boundary. Reserve must
 // atomically create a reserved state and reserve ExpectedSize quota.
-// CommitWithAudit must atomically consume that reservation, record Result, and
-// persist the supplied audit event in one transaction. It returns an error
-// matching ErrCommitAborted only when rollback is certain; all other errors
-// are treated as unknown outcomes. Fail atomically marks a reservation failed,
-// releases it, and persists its audit event, and must be idempotent.
+// CommitWithAudit must atomically consume that reservation, record Result,
+// create its resource, and persist the supplied audit event in one transaction.
+// It returns the resource ID whenever known and an error matching
+// ErrCommitAborted only when rollback is certain; all other errors are treated
+// as unknown outcomes. Fail atomically marks a reservation failed, releases it,
+// and persists its audit event, and must be idempotent.
 //
 // ExpectArtifact durably records that file creation may be attempted and must
 // complete before the first creating filesystem operation. A Reserve error
@@ -226,12 +267,24 @@ type Store interface {
 	Reserve(context.Context, Reservation, AuditEvent) error
 	ExpectArtifact(context.Context, Reservation) error
 	BindArtifact(context.Context, ArtifactBinding) error
-	CommitWithAudit(context.Context, Result, AuditEvent) error
+	CommitWithAudit(context.Context, Result, AuditEvent) (int64, error)
 	Fail(context.Context, Failure, AuditEvent) error
 	ListRecovery(context.Context, RecoveryQuery) ([]RecoveryRecord, error)
 	LookupRecovery(context.Context, string) (RecoveryRecord, bool, error)
 	ConfirmCommit(context.Context, Result) error
 	RollbackRecovery(context.Context, RecoveryRecord) error
+}
+
+// RestoreStore extends Store with the narrow metadata operations needed by an
+// offline, operator-invoked restore. Implementations must list every committed
+// artifact, reject descriptor drift, and update identities with an exact
+// prior-value compare-and-swap.
+type RestoreStore interface {
+	Store
+	ListRestoreArtifacts(context.Context, string) ([]RestoreArtifactRecord, error)
+	LookupRestoreArtifact(context.Context, string) (RestoreArtifactRecord, bool, error)
+	PrepareRestoreArtifact(context.Context, RestoreArtifactBinding) (RestoreArtifactBinding, bool, error)
+	CommitRestoreArtifact(context.Context, RestoreArtifactBinding) error
 }
 
 // Capacity is a same-filesystem snapshot. TempBytes is current space used by
@@ -322,8 +375,6 @@ type Service struct {
 	rootStorage           *privateDirectory
 	tempStorage           *privateDirectory
 	stagedStorage         *privateDirectory
-	parserNow             func() time.Time
-	parserCPU             func() (time.Duration, error)
 	payloadWriter         func(io.Writer) io.Writer
 	syncArtifact          func(*os.File) error
 	syncPayload           func(*os.File) error
@@ -494,8 +545,6 @@ func New(root string, store Store, capacity CapacityChecker, audit Audit, keyRea
 		rootStorage:           rootStorage,
 		tempStorage:           tempStorage,
 		stagedStorage:         stagedStorage,
-		parserNow:             time.Now,
-		parserCPU:             parserCPUTime,
 		payloadWriter:         func(writer io.Writer) io.Writer { return writer },
 		syncArtifact:          syncVerifiedPrivateFile,
 		syncPayload:           func(file *os.File) error { return file.Sync() },
@@ -682,29 +731,11 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 		}
 
 		input := io.LimitReader(contextReader{ctx: ctx, reader: request.Payload}, expected+1)
-		buffered := bufio.NewReaderSize(input, sniffBytes)
-		peekSize := int64(sniffBytes)
-		if expected+1 < peekSize {
-			peekSize = expected + 1
-		}
-		prefix, peekErr := buffered.Peek(int(peekSize))
-		if peekErr != nil && !errors.Is(peekErr, io.EOF) {
-			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, classified(ErrPayloadIO, "read sniff prefix", peekErr))
-		}
 		hasher := sha256.New()
-		limited := &io.LimitedReader{R: buffered, N: expected + 1}
+		limited := &io.LimitedReader{R: input, N: expected + 1}
 		var written int64
 		copyErr := func() error {
-			budget := newParserBudget(s.parserNow, s.parserCPU)
-			var validator streamValidator
-			if err := budget.run(func() error {
-				var validateErr error
-				validator, validateErr = validateType(request.OriginalFilename, declaredMIME, prefix)
-				return validateErr
-			}); err != nil {
-				return err
-			}
-			validator = budgetedValidator{validator: validator, budget: budget}
+			validator := byteValidator{}
 			var err error
 			written, err = io.CopyBuffer(io.MultiWriter(s.payloadWriter(tempFile), hasher, validator), limited, make([]byte, streamBuffer))
 			if err != nil {
@@ -841,7 +872,10 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 				return err
 			}
 			storeCalled = true
-			storeErr := s.store.CommitWithAudit(ctx, result, commitEvent)
+			resourceID, storeErr := s.store.CommitWithAudit(ctx, result, commitEvent)
+			if resourceID > 0 {
+				result.ResourceID = resourceID
+			}
 			if errors.Is(storeErr, ErrCommitAborted) {
 				return storeErr
 			}
@@ -914,6 +948,10 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 			s.transitionMu.Unlock()
 			return result, &CommitUnknownError{Result: result, Cause: err}
 		}
+		if result.ResourceID <= 0 {
+			s.unavailable.Store(true)
+			return result, &CommitUnknownError{Result: result, Cause: fmt.Errorf("%w: commit returned no resource ID", ErrStore)}
+		}
 		if postCommitErr != nil {
 			if closeErr := closeStaged(); closeErr != nil {
 				postCommitErr = secondary(postCommitErr, "close changed staged file", closeErr)
@@ -950,11 +988,348 @@ func (s *Service) ReconcileStartup(ctx context.Context) error {
 		if s.unavailable.Load() {
 			return s.unavailableError()
 		}
-		return s.reconcile(ctx, RecoveryQuery{IncludeStaged: true})
+		return s.reconcile(ctx, RecoveryQuery{IncludeStaged: true}, false)
 	})
 }
 
-func (s *Service) reconcile(ctx context.Context, query RecoveryQuery) error {
+// ReconcileRestoreRecovery rolls back interrupted reservations before an
+// operator restore interval is opened. Committed staged artifacts are only
+// inventoried here because restore preflight must authenticate their copied
+// bytes and bind their new native identities.
+func (s *Service) ReconcileRestoreRecovery(ctx context.Context) error {
+	s.activityMu.Lock()
+	defer s.activityMu.Unlock()
+	if s.lease == nil {
+		return fmt.Errorf("%w: service is closed", ErrUnsafeStorage)
+	}
+	s.lifecycleMu.Lock()
+	uploadStarted := s.uploadStarted
+	s.lifecycleMu.Unlock()
+	if uploadStarted {
+		return fmt.Errorf("%w: restore recovery cannot run after upload activity", ErrInvalidRequest)
+	}
+	return s.withTransition(func() error {
+		if s.unavailable.Load() {
+			return s.unavailableError()
+		}
+		return s.reconcile(ctx, RecoveryQuery{}, true)
+	})
+}
+
+// RebindRestoredArtifacts verifies a complete restored artifact inventory and
+// explicitly rebinds copied files to their new native identities. It is an
+// offline operator operation: it must run with the same exclusive database and
+// intake leases as startup, before a listener exists. Normal startup never
+// invokes this method or adopts a changed identity.
+func (s *Service) RebindRestoredArtifacts(ctx context.Context, store RestoreStore) error {
+	if s == nil || store == nil {
+		return fmt.Errorf("%w: restore store and service are required", ErrInvalidOptions)
+	}
+	s.activityMu.Lock()
+	defer s.activityMu.Unlock()
+	if s.lease == nil {
+		return fmt.Errorf("%w: service is closed", ErrUnsafeStorage)
+	}
+	s.lifecycleMu.Lock()
+	uploadStarted := s.uploadStarted
+	s.lifecycleMu.Unlock()
+	if uploadStarted {
+		return fmt.Errorf("%w: restore rebind cannot run after upload activity", ErrInvalidRequest)
+	}
+	// BeginRestore invalidates the recovery capability used to construct this
+	// offline service. All subsequent reconciliation uses the restore-bound
+	// capability supplied here.
+	s.store = store
+	return s.withTransition(func() error {
+		if s.unavailable.Load() {
+			return s.unavailableError()
+		}
+		if ctx == nil {
+			return ErrNilContext
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.preflightRestoredArtifacts(ctx, store, true); err != nil {
+			return err
+		}
+		if err := s.rebindRestoredArtifacts(ctx, store); err != nil {
+			return err
+		}
+		interrupted, err := store.ListRecovery(ctx, RecoveryQuery{})
+		if err != nil {
+			return classified(ErrStore, "verify restored recovery state", err)
+		}
+		if len(interrupted) != 0 {
+			return fmt.Errorf("%w: interrupted recovery state appeared during restore", ErrStore)
+		}
+		// Re-run the ordinary reconciler after every rebind. This proves that
+		// the resulting state satisfies the exact invariants used by startup.
+		return s.reconcile(ctx, RecoveryQuery{IncludeStaged: true}, false)
+	})
+}
+
+func (s *Service) preflightRestoredArtifacts(ctx context.Context, store RestoreStore, allowMissingMarker bool) error {
+	if err := s.validateStorage(); err != nil {
+		return err
+	}
+	after := ""
+	for {
+		records, err := store.ListRestoreArtifacts(ctx, after)
+		if err != nil {
+			return classified(ErrStore, "list restored artifacts", err)
+		}
+		for _, record := range records {
+			if err := validateRestoreArtifactRecord(record); err != nil {
+				return err
+			}
+			if err := s.inspectRestoredArtifact(ctx, record, allowMissingMarker); err != nil {
+				return err
+			}
+		}
+		if len(records) < RecoveryBatchSize {
+			break
+		}
+		after = records[len(records)-1].StorageKey
+	}
+	if err := s.inspectRestoredStagedEntries(ctx, store); err != nil {
+		return err
+	}
+	if err := cleanTempEntries(s.tempStorage); err != nil {
+		return err
+	}
+	return s.validateStorage()
+}
+
+func (s *Service) inspectRestoredStagedEntries(ctx context.Context, store RestoreStore) error {
+	directory, err := s.stagedStorage.OpenReader()
+	if err != nil {
+		return classified(ErrUnsafeStorage, "open restored staged directory", err)
+	}
+	defer directory.Close()
+	for {
+		entries, readErr := directory.ReadDir(RecoveryBatchSize)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return classified(ErrUnsafeStorage, "list restored staged directory", readErr)
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !validArtifactKey(entry.Name()) {
+				return fmt.Errorf("%w: unexplained restored staged entry", ErrUnsafeStorage)
+			}
+			record, found, lookupErr := store.LookupRestoreArtifact(ctx, entry.Name())
+			if lookupErr != nil {
+				return classified(ErrStore, "lookup restored staged artifact", lookupErr)
+			}
+			if !found || record.StorageKey != entry.Name() {
+				return fmt.Errorf("%w: unexplained restored staged entry", ErrUnsafeStorage)
+			}
+			if err := validateRestoreArtifactRecord(record); err != nil {
+				return err
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		}
+	}
+}
+
+func (s *Service) inspectRestoredArtifact(ctx context.Context, record RestoreArtifactRecord, allowMissingMarker bool) (err error) {
+	file, err := s.stagedStorage.OpenForVerification(record.StorageKey)
+	if err != nil {
+		return classified(ErrVerification, "open restored staged artifact", err)
+	}
+	defer func() { err = appendCloseError(err, "close restored staged artifact", file.Close()) }()
+	if err := verifyPrivateRegularFile(file); err != nil {
+		return err
+	}
+	state, err := capturePrivateFileState(file)
+	if err != nil {
+		return classified(ErrVerification, "capture restored staged state", err)
+	}
+	markerErr := verifyPrivateArtifact(file, record.ArtifactID)
+	if markerErr != nil && (!allowMissingMarker || !errors.Is(markerErr, errArtifactIdentityMissing)) {
+		return markerErr
+	}
+	if err := verifyRestoredArtifactBytes(ctx, file, record.Size, record.SHA256); err != nil {
+		return err
+	}
+	if err := verifyPrivateFileState(file, state); err != nil {
+		return err
+	}
+	return verifyPrivateEntryIdentity(s.stagedStorage, record.StorageKey, file)
+}
+
+func (s *Service) rebindRestoredArtifacts(ctx context.Context, store RestoreStore) error {
+	after := ""
+	for {
+		records, err := store.ListRestoreArtifacts(ctx, after)
+		if err != nil {
+			return classified(ErrStore, "list restored artifacts for rebind", err)
+		}
+		for _, record := range records {
+			if err := validateRestoreArtifactRecord(record); err != nil {
+				return err
+			}
+			if err := s.rebindRestoredArtifact(ctx, store, record); err != nil {
+				return err
+			}
+		}
+		if len(records) < RecoveryBatchSize {
+			return nil
+		}
+		after = records[len(records)-1].StorageKey
+	}
+}
+
+func (s *Service) rebindRestoredArtifact(ctx context.Context, store RestoreStore, record RestoreArtifactRecord) (err error) {
+	file, err := s.stagedStorage.OpenForVerification(record.StorageKey)
+	if err != nil {
+		return classified(ErrVerification, "open restored artifact for rebind", err)
+	}
+	var guard *privateArtifactGuard
+	defer func() {
+		err = appendCloseError(err, "close rebound staged artifact", closeVerifiedPrivateFile(file, guard))
+	}()
+	if err := verifyPrivateRegularFile(file); err != nil {
+		return err
+	}
+	initialState, err := capturePrivateFileState(file)
+	if err != nil {
+		return classified(ErrVerification, "capture restored artifact state", err)
+	}
+	markerErr := verifyPrivateArtifact(file, record.ArtifactID)
+	markerMissing := errors.Is(markerErr, errArtifactIdentityMissing)
+	if markerErr != nil && !markerMissing {
+		return markerErr
+	}
+	if err := verifyRestoredArtifactBytes(ctx, file, record.Size, record.SHA256); err != nil {
+		return err
+	}
+	if err := verifyPrivateFileState(file, initialState); err != nil {
+		return err
+	}
+	if err := verifyPrivateEntryIdentity(s.stagedStorage, record.StorageKey, file); err != nil {
+		return err
+	}
+	identity, err := capturePrivateFileIdentity(file)
+	if err != nil {
+		return classified(ErrVerification, "capture proposed restored identity", err)
+	}
+	binding, needed, err := store.PrepareRestoreArtifact(ctx, RestoreArtifactBinding{
+		RestoreArtifactRecord: record,
+		NewIdentity:           identity.String(),
+		MarkerRestored:        markerMissing,
+	})
+	if err != nil {
+		return classified(ErrStore, "prepare restored artifact rebind", err)
+	}
+	if !needed {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := verifyPrivateFileState(file, initialState); err != nil {
+		return err
+	}
+	if err := verifyPrivateEntryIdentity(s.stagedStorage, record.StorageKey, file); err != nil {
+		return err
+	}
+	if binding.MarkerRestored && markerMissing {
+		guard, err = createAndRetainPrivateArtifact(file, record.ArtifactID)
+	} else {
+		guard, err = retainPrivateArtifact(file, record.ArtifactID)
+	}
+	if err != nil {
+		return err
+	}
+	if err := syncVerifiedPrivateFile(file); err != nil {
+		return classified(ErrVerification, "sync restored artifact marker", err)
+	}
+	identity, err = capturePrivateFileIdentity(file)
+	if err != nil {
+		return classified(ErrVerification, "capture rebound artifact identity", err)
+	}
+	newIdentity := identity.String()
+	stableState, err := capturePrivateFileState(file)
+	if err != nil {
+		return classified(ErrVerification, "capture rebound artifact state", err)
+	}
+	if err := verifyOpenedPlacedFile(file, guard, record.ArtifactID, newIdentity, record.Size, record.SHA256); err != nil {
+		return err
+	}
+	if err := verifyPrivateFileState(file, stableState); err != nil {
+		return err
+	}
+	if err := verifyPrivateEntryIdentity(s.stagedStorage, record.StorageKey, file); err != nil {
+		return err
+	}
+	if binding.NewIdentity != newIdentity {
+		return fmt.Errorf("%w: restored native identity changed after prepare", ErrUnsafeStorage)
+	}
+	if err := store.CommitRestoreArtifact(ctx, binding); err != nil {
+		return classified(ErrStore, "commit restored artifact identity", err)
+	}
+	if err := verifyRetainedPrivateArtifact(file, guard, record.ArtifactID); err != nil {
+		return err
+	}
+	if err := verifyPrivateFileState(file, stableState); err != nil {
+		return err
+	}
+	return verifyPrivateEntryIdentity(s.stagedStorage, record.StorageKey, file)
+}
+
+func verifyRestoredArtifactBytes(ctx context.Context, file *os.File, expectedSize int64, expectedChecksum string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return classified(ErrVerification, "inspect restored staged artifact", err)
+	}
+	if info.Size() != expectedSize {
+		return fmt.Errorf("%w: restored staged size changed", ErrVerification)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return classified(ErrVerification, "rewind restored staged artifact", err)
+	}
+	hasher := sha256.New()
+	actualSize, err := io.CopyBuffer(hasher, contextReader{ctx: ctx, reader: file}, make([]byte, streamBuffer))
+	if err != nil {
+		return classified(ErrVerification, "read restored staged artifact", err)
+	}
+	if actualSize != expectedSize || hex.EncodeToString(hasher.Sum(nil)) != expectedChecksum {
+		return fmt.Errorf("%w: restored staged checksum or size changed", ErrVerification)
+	}
+	return nil
+}
+
+func validateRestoreArtifactRecord(record RestoreArtifactRecord) error {
+	checksum, checksumErr := hex.DecodeString(record.SHA256)
+	if record.ResourceID <= 0 || record.OwnerID <= 0 || !validArtifactKey(record.StorageKey) || !validArtifactKey(record.ArtifactID) || record.StorageKey == record.ArtifactID ||
+		record.Size < 0 || checksumErr != nil || len(checksum) != sha256.Size || strings.ToLower(record.SHA256) != record.SHA256 {
+		return fmt.Errorf("%w: invalid restored artifact metadata", ErrStore)
+	}
+	if record.PriorIdentity != "" {
+		if err := validatePrivateFileIdentity(record.PriorIdentity); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validArtifactKey(value string) bool {
+	if len(value) != keyBytes*2 || strings.ToLower(value) != value {
+		return false
+	}
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(decoded) == keyBytes
+}
+
+func (s *Service) reconcile(ctx context.Context, query RecoveryQuery, restoredCommitted bool) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
@@ -1042,8 +1417,14 @@ func (s *Service) reconcile(ctx context.Context, query RecoveryQuery) error {
 		}
 		query.AfterStorageKey = records[len(records)-1].StorageKey
 	}
-	if err := s.inspectStagedEntries(ctx); err != nil {
-		return err
+	var stagedErr error
+	if restoredCommitted {
+		stagedErr = s.inspectRestoreRecoveryStagedEntries(ctx)
+	} else {
+		stagedErr = s.inspectStagedEntries(ctx)
+	}
+	if stagedErr != nil {
+		return stagedErr
 	}
 	if err := cleanTempEntries(s.tempStorage); err != nil {
 		return err
@@ -1084,6 +1465,41 @@ func (s *Service) reconcile(ctx context.Context, query RecoveryQuery) error {
 	}
 }
 
+func (s *Service) inspectRestoreRecoveryStagedEntries(ctx context.Context) error {
+	directory, err := s.stagedStorage.OpenReader()
+	if err != nil {
+		return classified(ErrUnsafeStorage, "open restored staged directory", err)
+	}
+	defer directory.Close()
+	for {
+		entries, readErr := directory.ReadDir(RecoveryBatchSize)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return classified(ErrUnsafeStorage, "list restored staged directory", readErr)
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !validArtifactKey(entry.Name()) {
+				return fmt.Errorf("%w: unexplained restored staged entry", ErrUnsafeStorage)
+			}
+			record, found, lookupErr := s.store.LookupRecovery(ctx, entry.Name())
+			if lookupErr != nil {
+				return classified(ErrStore, "lookup restored staged recovery state", lookupErr)
+			}
+			if !found || record.Status != "staged" {
+				return fmt.Errorf("%w: unexplained restored staged entry", ErrUnsafeStorage)
+			}
+			if err := validateRecoveryRecord(record); err != nil {
+				return err
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		}
+	}
+}
+
 func (s *Service) validateStorage() error {
 	if err := verifyRootLease(s.root, s.lease); err != nil {
 		return classified(ErrUnsafeStorage, "verify intake lease identity", err)
@@ -1099,6 +1515,101 @@ func (s *Service) validateStorage() error {
 	}
 	if err := s.stagedStorage.VerifyPath(); err != nil {
 		return classified(ErrUnsafeStorage, "verify retained staged directory", err)
+	}
+	return nil
+}
+
+// CheckReady performs a read-only validation of the retained private storage.
+func (s *Service) CheckReady(ctx context.Context) error {
+	if s == nil {
+		return fmt.Errorf("%w: service is closed", ErrUnsafeStorage)
+	}
+	s.activityMu.RLock()
+	defer s.activityMu.RUnlock()
+	if ctx == nil {
+		return ErrNilContext
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.lease == nil {
+		return fmt.Errorf("%w: service is closed", ErrUnsafeStorage)
+	}
+	if s.unavailable.Load() {
+		return s.unavailableError()
+	}
+	if err := s.validateStorage(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// OpenVerifiedBlob verifies the complete staged artifact before returning a
+// reader. The service cannot close while the returned blob remains open.
+func (s *Service) OpenVerifiedBlob(ctx context.Context, descriptor BlobDescriptor) (_ VerifiedBlob, err error) {
+	if s == nil {
+		return nil, fmt.Errorf("%w: service is closed", ErrUnsafeStorage)
+	}
+	s.activityMu.RLock()
+	locked := true
+	defer func() {
+		if locked {
+			s.activityMu.RUnlock()
+		}
+	}()
+	if ctx == nil {
+		return nil, ErrNilContext
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.lease == nil {
+		return nil, fmt.Errorf("%w: service is closed", ErrUnsafeStorage)
+	}
+	if s.unavailable.Load() {
+		return nil, s.unavailableError()
+	}
+	if err := validateBlobDescriptor(descriptor); err != nil {
+		return nil, err
+	}
+	if err := s.validateStorage(); err != nil {
+		s.unavailable.Store(true)
+		return nil, fmt.Errorf("%w: storage validation failed", ErrUnsafeStorage)
+	}
+	file, guard, err := openVerifiedPlacedFile(s.stagedStorage, descriptor.StorageKey, descriptor.ArtifactID, descriptor.ArtifactIdentity, descriptor.Size, descriptor.SHA256)
+	if err != nil {
+		s.unavailable.Store(true)
+		return nil, verifiedBlobMismatchError(err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		s.unavailable.Store(true)
+		_ = closeVerifiedPrivateFile(file, guard)
+		return nil, fmt.Errorf("%w: rewind verified blob", ErrVerification)
+	}
+	blob := &verifiedBlob{file: file, guard: guard, size: descriptor.Size, unlock: s.activityMu.RUnlock}
+	locked = false
+	return blob, nil
+}
+
+func verifiedBlobMismatchError(err error) error {
+	if errors.Is(err, ErrUnsafeStorage) {
+		return fmt.Errorf("%w: verified blob mismatch", ErrUnsafeStorage)
+	}
+	return fmt.Errorf("%w: verified blob mismatch", ErrVerification)
+}
+
+func validateBlobDescriptor(descriptor BlobDescriptor) error {
+	validKey := func(value string) bool {
+		if len(value) != keyBytes*2 || strings.ToLower(value) != value {
+			return false
+		}
+		decoded, err := hex.DecodeString(value)
+		return err == nil && len(decoded) == keyBytes
+	}
+	checksum, checksumErr := hex.DecodeString(descriptor.SHA256)
+	if !validKey(descriptor.StorageKey) || !validKey(descriptor.ArtifactID) || descriptor.StorageKey == descriptor.ArtifactID ||
+		validatePrivateFileIdentity(descriptor.ArtifactIdentity) != nil || descriptor.Size < 0 || checksumErr != nil || len(checksum) != sha256.Size || strings.ToLower(descriptor.SHA256) != descriptor.SHA256 {
+		return fmt.Errorf("%w: invalid blob descriptor", ErrInvalidRequest)
 	}
 	return nil
 }
@@ -2377,6 +2888,9 @@ func secondary(primary error, operation string, err error) error {
 }
 
 func appendCloseError(primary error, operation string, err error) error {
+	if err == nil {
+		return primary
+	}
 	if primary == nil {
 		return fmt.Errorf("%s: %w", operation, err)
 	}

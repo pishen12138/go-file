@@ -61,6 +61,116 @@ func (e *PendingMigrationsError) Error() string {
 
 func (e *PendingMigrationsError) Unwrap() error { return ErrMigrationsIncomplete }
 
+type migrationPreflight struct {
+	pristine bool
+	current  bool
+}
+
+// inspectMigrationPreflight classifies the database without mutating it. A
+// catalog prefix is accepted only with the exact table inventory expected at
+// that version; views, triggers, partial schemas, and unknown objects fail.
+func inspectMigrationPreflight(ctx context.Context, db *sql.DB, dialect migrate.Dialect) (migrationPreflight, error) {
+	if err := migrate.VerifyDatabaseSettings(ctx, db, dialect); err != nil {
+		return migrationPreflight{}, &StartupDatabaseError{Operation: "verify database settings", Cause: err}
+	}
+	if err := RejectPreM2LegacyTables(ctx, db, dialect); err != nil {
+		return migrationPreflight{}, err
+	}
+	if dialect == migrate.MySQL {
+		if err := migrate.VerifyMySQLExecutableObjects(ctx, db); err != nil {
+			return migrationPreflight{}, &StartupDatabaseError{Operation: "verify executable object inventory", Cause: err}
+		}
+	}
+	objects, err := databaseObjects(ctx, db, dialect)
+	if err != nil {
+		return migrationPreflight{}, &StartupDatabaseError{Operation: "inspect database objects", Cause: err}
+	}
+	plan, err := migrate.Plan(ctx, db, dialect)
+	if err != nil {
+		return migrationPreflight{}, &StartupDatabaseError{Operation: "verify migration plan", Cause: err}
+	}
+	catalog := migrate.Catalog()
+	applied := len(catalog) - len(plan)
+	if applied < 0 || applied > len(catalog) {
+		return migrationPreflight{}, ErrUnsafeInstallState
+	}
+	if applied == 0 {
+		if len(objects) == 0 {
+			return migrationPreflight{pristine: true}, nil
+		}
+		if dialect != migrate.MySQL || len(objects) != 1 || objects["schema_migrations"] != "table" {
+			return migrationPreflight{}, ErrUnsafeInstallState
+		}
+		if err := migrate.VerifyEmptyLedgerSchema(ctx, db, dialect); err != nil {
+			return migrationPreflight{}, &StartupDatabaseError{Operation: "verify empty migration ledger", Cause: err}
+		}
+		return migrationPreflight{pristine: true}, nil
+	}
+	expected := map[string]bool{
+		"schema_migrations":     true,
+		"m1_install_state":      true,
+		"m1_users":              true,
+		"m1_sessions":           true,
+		"m1_api_tokens":         true,
+		"m1_audit_head":         true,
+		"m1_audit_events":       true,
+		"m1_upload_intakes":     true,
+		"m1_quota_reservations": true,
+	}
+	if dialect == migrate.SQLite {
+		expected["schema_migration_lock"] = true
+	}
+	if applied >= 4 {
+		expected["m2_resources"] = true
+		expected["m2_resource_shares"] = true
+	}
+	if len(objects) != len(expected) {
+		return migrationPreflight{}, ErrUnsafeInstallState
+	}
+	for name, kind := range objects {
+		if kind != "table" || !expected[name] {
+			return migrationPreflight{}, ErrUnsafeInstallState
+		}
+	}
+	if err := migrate.VerifyCatalogPrefixSchema(ctx, db, dialect, applied); err != nil {
+		return migrationPreflight{}, &StartupDatabaseError{Operation: "verify catalog prefix schema", Cause: err}
+	}
+	return migrationPreflight{current: applied == len(catalog)}, nil
+}
+
+func databaseObjects(ctx context.Context, db *sql.DB, dialect migrate.Dialect) (map[string]string, error) {
+	var query string
+	switch dialect {
+	case migrate.SQLite:
+		query = `SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND type IN ('table', 'view', 'trigger')`
+	case migrate.MySQL:
+		query = `SELECT table_name, CASE WHEN table_type = 'BASE TABLE' THEN 'table' ELSE 'view' END FROM information_schema.tables WHERE table_schema = DATABASE()`
+	default:
+		return nil, &migrate.DialectError{Dialect: dialect}
+	}
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	objects := make(map[string]string)
+	for rows.Next() {
+		var name, kind string
+		if err := rows.Scan(&name, &kind); err != nil {
+			return nil, err
+		}
+		kind = strings.ToLower(kind)
+		if name == "" || objects[name] != "" {
+			return nil, ErrUnsafeInstallState
+		}
+		objects[name] = kind
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return objects, nil
+}
+
 // RejectPreM2LegacyTables fails if an exact, case-insensitive pre-M2 GORM
 // table name exists. It does not inspect or mutate table contents.
 func RejectPreM2LegacyTables(ctx context.Context, db *sql.DB, dialect migrate.Dialect) error {
@@ -111,14 +221,33 @@ WHERE table_schema = DATABASE()
 // ApplyMigrations verifies connection semantics, rejects unsupported legacy
 // schemas, applies the catalog, and confirms that no migration remains pending.
 func ApplyMigrations(ctx context.Context, db *sql.DB, dialect migrate.Dialect) error {
+	if _, err := inspectMigrationPreflight(ctx, db, dialect); err != nil {
+		return err
+	}
+	if err := migrate.Apply(ctx, db, dialect); err != nil {
+		return &StartupDatabaseError{Operation: "apply migrations", Cause: err}
+	}
+	plan, err := migrate.Plan(ctx, db, dialect)
+	if err != nil {
+		return &StartupDatabaseError{Operation: "verify migration plan", Cause: err}
+	}
+	if len(plan) != 0 {
+		return &PendingMigrationsError{Count: len(plan)}
+	}
+	if err := migrate.VerifyLiveSchema(ctx, db, dialect); err != nil {
+		return &StartupDatabaseError{Operation: "verify live schema", Cause: err}
+	}
+	return nil
+}
+
+// VerifyCurrentSchema applies no migration. Offline restore commands use it so
+// schema migration and restored-data mutation remain separate operator steps.
+func VerifyCurrentSchema(ctx context.Context, db *sql.DB, dialect migrate.Dialect) error {
 	if err := migrate.VerifyDatabaseSettings(ctx, db, dialect); err != nil {
 		return &StartupDatabaseError{Operation: "verify database settings", Cause: err}
 	}
 	if err := RejectPreM2LegacyTables(ctx, db, dialect); err != nil {
 		return err
-	}
-	if err := migrate.Apply(ctx, db, dialect); err != nil {
-		return &StartupDatabaseError{Operation: "apply migrations", Cause: err}
 	}
 	plan, err := migrate.Plan(ctx, db, dialect)
 	if err != nil {

@@ -29,7 +29,7 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 					"GFP_MAX_UPLOAD_BYTES=1048576",
 					"GFP_SESSION_IDLE_TIMEOUT_SECONDS=300",
 					"GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS=3600",
-					"GFP_BOOTSTRAP_SECRET="+encodedTestSecret(5),
+					"GFP_BOOTSTRAP_SECRET="+encodedTestSecret(6),
 					"UNRELATED_ENVIRONMENT=ignored",
 				)
 				return environ
@@ -44,7 +44,7 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 				if config.TLSCertFile == "" || config.TLSKeyFile == "" || config.TrustedProxyCIDRs != nil {
 					t.Fatalf("direct TLS configuration = %#v", config)
 				}
-				if config.MaxUploadBytes != 1048576 || !bytes.Equal(config.BootstrapSecret, testSecret(5)) {
+				if config.MaxUploadBytes != 1048576 || !bytes.Equal(config.BootstrapSecret, testSecret(6)) {
 					t.Fatalf("optional configuration was not parsed")
 				}
 				if config.SessionIdle != 5*time.Minute || config.SessionAbsolute != time.Hour {
@@ -128,6 +128,7 @@ func TestParseConfigRejectsMissingAndConflictingFields(t *testing.T) {
 		{name: "token key", env: removeEnvironment(direct, "GFP_TOKEN_HMAC_KEY")},
 		{name: "audit key", env: removeEnvironment(direct, "GFP_AUDIT_HMAC_KEY")},
 		{name: "CSRF key", env: removeEnvironment(direct, "GFP_CSRF_HMAC_KEY")},
+		{name: "share key", env: removeEnvironment(direct, "GFP_SHARE_HMAC_KEY")},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -178,8 +179,11 @@ func TestParseConfigRejectsInvalidSecrets(t *testing.T) {
 		{name: "invalid alphabet", field: "GFP_SESSION_HMAC_KEY", value: strings.Repeat("!", 43)},
 		{name: "noncanonical trailing bits", field: "GFP_SESSION_HMAC_KEY", value: valid[:42] + "B"},
 		{name: "equal keys", field: "GFP_TOKEN_HMAC_KEY", value: valid},
+		{name: "zero share", field: "GFP_SHARE_HMAC_KEY", value: base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+		{name: "share reuses key", field: "GFP_SHARE_HMAC_KEY", value: valid},
 		{name: "empty bootstrap", field: "GFP_BOOTSTRAP_SECRET", value: ""},
 		{name: "bootstrap reuses key", field: "GFP_BOOTSTRAP_SECRET", value: valid},
+		{name: "bootstrap reuses share", field: "GFP_BOOTSTRAP_SECRET", value: encodedTestSecret(5)},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -192,6 +196,34 @@ func TestParseConfigRejectsInvalidSecrets(t *testing.T) {
 			assertInvalidConfig(t, nil, environ)
 		})
 	}
+}
+
+func TestParseConfigRejectsDirectAndFileSecretSources(t *testing.T) {
+	for _, name := range []string{
+		"GFP_SESSION_HMAC_KEY",
+		"GFP_TOKEN_HMAC_KEY",
+		"GFP_AUDIT_HMAC_KEY",
+		"GFP_CSRF_HMAC_KEY",
+		"GFP_SHARE_HMAC_KEY",
+	} {
+		t.Run(name, func(t *testing.T) {
+			environ := appendEnvironment(validDirectEnvironment(t), name+"_FILE", filepath.Join(t.TempDir(), "secret"))
+			assertInvalidConfig(t, nil, environ)
+		})
+	}
+
+	t.Run("GFP_BOOTSTRAP_SECRET", func(t *testing.T) {
+		environ := append(validDirectEnvironment(t),
+			"GFP_BOOTSTRAP_SECRET="+encodedTestSecret(6),
+			"GFP_BOOTSTRAP_SECRET_FILE="+filepath.Join(t.TempDir(), "secret"),
+		)
+		assertInvalidConfig(t, nil, environ)
+	})
+
+	t.Run("GFP_MYSQL_DSN", func(t *testing.T) {
+		environ := appendEnvironment(validProxyEnvironment(t), "GFP_MYSQL_DSN_FILE", filepath.Join(t.TempDir(), "secret"))
+		assertInvalidConfig(t, nil, environ)
+	})
 }
 
 func TestParseConfigRejectsInvalidOriginListenCIDRsAndMaximum(t *testing.T) {
@@ -305,7 +337,7 @@ func TestParseConfigErrorsDoNotLeakValues(t *testing.T) {
 }
 
 func TestConfigEraseSecrets(t *testing.T) {
-	environ := appendEnvironment(validDirectEnvironment(t), "GFP_BOOTSTRAP_SECRET", encodedTestSecret(5))
+	environ := appendEnvironment(validDirectEnvironment(t), "GFP_BOOTSTRAP_SECRET", encodedTestSecret(6))
 	config, err := ParseConfig(nil, environ)
 	if err != nil {
 		t.Fatalf("ParseConfig() error = %v", err)
@@ -315,6 +347,7 @@ func TestConfigEraseSecrets(t *testing.T) {
 		config.Keys.Tokens.Material,
 		config.Keys.Audit.Material,
 		config.Keys.CSRF.Material,
+		config.ShareHMACKey,
 		config.BootstrapSecret,
 	}
 	config.EraseSecrets()
@@ -324,7 +357,7 @@ func TestConfigEraseSecrets(t *testing.T) {
 		}
 	}
 	if config.Keys.Sessions.Material != nil || config.Keys.Tokens.Material != nil ||
-		config.Keys.Audit.Material != nil || config.Keys.CSRF.Material != nil || config.BootstrapSecret != nil {
+		config.Keys.Audit.Material != nil || config.Keys.CSRF.Material != nil || config.ShareHMACKey != nil || config.BootstrapSecret != nil {
 		t.Fatal("secret slices were not nilled")
 	}
 	config.EraseSecrets()
@@ -368,6 +401,7 @@ func testKeyEnvironment() []string {
 		"GFP_TOKEN_HMAC_KEY=" + encodedTestSecret(2),
 		"GFP_AUDIT_HMAC_KEY=" + encodedTestSecret(3),
 		"GFP_CSRF_HMAC_KEY=" + encodedTestSecret(4),
+		"GFP_SHARE_HMAC_KEY=" + encodedTestSecret(5),
 	}
 }
 
@@ -391,6 +425,7 @@ func assertTestKeys(t *testing.T, config Config) {
 		{config.Keys.Tokens.ID, config.Keys.Tokens.Material, "token-hmac-v1", 2},
 		{config.Keys.Audit.ID, config.Keys.Audit.Material, "audit-hmac-v1", 3},
 		{config.Keys.CSRF.ID, config.Keys.CSRF.Material, "csrf-hmac-v1", 4},
+		{"share", config.ShareHMACKey, "share", 5},
 	}
 	for _, test := range tests {
 		if test.id != test.wantID || !bytes.Equal(test.material, testSecret(test.wantByte)) {

@@ -81,6 +81,7 @@ type Runtime struct {
 	db            *sql.DB
 	databaseLease io.Closer
 	intake        *intake.Service
+	authority     io.Closer
 	requests      *requestTracker
 	direct        bool
 	drainTimeout  time.Duration
@@ -242,6 +243,11 @@ func (runtime *Runtime) closeOwnedResources() []error {
 	var errs []error
 	if runtime.intake != nil {
 		if err := runtime.intake.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if runtime.authority != nil {
+		if err := runtime.authority.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -387,6 +387,10 @@ func bindAndRetainPrivateArtifact(file *os.File, artifactID string) (*privateArt
 	return guard, nil
 }
 
+func createAndRetainPrivateArtifact(file *os.File, artifactID string) (*privateArtifactGuard, error) {
+	return bindAndRetainPrivateArtifact(file, artifactID)
+}
+
 func restrictPrivateFile(file *os.File) (*os.File, error) {
 	if file == nil {
 		return nil, fmt.Errorf("%w: payload handle is absent", ErrUnsafeStorage)

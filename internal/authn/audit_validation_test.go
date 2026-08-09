@@ -88,7 +88,7 @@ func TestCanonicalAuditEventEnforcesActionSchema(t *testing.T) {
 		Metadata:    AuditMetadata{RequestID: "audit-schema", Source: SourceWeb},
 		Event: auditEvent{
 			TargetType: "api_token", TargetID: "9", Action: "token.create", Result: "success", Reason: "api_token_created",
-			After: map[string]interface{}{"scopes": "upload", "user_id": actorID, "auth_version": int64(3), "expires_at": int64(1)},
+			After: map[string]interface{}{"auth_version": int64(3), "binding": strings.Repeat("a", 64), "created_at": int64(1), "expires_at": int64(2), "scopes": "upload", "user_id": actorID},
 		},
 	}
 	if _, _, _, _, err := canonicalAuditEvent(1, time.Unix(1, 0), base); err != nil {
@@ -108,7 +108,7 @@ func TestCanonicalAuditEventEnforcesActionSchema(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			record := base
-			record.Event.After = map[string]interface{}{"scopes": "upload", "user_id": actorID, "auth_version": int64(3), "expires_at": int64(1)}
+			record.Event.After = map[string]interface{}{"auth_version": int64(3), "binding": strings.Repeat("a", 64), "created_at": int64(1), "expires_at": int64(2), "scopes": "upload", "user_id": actorID}
 			test.mutate(&record)
 			if _, _, _, _, err := canonicalAuditEvent(1, time.Unix(1, 0), record); !errors.Is(err, ErrInvalidAuditEvent) {
 				t.Fatalf("canonicalAuditEvent() error = %v, want ErrInvalidAuditEvent", err)

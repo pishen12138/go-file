@@ -1,0 +1,9 @@
+services:
+  app:
+    environment:
+      GFP_BOOTSTRAP_SECRET_FILE: /run/secrets/gfp/bootstrap_secret
+    volumes:
+      - type: bind
+        source: ${SECRETS_DIR:?set SECRETS_DIR}/bootstrap_secret
+        target: /run/secrets/gfp/bootstrap_secret
+        read_only: true

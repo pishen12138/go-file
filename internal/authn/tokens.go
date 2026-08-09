@@ -5,9 +5,11 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 const tokenPrefix = "gfp_v1_"
@@ -109,7 +111,11 @@ func (m *Manager) CreateToken(ctx context.Context, actor Actor, request CreateTo
 	if err != nil || tokenID <= 0 {
 		return TokenCredentials{}, ErrInternal
 	}
-	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "api_token", TargetID: fmt.Sprint(tokenID), Action: "token.create", Result: "success", Reason: "api_token_created", After: map[string]interface{}{"scopes": encodedScopes, "user_id": validated.UserID, "auth_version": validated.AuthVersion, "expires_at": request.ExpiresAt.UnixMicro()}}}); err != nil {
+	after, err := m.tokenCredentialAuditAfter(ctx, tx, tokenID)
+	if err != nil {
+		return TokenCredentials{}, err
+	}
+	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "api_token", TargetID: fmt.Sprint(tokenID), Action: "token.create", Result: "success", Reason: "api_token_created", After: after}}); err != nil {
 		return TokenCredentials{}, err
 	}
 	if err := commit(tx); err != nil {
@@ -118,7 +124,7 @@ func (m *Manager) CreateToken(ctx context.Context, actor Actor, request CreateTo
 	return TokenCredentials{Token: raw, Metadata: APIToken{ID: tokenID, UserID: validated.UserID, Name: request.Name, Scopes: scopes, AuthVersion: validated.AuthVersion, ExpiresAt: request.ExpiresAt, CreatedAt: now, KeyID: m.keys.Tokens.ID}}, nil
 }
 
-func (m *Manager) AuthenticateToken(ctx context.Context, raw string, metadata AuditMetadata, requiredScopes ...Scope) (TokenPrincipal, error) {
+func (m *Manager) AuthenticateToken(ctx context.Context, raw string, metadata AuditMetadata, requiredScopes ...Scope) (principal TokenPrincipal, resultErr error) {
 	if err := validateContext(ctx); err != nil {
 		return TokenPrincipal{}, err
 	}
@@ -126,35 +132,61 @@ func (m *Manager) AuthenticateToken(ctx context.Context, raw string, metadata Au
 	if err != nil {
 		return TokenPrincipal{}, err
 	}
+	defer func() {
+		reason := ""
+		switch {
+		case errors.Is(resultErr, ErrUnauthenticated):
+			reason = "credential_rejected"
+		case errors.Is(resultErr, ErrInsufficientScope):
+			reason = "scope_rejected"
+		}
+		if reason != "" {
+			m.emitAuthenticationDenial(AuthenticationDenialRequest{Method: AuthMethodAPIToken, Reason: reason, Audit: metadata})
+		}
+	}()
 	m.usageMu.Lock()
 	defer m.usageMu.Unlock()
-	if err := m.verifyAuditPresence(ctx, m.db); err != nil {
-		return TokenPrincipal{}, err
-	}
 	required, _, err := normalizeScopes(requiredScopes, true)
 	if err != nil {
 		return TokenPrincipal{}, err
 	}
 	parsed, parseErr := parseCredential(raw, tokenPrefix)
 	if parseErr != nil {
-		if err := m.auditDeniedAuth(ctx, AuthMethodAPIToken, "api_token", m.credentialPseudonym(nil), "credential_rejected", metadata); err != nil {
-			return TokenPrincipal{}, err
-		}
 		return TokenPrincipal{}, ErrUnauthenticated
 	}
-	var principal TokenPrincipal
+	var candidateMAC []byte
+	dummyMAC := keyedHMAC(m.keys.Tokens, "token-candidate-dummy", parsed.lookup, parsed.secret)
+	candidateErr := m.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT secret_hmac FROM m1_api_tokens WHERE lookup_id = ?), ?)`, parsed.lookup, dummyMAC).Scan(&candidateMAC)
+	if candidateErr != nil {
+		return TokenPrincipal{}, ErrInternal
+	}
+	if len(candidateMAC) != 32 || subtle.ConstantTimeCompare(keyedHMAC(m.keys.Tokens, "api-token", parsed.lookup, parsed.secret), candidateMAC) != 1 {
+		return TokenPrincipal{}, ErrUnauthenticated
+	}
 	var storedMAC []byte
 	var keyID, encodedScopes, status string
 	var tokenAuth, currentAuth, reset, created int64
 	var expires, revoked, lastUsed sql.NullInt64
-	err = m.db.QueryRowContext(ctx, `SELECT t.id, t.user_id, u.username, u.role, t.auth_version, u.auth_version, t.secret_hmac, t.key_id, t.scopes, t.created_at, t.expires_at, t.revoked_at, t.last_used_at, u.status, u.reset_required FROM m1_api_tokens t JOIN m1_users u ON u.id = t.user_id WHERE t.lookup_id = ?`, parsed.lookup).
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return TokenPrincipal{}, ErrInternal
+	}
+	defer rollback(tx)
+	if err := m.lockOnlineAuthorityTx(ctx, tx); err != nil {
+		return TokenPrincipal{}, err
+	}
+	if _, err := m.verifyAuditChainTx(ctx, tx, false); err != nil {
+		return TokenPrincipal{}, err
+	}
+	query := `SELECT t.id, t.user_id, u.username, u.role, t.auth_version, u.auth_version, t.secret_hmac, t.key_id, t.scopes, t.created_at, t.expires_at, t.revoked_at, t.last_used_at, u.status, u.reset_required FROM m1_api_tokens t JOIN m1_users u ON u.id = t.user_id WHERE t.lookup_id = ?`
+	if m.dialect == "mysql" {
+		query += ` FOR UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, query, parsed.lookup).
 		Scan(&principal.TokenID, &principal.UserID, &principal.Username, &principal.Role, &tokenAuth, &currentAuth, &storedMAC, &keyID, &encodedScopes, &created, &expires, &revoked, &lastUsed, &status, &reset)
 	actual := keyedHMAC(m.keys.Tokens, "api-token", parsed.lookup, parsed.secret)
 	if err != nil || keyID != m.keys.Tokens.ID || len(storedMAC) != 32 || subtle.ConstantTimeCompare(actual, storedMAC) != 1 {
-		if auditErr := m.auditDeniedAuth(ctx, AuthMethodAPIToken, "api_token", m.credentialPseudonym(parsed.lookup), "credential_rejected", metadata); auditErr != nil {
-			return TokenPrincipal{}, auditErr
-		}
-		return TokenPrincipal{}, ErrUnauthenticated
+		return TokenPrincipal{}, ErrAuditIntegrity
 	}
 	last := fromMicros(created)
 	if lastUsed.Valid {
@@ -164,7 +196,7 @@ func (m *Manager) AuthenticateToken(ctx context.Context, raw string, metadata Au
 	invalid := status != UserStatusActive || !validRole(principal.Role) || reset != 0 || revoked.Valid || !expires.Valid || tokenAuth != currentAuth || clockRewound(now, fromMicros(created), last)
 	expired := expires.Valid && expiredWithSkew(now, fromMicros(expires.Int64))
 	if invalid || expired {
-		if err := m.terminalTokenDenial(ctx, principal.TokenID, parsed.lookup, expired, metadata); err != nil {
+		if err := m.expireTokenTx(ctx, tx, now, principal.TokenID, principal.UserID, expired && !revoked.Valid, metadata); err != nil {
 			return TokenPrincipal{}, err
 		}
 		return TokenPrincipal{}, ErrUnauthenticated
@@ -172,23 +204,21 @@ func (m *Manager) AuthenticateToken(ctx context.Context, raw string, metadata Au
 	principal.AuthVersion = tokenAuth
 	principal.Scopes, err = parseScopes(encodedScopes)
 	if err != nil {
-		if auditErr := m.auditDeniedAuth(ctx, AuthMethodAPIToken, "api_token", m.credentialPseudonym(parsed.lookup), "scope_rejected", metadata); auditErr != nil {
-			return TokenPrincipal{}, auditErr
-		}
-		return TokenPrincipal{}, ErrUnauthenticated
+		return TokenPrincipal{}, ErrAuditIntegrity
 	}
 	if !hasScopes(principal.Scopes, required) {
-		if err := m.auditDeniedAuth(ctx, AuthMethodAPIToken, "api_token", m.credentialPseudonym(parsed.lookup), "scope_rejected", metadata); err != nil {
-			return TokenPrincipal{}, err
-		}
 		return TokenPrincipal{}, ErrInsufficientScope
 	}
-	if !now.Before(last) && (!lastUsed.Valid || !now.Before(last.Add(LastUseWriteInterval))) {
+	if !now.Before(last.Add(LastUseWriteInterval)) {
+		before, _, projectionErr := readTokenCredentialProjection(ctx, tx, principal.TokenID)
+		if projectionErr != nil || before.LastUsedAt.Valid != lastUsed.Valid || before.LastUsedAt.Valid && before.LastUsedAt.Int64 != lastUsed.Int64 {
+			return TokenPrincipal{}, ErrAuditIntegrity
+		}
 		var result sql.Result
 		if lastUsed.Valid {
-			result, err = m.db.ExecContext(ctx, `UPDATE m1_api_tokens SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL AND last_used_at = ? AND EXISTS (SELECT 1 FROM m1_users u WHERE u.id = m1_api_tokens.user_id AND u.status = 'active' AND u.role IN ('admin', 'user') AND u.reset_required = '0' AND u.auth_version = ?)`, now.UnixMicro(), principal.TokenID, lastUsed.Int64, currentAuth)
+			result, err = tx.ExecContext(ctx, `UPDATE m1_api_tokens SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL AND last_used_at = ? AND EXISTS (SELECT 1 FROM m1_users u WHERE u.id = m1_api_tokens.user_id AND u.status = 'active' AND u.role IN ('admin', 'user') AND u.reset_required = '0' AND u.auth_version = ?)`, now.UnixMicro(), principal.TokenID, lastUsed.Int64, currentAuth)
 		} else {
-			result, err = m.db.ExecContext(ctx, `UPDATE m1_api_tokens SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL AND last_used_at IS NULL AND EXISTS (SELECT 1 FROM m1_users u WHERE u.id = m1_api_tokens.user_id AND u.status = 'active' AND u.role IN ('admin', 'user') AND u.reset_required = '0' AND u.auth_version = ?)`, now.UnixMicro(), principal.TokenID, currentAuth)
+			result, err = tx.ExecContext(ctx, `UPDATE m1_api_tokens SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL AND last_used_at IS NULL AND EXISTS (SELECT 1 FROM m1_users u WHERE u.id = m1_api_tokens.user_id AND u.status = 'active' AND u.role IN ('admin', 'user') AND u.reset_required = '0' AND u.auth_version = ?)`, now.UnixMicro(), principal.TokenID, currentAuth)
 		}
 		if err != nil {
 			return TokenPrincipal{}, ErrInternal
@@ -197,15 +227,20 @@ func (m *Manager) AuthenticateToken(ctx context.Context, raw string, metadata Au
 		if rowsErr != nil {
 			return TokenPrincipal{}, ErrInternal
 		}
-		if changed == 0 {
-			var rereadRevoked sql.NullInt64
-			var rereadUsed sql.NullInt64
-			var rereadAuth, rereadCurrent, rereadReset int64
-			var rereadRole, rereadStatus string
-			if err := m.db.QueryRowContext(ctx, `SELECT t.revoked_at, t.last_used_at, t.auth_version, u.auth_version, u.role, u.status, u.reset_required FROM m1_api_tokens t JOIN m1_users u ON u.id = t.user_id WHERE t.id = ?`, principal.TokenID).Scan(&rereadRevoked, &rereadUsed, &rereadAuth, &rereadCurrent, &rereadRole, &rereadStatus, &rereadReset); err != nil || rereadRevoked.Valid || !rereadUsed.Valid || rereadAuth != rereadCurrent || rereadCurrent != currentAuth || !validRole(rereadRole) || rereadStatus != UserStatusActive || rereadReset != 0 || clockRewound(now, fromMicros(created), fromMicros(rereadUsed.Int64)) {
-				return TokenPrincipal{}, ErrUnauthenticated
-			}
+		if changed != 1 {
+			return TokenPrincipal{}, ErrUnauthenticated
 		}
+		after := before
+		after.LastUsedAt = sql.NullInt64{Int64: now.UnixMicro(), Valid: true}
+		if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &principal.UserID, AuthMethod: AuthMethodAPIToken, Metadata: metadata, Event: auditEvent{
+			TargetType: "api_token", TargetID: fmt.Sprint(principal.TokenID), Action: "token.use", Result: "success", Reason: "token_use_recorded",
+			Before: m.tokenMutableAuditState(before), After: m.tokenMutableAuditState(after),
+		}}); err != nil {
+			return TokenPrincipal{}, err
+		}
+	}
+	if err := commit(tx); err != nil {
+		return TokenPrincipal{}, err
 	}
 	principal.Actor = m.newActor(actorToken, principal.TokenID, principal.UserID, parsed.lookup, storedMAC, metadata)
 	return principal, nil
@@ -264,18 +299,19 @@ func (m *Manager) RevokeToken(ctx context.Context, actor Actor, tokenID int64, m
 	return commit(tx)
 }
 
-func (m *Manager) terminalTokenDenial(ctx context.Context, tokenID int64, lookup []byte, expire bool, metadata AuditMetadata) error {
-	tx, err := m.db.BeginTx(ctx, nil)
+func (m *Manager) expireTokenTx(ctx context.Context, tx *sql.Tx, now time.Time, tokenID, userID int64, expire bool, metadata AuditMetadata) error {
+	if !expire {
+		return nil
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE m1_api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now.UnixMicro(), tokenID)
 	if err != nil {
-		return ErrAudit
+		return ErrInternal
 	}
-	defer rollback(tx)
-	if expire {
-		if _, err := tx.ExecContext(ctx, `UPDATE m1_api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, m.now().UnixMicro(), tokenID); err != nil {
-			return ErrInternal
-		}
+	changed, err := result.RowsAffected()
+	if err != nil || changed != 1 {
+		return ErrInternal
 	}
-	if err := m.appendDeniedAuthTx(ctx, tx, m.now(), AuthMethodAPIToken, "api_token", m.credentialPseudonym(lookup), "credential_rejected", metadata); err != nil {
+	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &userID, AuthMethod: AuthMethodAPIToken, Metadata: metadata, Event: auditEvent{TargetType: "api_token", TargetID: fmt.Sprint(tokenID), Action: "token.expire", Result: "success", Reason: "credential_expired", Before: map[string]interface{}{"revoked": false}, After: map[string]interface{}{"revoked": true}}}); err != nil {
 		return err
 	}
 	return commit(tx)

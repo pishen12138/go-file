@@ -12,6 +12,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -100,6 +101,10 @@ type createTokenInput struct {
 	ExpiresAt optionalRFC3339 `json:"expires_at"`
 }
 
+type createShareInput struct {
+	ExpiresAt optionalRFC3339 `json:"expires_at"`
+}
+
 type userOutput struct {
 	ID            int64      `json:"id"`
 	Username      string     `json:"username"`
@@ -117,6 +122,26 @@ type tokenMetadataOutput struct {
 	RevokedAt  *time.Time    `json:"revoked_at,omitempty"`
 	LastUsedAt *time.Time    `json:"last_used_at,omitempty"`
 	CreatedAt  time.Time     `json:"created_at"`
+}
+
+type resourceOutput struct {
+	ID               int64     `json:"id"`
+	OwnerID          int64     `json:"owner_id"`
+	OriginalFilename string    `json:"original_filename"`
+	ContentType      string    `json:"content_type"`
+	Size             int64     `json:"size"`
+	SHA256           string    `json:"sha256"`
+	Status           string    `json:"status"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+func publicResource(resource authn.Resource) resourceOutput {
+	return resourceOutput{
+		ID: resource.ID, OwnerID: resource.OwnerID, OriginalFilename: resource.OriginalFilename,
+		ContentType: resource.ContentType, Size: resource.Size, SHA256: resource.SHA256,
+		Status: resource.Status, CreatedAt: resource.CreatedAt, UpdatedAt: resource.UpdatedAt,
+	}
 }
 
 type authenticated struct {
@@ -218,7 +243,7 @@ func (a *app) beginLogin(c *gin.Context) {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	if !setCoreSessionCookie(c.Writer, credentials.Cookie) {
+	if !setSessionCookies(c.Writer, credentials.Cookie, credentials.CSRFToken) {
 		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
 		return
 	}
@@ -252,7 +277,7 @@ func (a *app) login(c *gin.Context) {
 		return
 	}
 	csrf, present, err := strictHeader(c.Request, "X-CSRF-Token")
-	if err != nil || !present {
+	if err != nil || !present || state.csrfCount != 1 || state.csrfValue == "" || state.csrfValue != csrf {
 		if clearable {
 			clearSessionCookie(c.Writer)
 		}
@@ -291,7 +316,7 @@ func (a *app) login(c *gin.Context) {
 		writeLoginError(c.Writer, c.Request, err)
 		return
 	}
-	if !setCoreSessionCookie(c.Writer, credentials.Cookie) {
+	if !setSessionCookies(c.Writer, credentials.Cookie, credentials.CSRFToken) {
 		clearSessionCookie(c.Writer)
 		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
 		return
@@ -303,6 +328,40 @@ func (a *app) login(c *gin.Context) {
 	}{
 		User:      userOutput{ID: credentials.Session.UserID, Username: credentials.Session.Username, Role: credentials.Session.Role},
 		CSRFToken: credentials.CSRFToken, Redirect: redirect,
+	})
+}
+
+func (a *app) session(c *gin.Context) {
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	state, inspectErr := inspectCredentials(c.Request)
+	cookie, err := requiredSessionCookieState(state, inspectErr, true)
+	if err != nil || state.csrfCount != 1 || state.csrfValue == "" {
+		writeMappedError(c.Writer, c.Request, authn.ErrUnauthenticated, false)
+		return
+	}
+	if err := a.allow(c.Request, RateLimitSessionAuthentication); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	principal, err := a.auth.AuthenticateSession(c.Request.Context(), cookie, auditMetadata(c.Request, authn.SourceWeb))
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := a.auth.VerifyCSRF(c.Request.Context(), principal.Actor, state.csrfValue); err != nil {
+		writeMappedError(c.Writer, c.Request, authn.ErrUnauthenticated, false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusOK, struct {
+		User              userOutput `json:"user"`
+		IdleExpiresAt     time.Time  `json:"idle_expires_at"`
+		AbsoluteExpiresAt time.Time  `json:"absolute_expires_at"`
+	}{
+		User:          userOutput{ID: principal.UserID, Username: principal.Username, Role: principal.Role},
+		IdleExpiresAt: principal.IdleExpiresAt, AbsoluteExpiresAt: principal.AbsoluteExpiresAt,
 	})
 }
 
@@ -342,7 +401,7 @@ func (a *app) changePassword(c *gin.Context) {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	if !setCoreSessionCookie(c.Writer, credentials.Cookie) {
+	if !setSessionCookies(c.Writer, credentials.Cookie, credentials.CSRFToken) {
 		clearSessionCookie(c.Writer)
 		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
 		return
@@ -417,7 +476,7 @@ func (a *app) setUserRole(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 		return
 	}
-	if !setCoreSessionCookie(c.Writer, credentials.Cookie) {
+	if !setSessionCookies(c.Writer, credentials.Cookie, credentials.CSRFToken) {
 		clearSessionCookie(c.Writer)
 		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
 		return
@@ -587,13 +646,273 @@ func (a *app) revokeToken(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+func (a *app) listResources(c *gin.Context) {
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	beforeID, limit, err := resourcePageQuery(c.Request)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	authenticated, err := a.authenticate(c.Request, nil, true, false)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	page, err := a.auth.ListResources(c.Request.Context(), authenticated.actor, beforeID, limit)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	resources := make([]resourceOutput, len(page.Resources))
+	for index := range page.Resources {
+		resources[index] = publicResource(page.Resources[index])
+	}
+	writeJSON(c.Writer, http.StatusOK, struct {
+		Resources    []resourceOutput `json:"resources"`
+		NextBeforeID int64            `json:"next_before_id,omitempty"`
+		HasMore      bool             `json:"has_more"`
+	}{Resources: resources, NextBeforeID: page.NextBeforeID, HasMore: page.HasMore})
+}
+
+func resourcePageQuery(r *http.Request) (int64, int, error) {
+	beforeID := int64(0)
+	limit := 20
+	if r.URL.RawQuery == "" {
+		if r.URL.ForceQuery {
+			return 0, 0, errInvalidRequest
+		}
+		return beforeID, limit, nil
+	}
+	seen := make(map[string]bool, 2)
+	for _, field := range strings.Split(r.URL.RawQuery, "&") {
+		name, value, found := strings.Cut(field, "=")
+		if !found || value == "" || seen[name] || name != "before_id" && name != "limit" {
+			return 0, 0, errInvalidRequest
+		}
+		seen[name] = true
+		parsed, err := canonicalPositiveDecimal(value)
+		if err != nil {
+			return 0, 0, errInvalidRequest
+		}
+		if name == "before_id" {
+			beforeID = parsed
+			continue
+		}
+		if parsed > 100 {
+			return 0, 0, errInvalidRequest
+		}
+		limit = int(parsed)
+	}
+	return beforeID, limit, nil
+}
+
+func (a *app) getResource(c *gin.Context) {
+	authenticated, resourceID, ok := a.authenticateResource(c, false)
+	if !ok {
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	resource, err := a.auth.GetResource(c.Request.Context(), authenticated.actor, resourceID)
+	if err != nil {
+		writeConcealedResourceError(c.Writer, c.Request, err)
+		return
+	}
+	writeJSON(c.Writer, http.StatusOK, struct {
+		Resource resourceOutput `json:"resource"`
+	}{Resource: publicResource(resource)})
+}
+
+func (a *app) deleteResource(c *gin.Context) {
+	authenticated, resourceID, ok := a.authenticateResource(c, true)
+	if !ok {
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := a.auth.DeleteResource(c.Request.Context(), authenticated.actor, resourceID, auditMetadata(c.Request, authn.SourceWeb)); err != nil {
+		writeConcealedResourceError(c.Writer, c.Request, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) listShares(c *gin.Context) {
+	authenticated, resourceID, ok := a.authenticateResource(c, false)
+	if !ok {
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	shares, err := a.auth.ListShares(c.Request.Context(), authenticated.actor, resourceID)
+	if err != nil {
+		writeConcealedResourceError(c.Writer, c.Request, err)
+		return
+	}
+	writeJSON(c.Writer, http.StatusOK, struct {
+		Shares []authn.Share `json:"shares"`
+	}{Shares: shares})
+}
+
+func (a *app) createShare(c *gin.Context) {
+	authenticated, resourceID, ok := a.authenticateResource(c, true)
+	if !ok {
+		return
+	}
+	var input createShareInput
+	if err := decodeJSON(c.Request, &input, 2<<10); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	var expiresAt *time.Time
+	if input.ExpiresAt.present {
+		if !a.clock().Before(input.ExpiresAt.value) {
+			writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+			return
+		}
+		expiresAt = &input.ExpiresAt.value
+	}
+	credentials, err := a.auth.CreateShare(c.Request.Context(), authenticated.actor, resourceID, expiresAt, auditMetadata(c.Request, authn.SourceWeb))
+	if err != nil {
+		writeConcealedResourceError(c.Writer, c.Request, err)
+		return
+	}
+	writeJSON(c.Writer, http.StatusCreated, struct {
+		Share    authn.Share `json:"share"`
+		ShareURL string      `json:"share_url"`
+	}{
+		Share:    credentials.Metadata,
+		ShareURL: a.publicOrigin + "/s/" + url.PathEscape(credentials.Token),
+	})
+}
+
+func (a *app) revokeShare(c *gin.Context) {
+	authenticated, err := a.authenticate(c.Request, nil, true, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	shareID, err := canonicalPositiveDecimal(c.Param("shareID"))
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := a.auth.RevokeShare(c.Request.Context(), authenticated.actor, shareID, auditMetadata(c.Request, authn.SourceWeb)); err != nil {
+		writeConcealedResourceError(c.Writer, c.Request, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (a *app) downloadResource(c *gin.Context) {
+	authenticated, resourceID, ok := a.authenticateResource(c, false)
+	if !ok {
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	resource, err := a.auth.GetResource(c.Request.Context(), authenticated.actor, resourceID)
+	if err != nil {
+		writeConcealedResourceError(c.Writer, c.Request, err)
+		return
+	}
+	a.streamResource(c.Writer, c.Request, resource)
+}
+
+func (a *app) resolveShare(c *gin.Context) {
+	if _, present := headerValues(c.Request.Header, "Authorization"); present {
+		writeError(c.Writer, c.Request, http.StatusNotFound, "not_found", "resource was not found", false)
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	resource, err := a.auth.ResolveShare(c.Request.Context(), c.Param("shareToken"))
+	if err != nil {
+		writeConcealedResourceError(c.Writer, c.Request, err)
+		return
+	}
+	a.streamResource(c.Writer, c.Request, resource)
+}
+
+func (a *app) authenticateResource(c *gin.Context, csrf bool) (authenticated, int64, bool) {
+	authenticated, err := a.authenticate(c.Request, nil, true, csrf)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return authenticated, 0, false
+	}
+	resourceID, err := canonicalPositiveDecimal(c.Param("resourceID"))
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return authenticated, 0, false
+	}
+	return authenticated, resourceID, true
+}
+
+func writeConcealedResourceError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, authn.ErrNotFound) || errors.Is(err, authn.ErrPermissionDenied) {
+		writeError(w, r, http.StatusNotFound, "not_found", "resource was not found", false)
+		return
+	}
+	writeMappedError(w, r, err, false)
+}
+
+func (a *app) streamResource(w http.ResponseWriter, r *http.Request, resource authn.Resource) {
+	blob, err := a.intake.OpenVerifiedBlob(r.Context(), intake.BlobDescriptor{
+		StorageKey: resource.StorageKey, ArtifactID: resource.ArtifactID,
+		ArtifactIdentity: resource.ArtifactIdentity, Size: resource.Size, SHA256: resource.SHA256,
+	})
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
+		return
+	}
+	defer blob.Close()
+	if blob.Size() != resource.Size || resource.Size < 0 {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
+		return
+	}
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": resource.OriginalFilename})
+	if disposition == "" {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", disposition)
+	w.Header().Set("Content-Length", strconv.FormatInt(resource.Size, 10))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", httpsecurity.ContentSecurityPolicy)
+	w.WriteHeader(http.StatusOK)
+	written, err := io.CopyBuffer(w, io.LimitReader(blob, resource.Size), make([]byte, 32<<10))
+	if err != nil || written != resource.Size {
+		panic(http.ErrAbortHandler)
+	}
+}
+
 func (a *app) upload(c *gin.Context) {
 	authenticated, err := a.authenticate(c.Request, []authn.Scope{authn.ScopeUpload}, false, true)
 	if err != nil {
 		writeMappedError(c.Writer, c.Request, err, bearerAttempt(c.Request))
 		return
 	}
-	contentType, present, err := strictHeader(c.Request, "Content-Type")
+	contentType, present, err := singleSyntaxHeader(c.Request, "Content-Type")
 	if err != nil || !present {
 		writeMappedError(c.Writer, c.Request, a.recordUploadRejection(c.Request.Context(), authenticated.actor, intake.ErrTypeMismatch, intake.ErrInvalidRequest), false)
 		return
@@ -618,32 +937,39 @@ func (a *app) upload(c *gin.Context) {
 	})
 	if err != nil {
 		if errors.Is(err, intake.ErrCommitUnknown) {
-			storageKey := result.StorageKey
+			resourceID := result.ResourceID
 			var unknown *intake.CommitUnknownError
-			if errors.As(err, &unknown) && unknown.Result.StorageKey != "" {
-				storageKey = unknown.Result.StorageKey
+			if errors.As(err, &unknown) && unknown.Result.ResourceID > 0 {
+				resourceID = unknown.Result.ResourceID
 			}
-			writeCommitUnknown(c.Writer, c.Request, storageKey)
+			writeCommitUnknown(c.Writer, c.Request, resourceID)
 			return
 		}
 		writeMappedError(c.Writer, c.Request, err, authenticated.bearer)
 		return
 	}
+	if result.ResourceID <= 0 {
+		writeMappedError(c.Writer, c.Request, authn.ErrInternal, authenticated.bearer)
+		return
+	}
 	writeJSON(c.Writer, http.StatusCreated, struct {
-		StorageKey       string            `json:"storage_key"`
-		OriginalFilename string            `json:"original_filename"`
-		ContentType      string            `json:"content_type"`
-		Size             int64             `json:"size"`
-		SHA256           string            `json:"sha256"`
-		Durability       intake.Durability `json:"durability"`
+		ResourceID       int64  `json:"resource_id"`
+		OriginalFilename string `json:"original_filename"`
+		ContentType      string `json:"content_type"`
+		Size             int64  `json:"size"`
+		SHA256           string `json:"sha256"`
 	}{
-		StorageKey: result.StorageKey, OriginalFilename: result.OriginalFilename, ContentType: result.MIME,
-		Size: result.Size, SHA256: result.SHA256, Durability: result.Durability,
+		ResourceID: result.ResourceID, OriginalFilename: result.OriginalFilename, ContentType: result.MIME,
+		Size: result.Size, SHA256: result.SHA256,
 	})
 }
 
 func (a *app) uploadPayload(w http.ResponseWriter, r *http.Request, contentType string) (int64, string, string, io.Reader, error) {
-	if contentType == "text/plain" {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType == "" {
+		return 0, "", "", nil, intake.ErrTypeMismatch
+	}
+	if mediaType != "multipart/form-data" {
 		expected, err := exactContentLength(r, a.maxUpload)
 		if err != nil {
 			return 0, "", "", nil, err
@@ -652,11 +978,10 @@ func (a *app) uploadPayload(w http.ResponseWriter, r *http.Request, contentType 
 		if err != nil {
 			return 0, "", "", nil, intake.ErrInvalidRequest
 		}
-		return expected, filename, contentType, http.MaxBytesReader(w, r.Body, a.maxUpload+1), nil
+		return expected, filename, mediaType, http.MaxBytesReader(w, r.Body, a.maxUpload+1), nil
 	}
 
-	mediaType, params, err := mime.ParseMediaType(contentType)
-	if err != nil || mediaType != "multipart/form-data" || len(params) != 1 || params["boundary"] == "" {
+	if len(params) != 1 || params["boundary"] == "" {
 		return 0, "", "", nil, intake.ErrTypeMismatch
 	}
 	requestSize, err := exactContentLength(r, a.maxUpload+intake.RequestMetadataAllowance)
@@ -670,7 +995,7 @@ func (a *app) uploadPayload(w http.ResponseWriter, r *http.Request, contentType 
 	if requestSize < expected || requestSize-expected > intake.RequestMetadataAllowance {
 		return 0, "", "", nil, intake.ErrFileTooLarge
 	}
-	if _, present, err := strictHeader(r, "Content-Disposition"); err != nil || present {
+	if _, present, err := singleSyntaxHeader(r, "Content-Disposition"); err != nil || present {
 		return 0, "", "", nil, intake.ErrInvalidRequest
 	}
 
@@ -684,7 +1009,7 @@ func (a *app) uploadPayload(w http.ResponseWriter, r *http.Request, contentType 
 		}
 		return 0, "", "", nil, intake.ErrInvalidRequest
 	}
-	filename, err := strictMultipartFilePart(part)
+	filename, declaredMIME, err := strictMultipartFilePart(part)
 	if err != nil {
 		return 0, "", "", nil, err
 	}
@@ -693,7 +1018,7 @@ func (a *app) uploadPayload(w http.ResponseWriter, r *http.Request, contentType 
 		part: part, reader: reader, tracker: tracker, metadata: metadata, requestSize: requestSize,
 		finalBoundary: []byte("\r\n--" + params["boundary"] + "--\r\n"),
 	}
-	return expected, filename, "text/plain", payload, nil
+	return expected, filename, declaredMIME, payload, nil
 }
 
 func canonicalFileSizeHeader(r *http.Request, maximum int64) (int64, error) {
@@ -711,23 +1036,38 @@ func canonicalFileSizeHeader(r *http.Request, maximum int64) (int64, error) {
 	return size, nil
 }
 
-func strictMultipartFilePart(part *multipart.Part) (string, error) {
-	if len(part.Header) != 2 || len(part.Header.Values("Content-Disposition")) != 1 || len(part.Header.Values("Content-Type")) != 1 || part.Header.Get("Content-Type") != "text/plain" {
-		return "", intake.ErrInvalidRequest
+func strictMultipartFilePart(part *multipart.Part) (string, string, error) {
+	if len(part.Header) < 1 || len(part.Header) > 2 || len(part.Header.Values("Content-Disposition")) != 1 {
+		return "", "", intake.ErrInvalidRequest
+	}
+	declaredMIME := "application/octet-stream"
+	if values := part.Header.Values("Content-Type"); len(values) > 1 {
+		return "", "", intake.ErrInvalidRequest
+	} else if len(values) == 1 {
+		mediaType, _, err := mime.ParseMediaType(values[0])
+		if err != nil || mediaType == "" {
+			return "", "", intake.ErrInvalidRequest
+		}
+		declaredMIME = mediaType
+	}
+	for name := range part.Header {
+		if !strings.EqualFold(name, "Content-Disposition") && !strings.EqualFold(name, "Content-Type") {
+			return "", "", intake.ErrInvalidRequest
+		}
 	}
 	disposition := part.Header.Get("Content-Disposition")
 	if strings.Contains(strings.ToLower(disposition), "filename*") {
-		return "", intake.ErrInvalidRequest
+		return "", "", intake.ErrInvalidRequest
 	}
 	mediaType, params, err := mime.ParseMediaType(disposition)
 	if err != nil || mediaType != "form-data" || len(params) != 2 || params["name"] != "file" {
-		return "", intake.ErrInvalidRequest
+		return "", "", intake.ErrInvalidRequest
 	}
 	filename := params["filename"]
 	if validateUploadFilename(filename) != nil {
-		return "", intake.ErrInvalidRequest
+		return "", "", intake.ErrInvalidRequest
 	}
-	return filename, nil
+	return filename, declaredMIME, nil
 }
 
 func validateUploadFilename(filename string) error {
@@ -849,19 +1189,27 @@ type credentialState struct {
 	cookieHeader  bool
 	sessionCount  int
 	sessionValue  string
+	csrfCount     int
+	csrfValue     string
 }
+
+const csrfCookieName = "__Host-gfs_csrf"
 
 func inspectCredentials(r *http.Request) (credentialState, error) {
 	var state credentialState
 	_, state.authorization = headerValues(r.Header, "Authorization")
 	_, state.cookieHeader = headerValues(r.Header, "Cookie")
 	for _, cookie := range r.Cookies() {
-		if cookie.Name == authn.SessionCookieName {
+		switch cookie.Name {
+		case authn.SessionCookieName:
 			state.sessionCount++
 			state.sessionValue = cookie.Value
+		case csrfCookieName:
+			state.csrfCount++
+			state.csrfValue = cookie.Value
 		}
 	}
-	if state.sessionCount > 1 || (state.authorization && state.cookieHeader) {
+	if state.sessionCount > 1 || state.csrfCount > 1 || (state.authorization && state.cookieHeader) {
 		return state, authn.ErrUnauthenticated
 	}
 	return state, nil
@@ -927,7 +1275,7 @@ func (a *app) authenticate(r *http.Request, scopes []authn.Scope, sessionOnly, c
 	}
 	if csrf {
 		token, present, err := strictHeader(r, "X-CSRF-Token")
-		if err != nil || !present {
+		if err != nil || !present || state.csrfCount != 1 || state.csrfValue == "" || state.csrfValue != token {
 			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "csrf_rejected", authn.ErrCSRF)
 		}
 		if err := a.auth.VerifyCSRF(r.Context(), principal.Actor, token); err != nil {
@@ -963,20 +1311,32 @@ func (a *app) allow(r *http.Request, operation RateLimitOperation) error {
 	return rateLimitError{retryAfter: retryAfter}
 }
 
-func setCoreSessionCookie(w http.ResponseWriter, cookie http.Cookie) bool {
+func setSessionCookies(w http.ResponseWriter, cookie http.Cookie, csrf string) bool {
 	if cookie.Name != authn.SessionCookieName || cookie.Value == "" || cookie.Path != "/" || cookie.Domain != "" ||
-		!cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+		!cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || csrf == "" {
 		return false
 	}
 	http.SetCookie(w, &cookie)
+	http.SetCookie(w, &http.Cookie{
+		Name: csrfCookieName, Value: csrf, Path: "/", Expires: cookie.Expires, MaxAge: cookie.MaxAge,
+		Secure: true, HttpOnly: false, SameSite: http.SameSiteStrictMode,
+	})
 	return true
 }
 
 func clearSessionCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
-		Name: authn.SessionCookieName, Value: "", Path: "/", Expires: time.Unix(1, 0).UTC(),
-		MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
-	})
+	for _, cookie := range []http.Cookie{
+		{Name: authn.SessionCookieName, HttpOnly: true},
+		{Name: csrfCookieName, HttpOnly: false},
+	} {
+		cookie.Value = ""
+		cookie.Path = "/"
+		cookie.Expires = time.Unix(1, 0).UTC()
+		cookie.MaxAge = -1
+		cookie.Secure = true
+		cookie.SameSite = http.SameSiteStrictMode
+		http.SetCookie(w, &cookie)
+	}
 }
 
 func validateScopes(scopes []authn.Scope) error {
@@ -1030,7 +1390,7 @@ func exactContentLength(r *http.Request, maximum int64) (int64, error) {
 }
 
 func attachmentFilename(r *http.Request) (string, error) {
-	value, present, err := strictHeader(r, "Content-Disposition")
+	value, present, err := singleSyntaxHeader(r, "Content-Disposition")
 	if err != nil || !present || strings.Contains(strings.ToLower(value), "filename*") {
 		return "", errInvalidRequest
 	}
@@ -1088,26 +1448,25 @@ func writeLoginError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func writeCommitUnknown(w http.ResponseWriter, r *http.Request, storageKey string) {
+func writeCommitUnknown(w http.ResponseWriter, r *http.Request, resourceID int64) {
 	requestID, _ := httpsecurity.RequestIDFromContext(r.Context())
+	type reconciliation struct {
+		ResourceID int64 `json:"resource_id,omitempty"`
+	}
 	writeJSON(w, http.StatusServiceUnavailable, struct {
 		Error struct {
 			Code      string `json:"code"`
 			Message   string `json:"message"`
 			RequestID string `json:"request_id"`
 		} `json:"error"`
-		Reconciliation struct {
-			StorageKey string `json:"storage_key"`
-		} `json:"reconciliation"`
+		Reconciliation reconciliation `json:"reconciliation"`
 	}{
 		Error: struct {
 			Code      string `json:"code"`
 			Message   string `json:"message"`
 			RequestID string `json:"request_id"`
 		}{Code: "commit_unknown", Message: "upload outcome requires reconciliation", RequestID: requestID},
-		Reconciliation: struct {
-			StorageKey string `json:"storage_key"`
-		}{StorageKey: storageKey},
+		Reconciliation: reconciliation{ResourceID: resourceID},
 	})
 }
 
@@ -1148,7 +1507,7 @@ func writeMappedError(w http.ResponseWriter, r *http.Request, err error, bearer 
 	case errors.Is(err, intake.ErrCapacity):
 		writeError(w, r, http.StatusInsufficientStorage, "insufficient_storage", "storage capacity is insufficient", false)
 	case errors.Is(err, intake.ErrCommitUnknown):
-		writeCommitUnknown(w, r, "")
+		writeCommitUnknown(w, r, 0)
 	case errors.Is(err, errInvalidRequest), errors.Is(err, authn.ErrInvalidInput),
 		errors.Is(err, httpsecurity.ErrJSONBodyEmpty), errors.Is(err, httpsecurity.ErrJSONMultipleValues),
 		errors.Is(err, httpsecurity.ErrInvalidRedirect), errors.Is(err, intake.ErrExpectedSize),

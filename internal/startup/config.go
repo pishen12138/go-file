@@ -16,14 +16,17 @@ import (
 )
 
 const (
-	defaultListenAddress = "127.0.0.1:3000"
-	defaultMaxUpload     = int64(1 << 30)
+	defaultListenAddress         = "127.0.0.1:3000"
+	defaultMaxUpload             = int64(1 << 30)
+	maximumDSNSecretFileBytes    = int64(64 << 10)
+	maximumEncodedSecretFileSize = int64(44)
 )
 
 var acceptedEnvironmentNames = map[string]bool{
 	"GFP_DATABASE_DIALECT":                 true,
 	"GFP_SQLITE_PATH":                      true,
 	"GFP_MYSQL_DSN":                        true,
+	"GFP_MYSQL_DSN_FILE":                   true,
 	"GFP_MYSQL_CA_FILE":                    true,
 	"GFP_INTAKE_ROOT":                      true,
 	"GFP_ORIGIN":                           true,
@@ -33,10 +36,17 @@ var acceptedEnvironmentNames = map[string]bool{
 	"GFP_TLS_KEY_FILE":                     true,
 	"GFP_TRUSTED_PROXY_CIDRS":              true,
 	"GFP_SESSION_HMAC_KEY":                 true,
+	"GFP_SESSION_HMAC_KEY_FILE":            true,
 	"GFP_TOKEN_HMAC_KEY":                   true,
+	"GFP_TOKEN_HMAC_KEY_FILE":              true,
 	"GFP_AUDIT_HMAC_KEY":                   true,
+	"GFP_AUDIT_HMAC_KEY_FILE":              true,
 	"GFP_CSRF_HMAC_KEY":                    true,
+	"GFP_CSRF_HMAC_KEY_FILE":               true,
+	"GFP_SHARE_HMAC_KEY":                   true,
+	"GFP_SHARE_HMAC_KEY_FILE":              true,
 	"GFP_BOOTSTRAP_SECRET":                 true,
+	"GFP_BOOTSTRAP_SECRET_FILE":            true,
 	"GFP_MAX_UPLOAD_BYTES":                 true,
 	"GFP_SESSION_IDLE_TIMEOUT_SECONDS":     true,
 	"GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS": true,
@@ -89,19 +99,23 @@ func ParseConfig(args, environ []string) (config Config, err error) {
 		config.DatabaseDialect = migrate.SQLite
 		source, sqlitePresent := values["GFP_SQLITE_PATH"]
 		_, mysqlPresent := values["GFP_MYSQL_DSN"]
+		_, mysqlFilePresent := values["GFP_MYSQL_DSN_FILE"]
 		_, mysqlCAPresent := values["GFP_MYSQL_CA_FILE"]
-		if !sqlitePresent || mysqlPresent || mysqlCAPresent || !filepath.IsAbs(source) {
+		if !sqlitePresent || mysqlPresent || mysqlFilePresent || mysqlCAPresent || !filepath.IsAbs(source) {
 			return config, invalidConfig("SQLite database")
 		}
 		config.DatabaseSource = source
 	case string(migrate.MySQL):
 		config.DatabaseDialect = migrate.MySQL
-		source, mysqlPresent := values["GFP_MYSQL_DSN"]
+		encodedSource, mysqlPresent, sourceValid := configuredSecret(values, "GFP_MYSQL_DSN", maximumDSNSecretFileBytes)
 		caFile, mysqlCAPresent := values["GFP_MYSQL_CA_FILE"]
 		_, sqlitePresent := values["GFP_SQLITE_PATH"]
-		if !mysqlPresent || !mysqlCAPresent || sqlitePresent || source == "" || !filepath.IsAbs(caFile) {
+		if !sourceValid || !mysqlPresent || !mysqlCAPresent || sqlitePresent || len(encodedSource) == 0 || !filepath.IsAbs(caFile) {
+			eraseBytes(encodedSource)
 			return config, invalidConfig("MySQL database")
 		}
+		source := string(encodedSource)
+		eraseBytes(encodedSource)
 		if _, configErr := canonicalMySQLConfig(source); configErr != nil {
 			return config, invalidConfig("MySQL database")
 		}
@@ -184,42 +198,53 @@ func ParseConfig(args, environ []string) (config Config, err error) {
 		return config, invalidConfig("session timeouts")
 	}
 
+	config.Keys.Sessions.ID = "session-hmac-v1"
+	config.Keys.Tokens.ID = "token-hmac-v1"
+	config.Keys.Audit.ID = "audit-hmac-v1"
+	config.Keys.CSRF.ID = "csrf-hmac-v1"
 	keySpecs := []struct {
 		environmentName string
-		id              string
-		destination     *authn.HMACKey
+		destination     *[]byte
 	}{
-		{"GFP_SESSION_HMAC_KEY", "session-hmac-v1", &config.Keys.Sessions},
-		{"GFP_TOKEN_HMAC_KEY", "token-hmac-v1", &config.Keys.Tokens},
-		{"GFP_AUDIT_HMAC_KEY", "audit-hmac-v1", &config.Keys.Audit},
-		{"GFP_CSRF_HMAC_KEY", "csrf-hmac-v1", &config.Keys.CSRF},
+		{"GFP_SESSION_HMAC_KEY", &config.Keys.Sessions.Material},
+		{"GFP_TOKEN_HMAC_KEY", &config.Keys.Tokens.Material},
+		{"GFP_AUDIT_HMAC_KEY", &config.Keys.Audit.Material},
+		{"GFP_CSRF_HMAC_KEY", &config.Keys.CSRF.Material},
+		{"GFP_SHARE_HMAC_KEY", &config.ShareHMACKey},
 	}
 	for index, spec := range keySpecs {
-		encoded, keyPresent := values[spec.environmentName]
-		if !keyPresent {
+		encoded, keyPresent, sourceValid := configuredSecret(values, spec.environmentName, maximumEncodedSecretFileSize)
+		if !sourceValid || !keyPresent {
+			eraseBytes(encoded)
 			return config, invalidConfig("HMAC keys")
 		}
 		material, valid := decodeSecret(encoded)
+		eraseBytes(encoded)
 		if !valid {
 			return config, invalidConfig("HMAC keys")
 		}
 		for prior := 0; prior < index; prior++ {
-			if bytes.Equal(material, keySpecs[prior].destination.Material) {
+			if bytes.Equal(material, *keySpecs[prior].destination) {
 				eraseBytes(material)
 				return config, invalidConfig("HMAC keys")
 			}
 		}
-		spec.destination.ID = spec.id
-		spec.destination.Material = material
+		*spec.destination = material
 	}
 
-	if encodedBootstrap, bootstrapPresent := values["GFP_BOOTSTRAP_SECRET"]; bootstrapPresent {
+	encodedBootstrap, bootstrapPresent, bootstrapSourceValid := configuredSecret(values, "GFP_BOOTSTRAP_SECRET", maximumEncodedSecretFileSize)
+	if !bootstrapSourceValid {
+		eraseBytes(encodedBootstrap)
+		return config, invalidConfig("bootstrap secret")
+	}
+	if bootstrapPresent {
 		bootstrap, valid := decodeSecret(encodedBootstrap)
+		eraseBytes(encodedBootstrap)
 		if !valid {
 			return config, invalidConfig("bootstrap secret")
 		}
 		for _, spec := range keySpecs {
-			if bytes.Equal(bootstrap, spec.destination.Material) {
+			if bytes.Equal(bootstrap, *spec.destination) {
 				eraseBytes(bootstrap)
 				return config, invalidConfig("bootstrap secret")
 			}
@@ -240,12 +265,32 @@ func (c *Config) EraseSecrets() {
 		&c.Keys.Tokens.Material,
 		&c.Keys.Audit.Material,
 		&c.Keys.CSRF.Material,
+		&c.ShareHMACKey,
 		&c.BootstrapSecret,
 	}
 	for _, material := range materials {
 		eraseBytes(*material)
 		*material = nil
 	}
+}
+
+func configuredSecret(values map[string]string, environmentName string, maximumFileBytes int64) ([]byte, bool, bool) {
+	direct, directPresent := values[environmentName]
+	path, filePresent := values[environmentName+"_FILE"]
+	if directPresent && filePresent {
+		return nil, true, false
+	}
+	if directPresent {
+		return []byte(direct), true, true
+	}
+	if !filePresent {
+		return nil, false, true
+	}
+	contents, err := readSecretFile(path, maximumFileBytes)
+	if err != nil {
+		return nil, true, false
+	}
+	return contents, true, true
 }
 
 func parseEnvironment(environ []string) (map[string]string, error) {
@@ -330,12 +375,18 @@ func validProxyCIDRs(cidrs []string) bool {
 	return true
 }
 
-func decodeSecret(encoded string) ([]byte, bool) {
+func decodeSecret(encoded []byte) ([]byte, bool) {
 	if len(encoded) != 43 {
 		return nil, false
 	}
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	if err != nil || len(decoded) != 32 || base64.RawURLEncoding.EncodeToString(decoded) != encoded || allZeroBytes(decoded) {
+	decoded := make([]byte, base64.RawURLEncoding.DecodedLen(len(encoded)))
+	decodedLength, err := base64.RawURLEncoding.Strict().Decode(decoded, encoded)
+	decoded = decoded[:decodedLength]
+	canonical := make([]byte, base64.RawURLEncoding.EncodedLen(len(decoded)))
+	base64.RawURLEncoding.Encode(canonical, decoded)
+	valid := err == nil && len(decoded) == 32 && bytes.Equal(canonical, encoded) && !allZeroBytes(decoded)
+	eraseBytes(canonical)
+	if !valid {
 		eraseBytes(decoded)
 		return nil, false
 	}

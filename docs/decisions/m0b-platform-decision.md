@@ -9,6 +9,8 @@
 - M0-A manifest SHA-256：`598406946b9c43bdc750d83ae625a4fbac56b0b3eac36285c504b75920f7c003`
 - 决策角色：IMPL 提案，AUD 只读复核，OWNER 已授权本地隔离 M1 实施
 
+> 历史记录说明：本文件记录 2026-07-26 的双人治理决定和当时 Gate 状态快照，不追溯改写。除保留仓库/旁建安全核心这一架构决定外，本文件所有 AUD/OWNER、独立证据、closure prerequisite 和“当前状态”措辞都不是新候选的规范流程；从 `docs/governance/finding-closure-ledger.md` v1.2 与 `docs/development-plan-v1.md` v1.3 形成的新候选起，由 `DEC-GOV-SOLO-001` 的分层 `SOLO_COOLOFF` 流程取代。历史批准不自动批准新模型或任何新候选。
+
 ## 1. 决策
 
 保留本仓库作为项目、来源追溯和 UI/UX 选择性复用外壳，在仓库内新建 constructor-injected 安全核心和显式 allowlist HTTP 适配层。旧 `model` 全局状态、旧 `controller`、旧 `middleware` 与旧 `router` 不作为新核心的安全边界，也不得作为授权失败后的 fallback。

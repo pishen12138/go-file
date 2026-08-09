@@ -284,6 +284,13 @@ func bindAndRetainPrivateArtifact(file *os.File, artifactID string) (*privateArt
 	return retainPrivateArtifact(file, artifactID)
 }
 
+func createAndRetainPrivateArtifact(file *os.File, artifactID string) (*privateArtifactGuard, error) {
+	if err := unix.Fsetxattr(int(file.Fd()), artifactAttributeName, []byte(artifactID), unix.XATTR_CREATE); err != nil {
+		return nil, fmt.Errorf("%w: create restored artifact identity: %v", ErrUnsafeStorage, err)
+	}
+	return retainPrivateArtifact(file, artifactID)
+}
+
 func restrictPrivateFile(file *os.File) (*os.File, error) { return file, nil }
 func lockPrivatePayload(*os.File) error                   { return nil }
 

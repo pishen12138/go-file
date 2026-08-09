@@ -149,6 +149,43 @@ func TestSessionRotationPreservesConfiguredAbsoluteDeadline(t *testing.T) {
 	}
 }
 
+func TestSessionLifetimeHistoryIsIndependentOfCurrentPolicy(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	bootstrapAdmin(t, environment)
+	idle, absolute := time.Minute, time.Hour
+	manager := managerWithSessionLifetimes(t, environment, idle, absolute)
+	credentials := loginWithManager(t, manager, "admin", testPassword)
+	environment.clock.Set(credentials.Session.CreatedAt.Add(idle / 2))
+	if _, err := manager.AuthenticateSession(context.Background(), credentials.Cookie.Value, requestAudit(SourceWeb)); err != nil {
+		t.Fatalf("AuthenticateSession() error = %v", err)
+	}
+
+	options := maintenanceOptions(environment)
+	options.SessionIdle, options.SessionAbsolute = idle, absolute
+	maintenance, err := NewMaintenance(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.Close()
+	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain(configured lifetimes) error = %v", err)
+	}
+
+	defaults, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer defaults.Close()
+	if _, err := defaults.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain(default lifetimes) error = %v", err)
+	}
+
+	tightened := managerWithSessionLifetimes(t, environment, 30*time.Second, absolute)
+	if _, err := tightened.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain(tightened lifetime after use) error = %v", err)
+	}
+}
+
 func managerWithSessionLifetimes(t *testing.T, environment testEnvironment, idle, absolute time.Duration) *Manager {
 	t.Helper()
 	db, err := sql.Open("sqlite3", environment.dsn)
@@ -163,7 +200,7 @@ func managerWithSessionLifetimes(t *testing.T, environment testEnvironment, idle
 	}
 	manager, err := New(Options{
 		DB: db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: rand.Reader,
-		PasswordHasher: hasher, Keys: environment.keys, BootstrapSecret: environment.secret,
+		PasswordHasher: hasher, Keys: environment.keys, ShareHMACKey: environment.shareKey, BootstrapSecret: environment.secret,
 		SessionIdle: idle, SessionAbsolute: absolute,
 	})
 	if err != nil {

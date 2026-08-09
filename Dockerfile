@@ -16,9 +16,10 @@ RUN test "$(/go-file --version)" = "go-file ${VERSION} (${SOURCE_REVISION})"
 
 ENV TZ=UTC
 
-RUN mkdir -p /data \
-    && chown 65532:65532 /data \
-    && chmod 0700 /data
+RUN mkdir -p /data/intake /run/secrets/gfp /run/mysql-ca \
+    && chown -R 65532:65532 /data \
+    && chmod 0700 /data /data/intake \
+    && chmod 0555 /run/secrets/gfp /run/mysql-ca
 
 USER 65532:65532
 WORKDIR /data

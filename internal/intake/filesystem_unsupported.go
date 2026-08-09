@@ -58,6 +58,9 @@ func retainPrivateArtifact(*os.File, string) (*privateArtifactGuard, error) {
 func bindAndRetainPrivateArtifact(*os.File, string) (*privateArtifactGuard, error) {
 	return nil, errUnsupportedPlatform
 }
+func createAndRetainPrivateArtifact(*os.File, string) (*privateArtifactGuard, error) {
+	return nil, errUnsupportedPlatform
+}
 func restrictPrivateFile(*os.File) (*os.File, error) { return nil, errUnsupportedPlatform }
 func lockPrivatePayload(*os.File) error              { return errUnsupportedPlatform }
 func verifyRetainedPrivateArtifact(*os.File, *privateArtifactGuard, string) error {

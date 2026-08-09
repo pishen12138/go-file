@@ -10,6 +10,8 @@
 - signoff 证据批次：`20260726T033739Z-m0-signoff`（从 closeout 字节级派生；不声称重新执行）
 - signoff 证据根：`C:\Users\Administrator\Documents\opencode\plan\_temp\audit\go-file-platform\20260726T033739Z-m0-signoff`
 
+> 历史治理说明：本文的状态词汇、"独立复核" prerequisite 和 signoff 接受条件只记录 2026-07-20 至 2026-07-26 的旧双人治理批次，不是当前新候选的规范流程。历史结论不追溯改写，也不得按单人模型直接重签；新候选始终以 `docs/development-plan-v1.md` 和 `docs/governance/finding-closure-ledger.md` 各自当前文件头版本（现为 v1.5/v1.3）的 Layer A-D `SOLO_COOLOFF` 流程为准。
+
 ## 0. 状态词汇
 
 本报告使用统一状态真值表，禁止混用 `GO`/`PASS`/`NO-GO`/`IN_PROGRESS`：

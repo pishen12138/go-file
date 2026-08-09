@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"go-file/internal/migrate"
@@ -42,7 +43,10 @@ func finishActorValidation(tx *sql.Tx, err, terminalResult error) error {
 }
 
 func (m *Manager) validateActorTx(ctx context.Context, tx *sql.Tx, actor Actor, requirements actorRequirements) (validatedActor, error) {
-	if err := m.verifyAuditPresence(ctx, tx); err != nil {
+	if err := m.lockOnlineAuthorityTx(ctx, tx); err != nil {
+		return validatedActor{}, err
+	}
+	if _, err := m.verifyAuditChainTx(ctx, tx, false); err != nil {
 		return validatedActor{}, err
 	}
 	if !m.actorProofValid(actor) {
@@ -87,6 +91,10 @@ func (m *Manager) validateSessionActorTx(ctx context.Context, tx *sql.Tx, actor 
 		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
 			return validatedActor{}, ErrUnauthenticated
 		}
+		metadata := AuditMetadata{RequestID: actor.requestID, Source: actor.source}
+		if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &userID, AuthMethod: AuthMethodSession, Metadata: metadata, Event: auditEvent{TargetType: "session", TargetID: fmt.Sprint(actor.credentialID), Action: "session.expire", Result: "success", Reason: "credential_expired", Before: map[string]interface{}{"revoked": false}, After: map[string]interface{}{"revoked": true}}}); err != nil {
+			return validatedActor{}, err
+		}
 		return validatedActor{}, &terminalActorError{}
 	}
 	if requirements.admin && role != RoleAdmin {
@@ -123,6 +131,10 @@ func (m *Manager) validateTokenActorTx(ctx context.Context, tx *sql.Tx, actor Ac
 		}
 		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
 			return validatedActor{}, ErrUnauthenticated
+		}
+		metadata := AuditMetadata{RequestID: actor.requestID, Source: actor.source}
+		if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &userID, AuthMethod: AuthMethodAPIToken, Metadata: metadata, Event: auditEvent{TargetType: "api_token", TargetID: fmt.Sprint(actor.credentialID), Action: "token.expire", Result: "success", Reason: "credential_expired", Before: map[string]interface{}{"revoked": false}, After: map[string]interface{}{"revoked": true}}}); err != nil {
+			return validatedActor{}, err
 		}
 		return validatedActor{}, &terminalActorError{}
 	}

@@ -62,7 +62,8 @@ func (m *Manager) CreateUser(ctx context.Context, actor Actor, request CreateUse
 		return User{}, ErrInternal
 	}
 	user := User{ID: userID, Username: request.Username, Role: RoleUser, Status: UserStatusActive, AuthVersion: 1, CreatedAt: now, UpdatedAt: now}
-	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(userID), Action: "user.create", Result: "success", Reason: "ordinary_user_created", After: map[string]interface{}{"auth_version": int64(1), "reset_required": false, "role": RoleUser, "status": UserStatusActive, "username": request.Username}}}); err != nil {
+	projection := userAuthorityProjection{ID: userID, Username: request.Username, PasswordHash: []byte(encoded), Role: RoleUser, Status: UserStatusActive, AuthVersion: 1, CreatedAt: now.UnixMicro(), UpdatedAt: now.UnixMicro()}
+	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(userID), Action: "user.create", Result: "success", Reason: "ordinary_user_created", After: m.userAuthorityAuditState(projection)}}); err != nil {
 		return User{}, err
 	}
 	if err := commit(tx); err != nil {
@@ -138,18 +139,21 @@ func (m *Manager) ChangePassword(ctx context.Context, actor Actor, request Chang
 	if err != nil {
 		return SessionCredentials{}, finishActorValidation(tx, err, ErrUnauthenticated)
 	}
-	var status string
-	var oldAuth, created, absolute int64
-	if err := tx.QueryRowContext(ctx, `SELECT u.status, u.auth_version, s.created_at, s.absolute_expires_at FROM m1_users u JOIN m1_sessions s ON s.id = ? AND s.user_id = u.id WHERE u.id = ?`, actor.credentialID, validated.UserID).Scan(&status, &oldAuth, &created, &absolute); err != nil {
+	before, err := readUserAuthorityProjection(ctx, tx, validated.UserID)
+	if err != nil {
+		return SessionCredentials{}, err
+	}
+	var created, absolute int64
+	if err := tx.QueryRowContext(ctx, `SELECT created_at, absolute_expires_at FROM m1_sessions WHERE id = ? AND user_id = ?`, actor.credentialID, validated.UserID).Scan(&created, &absolute); err != nil {
 		return SessionCredentials{}, ErrInternal
 	}
-	if oldAuth != validated.AuthVersion || !now.Before(fromMicros(absolute)) {
+	if before.AuthVersion != validated.AuthVersion || !now.Before(fromMicros(absolute)) {
 		return SessionCredentials{}, ErrUnauthenticated
 	}
-	if oldAuth == int64(^uint64(0)>>1) {
+	if before.AuthVersion == int64(^uint64(0)>>1) {
 		return SessionCredentials{}, ErrInternal
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE m1_users SET password_hash = ?, reset_required = '0', auth_version = auth_version + 1, updated_at = ? WHERE id = ? AND auth_version = ?`, []byte(encoded), now.UnixMicro(), validated.UserID, oldAuth)
+	result, err := tx.ExecContext(ctx, `UPDATE m1_users SET password_hash = ?, reset_required = '0', auth_version = auth_version + 1, updated_at = ? WHERE id = ? AND auth_version = ?`, []byte(encoded), now.UnixMicro(), validated.UserID, before.AuthVersion)
 	if err != nil {
 		return SessionCredentials{}, ErrInternal
 	}
@@ -159,15 +163,23 @@ func (m *Manager) ChangePassword(ctx context.Context, actor Actor, request Chang
 	if err := m.revokeCredentialsTx(ctx, tx, now.UnixMicro(), validated.UserID); err != nil {
 		return SessionCredentials{}, err
 	}
-	user := User{ID: validated.UserID, Username: validated.Username, Role: validated.Role, Status: status, AuthVersion: oldAuth + 1}
+	afterUser, err := readUserAuthorityProjection(ctx, tx, validated.UserID)
+	if err != nil {
+		return SessionCredentials{}, err
+	}
+	user := User{ID: validated.UserID, Username: validated.Username, Role: validated.Role, Status: afterUser.Status, AuthVersion: afterUser.AuthVersion}
 	credentials, err := m.insertAuthenticatedSessionTx(ctx, tx, now, fromMicros(created), fromMicros(absolute), user, raw, lookup, secret, csrf)
 	if err != nil {
 		return SessionCredentials{}, err
 	}
-	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(validated.UserID), Action: "user.password.change", Result: "success", Reason: "password_changed_credentials_revoked", Before: map[string]interface{}{"auth_version": oldAuth, "status": status, "username": validated.Username}, After: map[string]interface{}{"auth_version": oldAuth + 1, "reset_required": false, "status": status, "username": validated.Username}}}); err != nil {
+	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(validated.UserID), Action: "user.password.change", Result: "success", Reason: "password_changed_credentials_revoked", Before: m.userAuthorityAuditState(before), After: m.userAuthorityAuditState(afterUser)}}); err != nil {
 		return SessionCredentials{}, err
 	}
-	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: AuthMethodSession, Metadata: metadata, Event: auditEvent{TargetType: "session", TargetID: fmt.Sprint(credentials.Session.SessionID), Action: "session.rotate", Result: "success", Reason: "session_credential_rotated", Before: map[string]interface{}{"session_id": actor.credentialID}, After: map[string]interface{}{"session_id": credentials.Session.SessionID}}}); err != nil {
+	after, err := m.sessionCredentialAuditAfter(ctx, tx, credentials.Session.SessionID, map[string]interface{}{"session_id": credentials.Session.SessionID})
+	if err != nil {
+		return SessionCredentials{}, err
+	}
+	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: AuthMethodSession, Metadata: metadata, Event: auditEvent{TargetType: "session", TargetID: fmt.Sprint(credentials.Session.SessionID), Action: "session.reissue", Result: "success", Reason: "session_credential_reissued", Before: map[string]interface{}{"session_id": actor.credentialID}, After: after}}); err != nil {
 		return SessionCredentials{}, err
 	}
 	if err := commit(tx); err != nil {
@@ -214,11 +226,16 @@ func (m *Manager) ResetPassword(ctx context.Context, actor Actor, request ResetU
 	if err != nil {
 		return finishActorValidation(tx, err, ErrUnauthenticated)
 	}
-	var username, status string
-	var reset, oldAuth int64
-	if err := tx.QueryRowContext(ctx, `SELECT username, status, reset_required, auth_version FROM m1_users WHERE id = ?`, request.UserID).Scan(&username, &status, &reset, &oldAuth); err == sql.ErrNoRows {
-		return ErrNotFound
-	} else if err != nil || oldAuth == int64(^uint64(0)>>1) {
+	before, projectionErr := readUserAuthorityProjection(ctx, tx, request.UserID)
+	if projectionErr != nil {
+		var exists int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_users WHERE id = ?`, request.UserID).Scan(&exists); err == nil && exists == 0 {
+			return ErrNotFound
+		}
+		return projectionErr
+	}
+	oldAuth := before.AuthVersion
+	if oldAuth == int64(^uint64(0)>>1) {
 		return ErrInternal
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE m1_users SET password_hash = ?, reset_required = '0', auth_version = auth_version + 1, updated_at = ? WHERE id = ? AND auth_version = ?`, []byte(encoded), now.UnixMicro(), request.UserID, oldAuth)
@@ -231,7 +248,11 @@ func (m *Manager) ResetPassword(ctx context.Context, actor Actor, request ResetU
 	if err := m.revokeCredentialsTx(ctx, tx, now.UnixMicro(), request.UserID); err != nil {
 		return err
 	}
-	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(request.UserID), Action: "user.password.reset", Result: "success", Reason: "administrator_reset_password", Before: map[string]interface{}{"auth_version": oldAuth, "reset_required": reset == 1, "status": status, "username": username}, After: map[string]interface{}{"auth_version": oldAuth + 1, "reset_required": false, "status": status, "username": username}}}); err != nil {
+	after, err := readUserAuthorityProjection(ctx, tx, request.UserID)
+	if err != nil {
+		return err
+	}
+	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(request.UserID), Action: "user.password.reset", Result: "success", Reason: "administrator_reset_password", Before: m.userAuthorityAuditState(before), After: m.userAuthorityAuditState(after)}}); err != nil {
 		return err
 	}
 	return commit(tx)
@@ -318,17 +339,19 @@ func (m *Manager) mutateUserCredentials(ctx context.Context, actor Actor, reques
 	if !adminOnly && request.UserID != validated.UserID && validated.Role != "admin" {
 		return SessionCredentials{}, ErrPermissionDenied
 	}
-	var username, role, status string
-	var reset, authVersion int64
-	if err := tx.QueryRowContext(ctx, `SELECT username, role, status, reset_required, auth_version FROM m1_users WHERE id = ?`, request.UserID).Scan(&username, &role, &status, &reset, &authVersion); err == sql.ErrNoRows {
-		return SessionCredentials{}, ErrNotFound
-	} else if err != nil {
-		return SessionCredentials{}, ErrInternal
+	before, projectionErr := readUserAuthorityProjection(ctx, tx, request.UserID)
+	if projectionErr != nil {
+		var exists int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_users WHERE id = ?`, request.UserID).Scan(&exists); err == nil && exists == 0 {
+			return SessionCredentials{}, ErrNotFound
+		}
+		return SessionCredentials{}, projectionErr
 	}
+	username, role, status, reset, authVersion := before.Username, before.Role, before.Status, before.ResetRequired, before.AuthVersion
 	if authVersion == int64(^uint64(0)>>1) {
 		return SessionCredentials{}, ErrInternal
 	}
-	if (field == "status" && status == value) || (field == "role" && role == value) || (field == "reset_required" && reset == 1) {
+	if (field == "status" && status == value) || (field == "role" && role == value) || (field == "reset_required" && reset) {
 		return SessionCredentials{}, ErrNoChange
 	}
 	if field == "status" {
@@ -377,17 +400,11 @@ func (m *Manager) mutateUserCredentials(ctx context.Context, actor Actor, reques
 	if err := m.revokeCredentialsTx(ctx, tx, now.UnixMicro(), request.UserID); err != nil {
 		return SessionCredentials{}, err
 	}
-	before := map[string]interface{}{"auth_version": authVersion, "reset_required": reset == 1, "role": role, "status": status, "username": username}
-	after := map[string]interface{}{"auth_version": authVersion + 1, "reset_required": reset == 1, "role": role, "status": status, "username": username}
-	switch field {
-	case "status":
-		after["status"] = value
-	case "role":
-		after["role"] = value
-	case "reset_required":
-		after["reset_required"] = true
+	after, err := readUserAuthorityProjection(ctx, tx, request.UserID)
+	if err != nil {
+		return SessionCredentials{}, err
 	}
-	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(request.UserID), Action: action, Result: "success", Reason: reason, Before: before, After: after}}); err != nil {
+	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(request.UserID), Action: action, Result: "success", Reason: reason, Before: m.userAuthorityAuditState(before), After: m.userAuthorityAuditState(after)}}); err != nil {
 		return SessionCredentials{}, err
 	}
 	var replacement SessionCredentials
@@ -396,12 +413,16 @@ func (m *Manager) mutateUserCredentials(ctx context.Context, actor Actor, reques
 		if err := tx.QueryRowContext(ctx, `SELECT created_at, absolute_expires_at FROM m1_sessions WHERE id = ?`, actor.credentialID).Scan(&created, &absolute); err != nil || !now.Before(fromMicros(absolute)) {
 			return SessionCredentials{}, ErrUnauthenticated
 		}
-		user := User{ID: request.UserID, Username: username, Role: value, Status: status, ResetRequired: reset == 1, AuthVersion: authVersion + 1}
+		user := User{ID: request.UserID, Username: username, Role: value, Status: status, ResetRequired: reset, AuthVersion: authVersion + 1}
 		replacement, err = m.insertAuthenticatedSessionTx(ctx, tx, now, fromMicros(created), fromMicros(absolute), user, raw, lookup, secret, csrf)
 		if err != nil {
 			return SessionCredentials{}, err
 		}
-		if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: AuthMethodSession, Metadata: metadata, Event: auditEvent{TargetType: "session", TargetID: fmt.Sprint(replacement.Session.SessionID), Action: "session.rotate", Result: "success", Reason: "session_credential_rotated", Before: map[string]interface{}{"session_id": actor.credentialID}, After: map[string]interface{}{"session_id": replacement.Session.SessionID}}}); err != nil {
+		after, err := m.sessionCredentialAuditAfter(ctx, tx, replacement.Session.SessionID, map[string]interface{}{"session_id": replacement.Session.SessionID})
+		if err != nil {
+			return SessionCredentials{}, err
+		}
+		if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: AuthMethodSession, Metadata: metadata, Event: auditEvent{TargetType: "session", TargetID: fmt.Sprint(replacement.Session.SessionID), Action: "session.reissue", Result: "success", Reason: "session_credential_reissued", Before: map[string]interface{}{"session_id": actor.credentialID}, After: after}}); err != nil {
 			return SessionCredentials{}, err
 		}
 	}

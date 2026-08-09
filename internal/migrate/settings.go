@@ -64,13 +64,13 @@ func verifyDatabaseSettingsConn(ctx context.Context, conn *sql.Conn, dialect Dia
 		return nil
 
 	case MySQL:
-		var version, versionComment, sqlMode, timeZone, doublewrite, compileOS string
+		var version, versionComment, sqlMode, timeZone, doublewrite, compileOS, eventScheduler string
 		var flushMethod sql.NullString
 		var charsetClient, charsetConnection, charsetResults, collationConnection string
-		var foreignKeyChecks, autocommit, flushLog, logBin, syncBinlog int
+		var foreignKeyChecks, autocommit, flushLog, logBin, syncBinlog, secureTransport int
 		if err := conn.QueryRowContext(ctx,
-			`SELECT VERSION(), @@version_comment, @@SESSION.sql_mode, @@SESSION.foreign_key_checks, @@SESSION.autocommit, @@SESSION.time_zone, @@character_set_client, @@character_set_connection, @@character_set_results, @@collation_connection, @@GLOBAL.innodb_flush_log_at_trx_commit, @@GLOBAL.log_bin, @@GLOBAL.sync_binlog, @@GLOBAL.innodb_doublewrite, @@GLOBAL.innodb_flush_method, @@version_compile_os`,
-		).Scan(&version, &versionComment, &sqlMode, &foreignKeyChecks, &autocommit, &timeZone, &charsetClient, &charsetConnection, &charsetResults, &collationConnection, &flushLog, &logBin, &syncBinlog, &doublewrite, &flushMethod, &compileOS); err != nil {
+			`SELECT VERSION(), @@version_comment, @@SESSION.sql_mode, @@SESSION.foreign_key_checks, @@SESSION.autocommit, @@SESSION.time_zone, @@character_set_client, @@character_set_connection, @@character_set_results, @@collation_connection, @@GLOBAL.innodb_flush_log_at_trx_commit, @@GLOBAL.log_bin, @@GLOBAL.sync_binlog, @@GLOBAL.innodb_doublewrite, @@GLOBAL.innodb_flush_method, @@version_compile_os, @@GLOBAL.event_scheduler, @@GLOBAL.require_secure_transport`,
+		).Scan(&version, &versionComment, &sqlMode, &foreignKeyChecks, &autocommit, &timeZone, &charsetClient, &charsetConnection, &charsetResults, &collationConnection, &flushLog, &logBin, &syncBinlog, &doublewrite, &flushMethod, &compileOS, &eventScheduler, &secureTransport); err != nil {
 			return &DatabaseSettingsError{
 				Dialect: MySQL, Setting: "session semantics", Expected: "MySQL 5.7.x, 8.x, or 9.x; strict SQL mode; foreign_key_checks=1; autocommit=1", Actual: "unavailable", Cause: err,
 			}
@@ -122,6 +122,16 @@ func verifyDatabaseSettingsConn(ctx context.Context, conn *sql.Conn, dialect Dia
 		if !RecoverableMySQLDoublewrite(doublewrite) {
 			return &DatabaseSettingsError{
 				Dialect: MySQL, Setting: "@@GLOBAL.innodb_doublewrite", Expected: "ON or DETECT_AND_RECOVER", Actual: doublewrite,
+			}
+		}
+		if !strings.EqualFold(eventScheduler, "DISABLED") {
+			return &DatabaseSettingsError{
+				Dialect: MySQL, Setting: "@@GLOBAL.event_scheduler", Expected: "DISABLED", Actual: eventScheduler,
+			}
+		}
+		if secureTransport != 1 {
+			return &DatabaseSettingsError{
+				Dialect: MySQL, Setting: "@@GLOBAL.require_secure_transport", Expected: "1", Actual: strconv.Itoa(secureTransport),
 			}
 		}
 		if flushMethod.Valid && !RecoverableMySQLFlushMethod(flushMethod.String, compileOS) || !flushMethod.Valid && !RecoverableMySQLDefaultFlushMethod(compatibility) {

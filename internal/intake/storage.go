@@ -3,9 +3,11 @@ package intake
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // privateDirectory retains the directory identity used for private artifact
@@ -28,6 +30,15 @@ type privateFileIdentity struct {
 
 type privateArtifactGuard struct {
 	file *os.File
+}
+
+type verifiedBlob struct {
+	file     *os.File
+	guard    *privateArtifactGuard
+	size     int64
+	close    sync.Once
+	closeErr error
+	unlock   func()
 }
 
 const removalSuffix = ".removing"
@@ -67,6 +78,43 @@ func closeVerifiedPrivateFile(file *os.File, guard *privateArtifactGuard) error 
 	}
 	return err
 }
+
+func (blob *verifiedBlob) Read(data []byte) (int, error) {
+	if blob == nil || blob.file == nil {
+		return 0, os.ErrClosed
+	}
+	read, err := blob.file.Read(data)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return read, fmt.Errorf("%w: read verified blob", ErrVerification)
+	}
+	return read, err
+}
+
+func (blob *verifiedBlob) Size() int64 {
+	if blob == nil {
+		return 0
+	}
+	return blob.size
+}
+
+func (blob *verifiedBlob) Close() error {
+	if blob == nil {
+		return nil
+	}
+	blob.close.Do(func() {
+		if err := closeVerifiedPrivateFile(blob.file, blob.guard); err != nil {
+			blob.closeErr = fmt.Errorf("%w: close verified blob", ErrVerification)
+		}
+		if blob.unlock != nil {
+			blob.unlock()
+			blob.unlock = nil
+		}
+	})
+	return blob.closeErr
+}
+
+var _ io.ReadCloser = (*verifiedBlob)(nil)
+var _ VerifiedBlob = (*verifiedBlob)(nil)
 
 func validatePrivateEntryName(name string) error {
 	if name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || strings.IndexByte(name, 0) >= 0 {

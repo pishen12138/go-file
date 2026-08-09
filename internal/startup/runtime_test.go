@@ -3,11 +3,17 @@ package startup
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -21,7 +27,9 @@ import (
 
 	"go-file/internal/authn"
 	"go-file/internal/httpsecurity"
+	"go-file/internal/intake"
 	"go-file/internal/migrate"
+	"go-file/internal/password"
 )
 
 func TestBuildSQLiteListensOnlyAfterSafetyGates(t *testing.T) {
@@ -39,7 +47,7 @@ func TestBuildSQLiteListensOnlyAfterSafetyGates(t *testing.T) {
 
 	runtime, err := build(context.Background(), config, dependencies, "linux")
 	if err != nil {
-		t.Fatalf("Build() error = %v", err)
+		t.Fatalf("Build() error = %v (cause %v)", err, errors.Unwrap(err))
 	}
 	if listenCalls != 1 {
 		t.Fatalf("Listen calls = %d, want 1", listenCalls)
@@ -95,6 +103,15 @@ func TestBuildPreListenFailuresNeverListen(t *testing.T) {
 		{name: "session idle above absolute", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
 			config.SessionIdle = time.Minute
 			config.SessionAbsolute = 30 * time.Second
+		}},
+		{name: "share HMAC zero", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
+			config.ShareHMACKey = make([]byte, 32)
+		}},
+		{name: "share HMAC reuses auth key", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
+			config.ShareHMACKey = append([]byte(nil), config.Keys.Sessions.Material...)
+		}},
+		{name: "share HMAC reuses bootstrap", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
+			config.ShareHMACKey = append([]byte(nil), config.BootstrapSecret...)
 		}},
 		{name: "dirty migration", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
 			db := migratedDatabase(t, config.DatabaseSource)
@@ -218,6 +235,344 @@ func TestBuildDoesNotMutateCallerSecret(t *testing.T) {
 	}
 }
 
+func TestBuildVerifiesInstalledAuditBeforeTighteningSessions(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	dependencies.Listen = func(string, string) (net.Listener, error) { return newBlockingListener(), nil }
+	first, err := build(context.Background(), config, dependencies, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedSecret := base64.RawURLEncoding.EncodeToString(config.BootstrapSecret)
+	body := strings.NewReader(`{"username":"admin","password":"correct horse battery staple","bootstrap_secret":"` + encodedSecret + `"}`)
+	request := trustedProxyRequest(http.MethodPost, "/bootstrap")
+	request.Body = io.NopCloser(body)
+	request.ContentLength = int64(body.Len())
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Length", fmt.Sprint(body.Len()))
+	response := httptest.NewRecorder()
+	first.Server.Handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		_ = first.Close()
+		t.Fatalf("bootstrap status/body = %d/%q", response.Code, response.Body.String())
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := openPreparedDatabase(t, config.DatabaseSource)
+	now := dependencies.Clock().UnixMicro()
+	idle := dependencies.Clock().Add(6 * time.Hour).UnixMicro()
+	absolute := dependencies.Clock().Add(12 * time.Hour).UnixMicro()
+	if _, err := db.Exec(`INSERT INTO m1_sessions (lookup_id, secret_hmac, csrf_hmac, user_id, idle_expires_at, absolute_expires_at, last_seen_at, revoked_at, auth_version, global_epoch, created_at) VALUES (?, ?, ?, 1, ?, ?, ?, NULL, 1, 0, ?)`, bytes.Repeat([]byte{0x71}, 16), bytes.Repeat([]byte{0x72}, 32), bytes.Repeat([]byte{0x73}, 32), idle, absolute, now, now); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE m1_audit_events SET reason = 'tampered' WHERE event_id = 1`); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config.BootstrapSecret = nil
+	config.SessionIdle = time.Minute
+	config.SessionAbsolute = time.Hour
+	listenCalls := 0
+	dependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return newBlockingListener(), nil
+	}
+	if runtime, err := build(context.Background(), config, dependencies, "linux"); runtime != nil || !errors.Is(err, authn.ErrAuditIntegrity) || listenCalls != 0 {
+		if runtime != nil {
+			_ = runtime.Close()
+		}
+		t.Fatalf("Build(corrupt installed audit) = %v, %v; listener calls=%d", runtime, err, listenCalls)
+	}
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	defer db.Close()
+	var storedIdle, storedAbsolute int64
+	if err := db.QueryRow(`SELECT idle_expires_at, absolute_expires_at FROM m1_sessions WHERE user_id = 1`).Scan(&storedIdle, &storedAbsolute); err != nil {
+		t.Fatal(err)
+	}
+	if storedIdle != idle || storedAbsolute != absolute {
+		t.Fatalf("corrupt startup changed session deadlines to %d/%d, want %d/%d", storedIdle, storedAbsolute, idle, absolute)
+	}
+}
+
+func TestBuildAuthenticatesInstalledAuditBeforePendingMigrations(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	db := createInstalledV1Database(t, config, dependencies)
+	created := dependencies.Clock().UnixMicro()
+	if _, err := db.Exec(`INSERT INTO m1_api_tokens (lookup_id, secret_hmac, key_id, user_id, auth_version, name, scopes, expires_at, revoked_at, last_used_at, created_at) VALUES (?, ?, 'startup-token', 1, 1, 'legacy', 'read', NULL, NULL, NULL, ?)`, bytes.Repeat([]byte{0x81}, 16), bytes.Repeat([]byte{0x82}, 32), created); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE m1_audit_events SET reason = 'tampered' WHERE event_id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	config.BootstrapSecret = nil
+	listenCalls := 0
+	dependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return newBlockingListener(), nil
+	}
+	if runtime, err := build(context.Background(), config, dependencies, "linux"); runtime != nil || !errors.Is(err, authn.ErrAuditIntegrity) || listenCalls != 0 {
+		if runtime != nil {
+			_ = runtime.Close()
+		}
+		t.Fatalf("Build(v1 corrupt audit) = %v, %v; listener calls=%d", runtime, err, listenCalls)
+	}
+
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	defer db.Close()
+	var migrations int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil || migrations != 1 {
+		t.Fatalf("migration rows = %d, %v; want 1", migrations, err)
+	}
+	var expiresAt, revokedAt sql.NullInt64
+	if err := db.QueryRow(`SELECT expires_at, revoked_at FROM m1_api_tokens WHERE name = 'legacy'`).Scan(&expiresAt, &revokedAt); err != nil || expiresAt.Valid || revokedAt.Valid {
+		t.Fatalf("legacy token expiry/revocation = %v/%v, %v; want NULL/NULL", expiresAt, revokedAt, err)
+	}
+	if sqliteColumnExists(t, db, "m1_upload_intakes", "artifact_expected") || startupTableExists(t, db, "m2_resources") || startupTableExists(t, db, "m2_resource_shares") {
+		t.Fatal("corrupt pre-migration audit allowed pending schema mutation")
+	}
+}
+
+func TestBuildUpgradesAuthenticatedV1Installation(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	db := createInstalledV1Database(t, config, dependencies)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config.BootstrapSecret = nil
+	listener := newBlockingListener()
+	dependencies.Listen = func(string, string) (net.Listener, error) { return listener, nil }
+	runtime, err := build(context.Background(), config, dependencies, "linux")
+	if err != nil {
+		t.Fatalf("Build(authenticated v1) error = %v", err)
+	}
+	if err := runtime.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	defer db.Close()
+	var migrations int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil || migrations != int64(len(migrate.Catalog())) {
+		t.Fatalf("migration rows = %d, %v; want %d", migrations, err, len(migrate.Catalog()))
+	}
+	if !sqliteColumnExists(t, db, "m1_upload_intakes", "artifact_expected") || !startupTableExists(t, db, "m2_resources") || !startupTableExists(t, db, "m2_resource_shares") {
+		t.Fatal("authenticated v1 installation was not fully upgraded")
+	}
+}
+
+func TestBuildRejectsWrongAuthorityKeyBeforePendingMigrations(t *testing.T) {
+	for _, test := range startupAuthorityKeyMutations() {
+		t.Run(test.name, func(t *testing.T) {
+			config := validStartupConfig(t, ProxyMode)
+			dependencies := testDependencies()
+			db := createInstalledV1Database(t, config, dependencies)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			config.BootstrapSecret = nil
+			test.mutate(&config)
+			listenCalls := 0
+			dependencies.Listen = func(string, string) (net.Listener, error) {
+				listenCalls++
+				return newBlockingListener(), nil
+			}
+			if runtime, err := build(context.Background(), config, dependencies, "linux"); runtime != nil || !errors.Is(err, authn.ErrAuditIntegrity) || listenCalls != 0 {
+				if runtime != nil {
+					_ = runtime.Close()
+				}
+				t.Fatalf("Build(v1 wrong authority key) = %v, %v; listener calls=%d", runtime, err, listenCalls)
+			}
+			db = openPreparedDatabase(t, config.DatabaseSource)
+			defer db.Close()
+			var migrations int64
+			if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil || migrations != 1 {
+				t.Fatalf("migration rows after wrong authority key = %d, %v; want 1", migrations, err)
+			}
+			if sqliteColumnExists(t, db, "m1_upload_intakes", "artifact_expected") || startupTableExists(t, db, "m2_resources") {
+				t.Fatal("wrong authority key allowed pending migration mutation")
+			}
+		})
+	}
+}
+
+func TestBuildRejectsV1SchemaDriftBeforePendingMigrations(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	db := createInstalledV1Database(t, config, dependencies)
+	created := dependencies.Clock().UnixMicro()
+	if _, err := db.Exec(`INSERT INTO m1_api_tokens (lookup_id, secret_hmac, key_id, user_id, auth_version, name, scopes, expires_at, revoked_at, last_used_at, created_at) VALUES (?, ?, 'startup-token', 1, 1, 'legacy', 'read', NULL, NULL, NULL, ?)`, bytes.Repeat([]byte{0x83}, 16), bytes.Repeat([]byte{0x84}, 32), created); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP INDEX m1_sessions_expiry_idx`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	config.BootstrapSecret = nil
+	listenCalls := 0
+	dependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return newBlockingListener(), nil
+	}
+	if runtime, err := build(context.Background(), config, dependencies, "linux"); runtime != nil || !errors.Is(err, migrate.ErrSchemaDrift) || listenCalls != 0 {
+		if runtime != nil {
+			_ = runtime.Close()
+		}
+		t.Fatalf("Build(v1 schema drift) = %v, %v; listener calls=%d", runtime, err, listenCalls)
+	}
+
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	defer db.Close()
+	var migrations int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil || migrations != 1 {
+		t.Fatalf("migration rows after schema drift = %d, %v; want 1", migrations, err)
+	}
+	var expiresAt, revokedAt sql.NullInt64
+	if err := db.QueryRow(`SELECT expires_at, revoked_at FROM m1_api_tokens WHERE name = 'legacy'`).Scan(&expiresAt, &revokedAt); err != nil || expiresAt.Valid || revokedAt.Valid {
+		t.Fatalf("legacy token expiry/revocation = %v/%v, %v; want NULL/NULL", expiresAt, revokedAt, err)
+	}
+	if sqliteColumnExists(t, db, "m1_upload_intakes", "artifact_expected") || startupTableExists(t, db, "m2_resources") || startupTableExists(t, db, "m2_resource_shares") {
+		t.Fatal("schema drift allowed pending migration mutation")
+	}
+}
+
+func TestBuildRejectsShareProjectionTamperingBeforeListening(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	dependencies.Listen = func(string, string) (net.Listener, error) { return newBlockingListener(), nil }
+	first, err := build(context.Background(), config, dependencies, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedSecret := base64.RawURLEncoding.EncodeToString(config.BootstrapSecret)
+	body := strings.NewReader(`{"username":"admin","password":"correct horse battery staple","bootstrap_secret":"` + encodedSecret + `"}`)
+	request := trustedProxyRequest(http.MethodPost, "/bootstrap")
+	request.Body = io.NopCloser(body)
+	request.ContentLength = int64(body.Len())
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Length", fmt.Sprint(body.Len()))
+	response := httptest.NewRecorder()
+	first.Server.Handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		_ = first.Close()
+		t.Fatalf("bootstrap status/body = %d/%q", response.Code, response.Body.String())
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db := openPreparedDatabase(t, config.DatabaseSource)
+	hasher, err := password.New(password.Options{Rand: rand.Reader})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	manager, err := authn.New(authn.Options{
+		DB: db, Dialect: migrate.SQLite, Clock: dependencies.Clock, Random: rand.Reader, PasswordHasher: hasher,
+		Keys: config.Keys, ShareHMACKey: config.ShareHMACKey, SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	audit := authn.AuditMetadata{RequestID: "0123456789abcdef0123456789abcdef", Source: authn.SourceWeb}
+	preauth, err := manager.BeginLogin(context.Background(), audit)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	session, err := manager.Login(context.Background(), authn.LoginRequest{Username: "admin", Password: []byte("correct horse battery staple"), PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: audit})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	bound, err := manager.BindActor(context.Background(), session.Session.Actor, audit)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	service, err := intake.New(config.IntakeRoot, manager.IntakeStore(), sufficientTestCapacity(), manager.IntakeAudit(), rand.Reader, intake.Options{MaxFileSize: config.MaxUploadBytes})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	payload := []byte("startup share projection")
+	size := int64(len(payload))
+	upload, err := service.Upload(context.Background(), intake.Request{Principal: bound, OriginalFilename: "startup-share.bin", DeclaredMIME: "application/octet-stream", ExpectedSize: &size, Payload: bytes.NewReader(payload)})
+	if err != nil {
+		_ = service.Close()
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	share, err := manager.CreateShare(context.Background(), session.Session.Actor, upload.ResourceID, nil, audit)
+	if err != nil {
+		_ = service.Close()
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := service.Close(); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE m2_resource_shares SET token_hmac = ? WHERE id = ?`, bytes.Repeat([]byte{0x7b}, 32), share.Metadata.ID); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	config.BootstrapSecret = nil
+	listenCalls := 0
+	dependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return newBlockingListener(), nil
+	}
+	if runtime, err := build(context.Background(), config, dependencies, "linux"); runtime != nil || !errors.Is(err, authn.ErrAuditIntegrity) || listenCalls != 0 {
+		if runtime != nil {
+			_ = runtime.Close()
+		}
+		t.Fatalf("Build(tampered Share projection) = %v, %v; listener calls=%d", runtime, err, listenCalls)
+	}
+}
+
+func TestBuildRejectsUserAuthorityTamperingBeforeListening(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	db := createInstalledCurrentDatabase(t, config, dependencies)
+	if _, err := db.Exec(`UPDATE m1_users SET password_hash = ? WHERE username = 'admin'`, []byte("tampered-verifier")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config.BootstrapSecret = nil
+	listenCalls := 0
+	dependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return newBlockingListener(), nil
+	}
+	runtime, err := build(context.Background(), config, dependencies, "linux")
+	if runtime != nil {
+		_ = runtime.Close()
+	}
+	if runtime != nil || !errors.Is(err, authn.ErrAuditIntegrity) || listenCalls != 0 {
+		t.Fatalf("Build(tampered user authority) = %v, %v; listener calls=%d", runtime, err, listenCalls)
+	}
+}
+
 func TestBuildDatabaseLeaseExcludesSecondRuntimeAndReleasesOnClose(t *testing.T) {
 	config := validStartupConfig(t, ProxyMode)
 	firstDependencies := testDependencies()
@@ -300,7 +655,347 @@ func TestBuildInstalledReentryRejectsSecretAndSucceedsWithoutIt(t *testing.T) {
 	}
 }
 
-func TestBuildRestartsAfterVerifiedPreinstallDenial(t *testing.T) {
+func TestRestoreRebindOperatorNeverListensAndLeavesNormalStartupValid(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	dependencies.Listen = func(string, string) (net.Listener, error) { return newBlockingListener(), nil }
+	first, err := build(context.Background(), config, dependencies, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedSecret := base64.RawURLEncoding.EncodeToString(config.BootstrapSecret)
+	body := strings.NewReader(`{"username":"admin","password":"correct horse battery staple","bootstrap_secret":"` + encodedSecret + `"}`)
+	request := trustedProxyRequest(http.MethodPost, "/bootstrap")
+	request.Body = io.NopCloser(body)
+	request.ContentLength = int64(body.Len())
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Length", fmt.Sprint(body.Len()))
+	response := httptest.NewRecorder()
+	first.Server.Handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		_ = first.Close()
+		t.Fatalf("bootstrap status/body = %d/%q", response.Code, response.Body.String())
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config.BootstrapSecret = nil
+	listenCalls := 0
+	operatorDependencies := testDependencies()
+	operatorDependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return nil, errors.New("operator must not listen")
+	}
+	if err := runRestoreRebind(context.Background(), config, operatorDependencies, "linux"); err != nil {
+		t.Fatalf("runRestoreRebind() error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	if listenCalls != 0 {
+		t.Fatalf("operator listener calls = %d, want 0", listenCalls)
+	}
+
+	restartedDependencies := testDependencies()
+	restartedDependencies.Listen = func(string, string) (net.Listener, error) { return newBlockingListener(), nil }
+	restarted, err := build(context.Background(), config, restartedDependencies, "linux")
+	if err != nil {
+		t.Fatalf("normal startup after restore rebind error = %v", err)
+	}
+	if err := restarted.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreRebindRejectsWrongAuthorityKeyBeforeMutation(t *testing.T) {
+	for _, test := range startupAuthorityKeyMutations() {
+		t.Run(test.name, func(t *testing.T) {
+			config := validStartupConfig(t, ProxyMode)
+			dependencies := testDependencies()
+			db := createInstalledCurrentDatabase(t, config, dependencies)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			config.BootstrapSecret = nil
+			test.mutate(&config)
+			listenCalls := 0
+			dependencies.Listen = func(string, string) (net.Listener, error) {
+				listenCalls++
+				return nil, errors.New("operator must not listen")
+			}
+			err := runRestoreRebind(context.Background(), config, dependencies, "linux")
+			if !errors.Is(err, authn.ErrAuditIntegrity) || listenCalls != 0 {
+				t.Fatalf("runRestoreRebind(wrong authority key) error = %v (cause %v); listener calls=%d", err, errors.Unwrap(err), listenCalls)
+			}
+			db = openPreparedDatabase(t, config.DatabaseSource)
+			defer db.Close()
+			var restoreEvents int64
+			if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action IN ('operator.restore_begin', 'operator.restore_finalize')`).Scan(&restoreEvents); err != nil || restoreEvents != 0 {
+				t.Fatalf("restore events after wrong authority key = %d, %v; want 0", restoreEvents, err)
+			}
+		})
+	}
+}
+
+func TestRestoreRebindRecoversInterruptedUploadBeforeRestoreInterval(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	db := migratedDatabase(t, config.DatabaseSource)
+	hasher, err := password.New(password.Options{Rand: rand.Reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := authn.New(authn.Options{
+		DB: db, Dialect: migrate.SQLite, Clock: dependencies.Clock, Random: rand.Reader, PasswordHasher: hasher,
+		Keys: config.Keys, ShareHMACKey: config.ShareHMACKey, BootstrapSecret: append([]byte(nil), config.BootstrapSecret...),
+		SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.EnsureInstallState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	audit := authn.AuditMetadata{RequestID: "0123456789abcdef0123456789abcdef", Source: authn.SourceWeb}
+	if _, err := manager.BootstrapNetwork(context.Background(), authn.BootstrapNetworkRequest{
+		BootstrapRequest: authn.BootstrapRequest{Username: "admin", Password: []byte("correct horse battery staple"), Audit: audit},
+		Secret:           append([]byte(nil), config.BootstrapSecret...),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preauth, err := manager.BeginLogin(context.Background(), audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := manager.Login(context.Background(), authn.LoginRequest{Username: "admin", Password: []byte("correct horse battery staple"), PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: audit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, err := manager.BindActor(context.Background(), session.Session.Actor, audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := intake.New(config.IntakeRoot, &panicBeforeCommitStore{Store: manager.IntakeStore()}, sufficientTestCapacity(), manager.IntakeAudit(), rand.Reader, intake.Options{MaxFileSize: config.MaxUploadBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("interrupted restored upload")
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != panicBeforeCommit {
+				t.Fatalf("upload panic = %v, want %q", recovered, panicBeforeCommit)
+			}
+		}()
+		size := int64(len(payload))
+		_, _ = service.Upload(context.Background(), intake.Request{Principal: actor, OriginalFilename: "interrupted.bin", DeclaredMIME: "application/octet-stream", ExpectedSize: &size, Payload: bytes.NewReader(payload)})
+	}()
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var storageKey string
+	if err := db.QueryRow(`SELECT storage_key FROM m1_upload_intakes WHERE status = 'reserved'`).Scan(&storageKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	config.BootstrapSecret = nil
+	operatorDependencies := testDependencies()
+	operatorDependencies.Listen = func(string, string) (net.Listener, error) {
+		t.Fatal("operator attempted to listen")
+		return nil, nil
+	}
+	if err := runRestoreRebind(context.Background(), config, operatorDependencies, "linux"); err != nil {
+		var startupErr *StartupError
+		if !errors.As(err, &startupErr) || startupErr.Stage != "reconcile interrupted restored uploads" {
+			t.Fatalf("first runRestoreRebind() error = %v (cause %v)", err, errors.Unwrap(err))
+		}
+		if err := runRestoreRebind(context.Background(), config, operatorDependencies, "linux"); err != nil {
+			t.Fatalf("rerun after cleanup confirmation error = %v (cause %v)", err, errors.Unwrap(err))
+		}
+	}
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	var status string
+	var artifactExpected, recoveryID, beginID, finalizeID int64
+	if err := db.QueryRow(`SELECT status, CASE WHEN artifact_expected = '1' THEN 1 ELSE 0 END FROM m1_upload_intakes WHERE storage_key = ?`, storageKey).Scan(&status, &artifactExpected); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT event_id FROM m1_audit_events WHERE action = 'upload.recovery_rolled_back' AND target_id = ?`, storageKey).Scan(&recoveryID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT MIN(event_id) FROM m1_audit_events WHERE action = 'operator.restore_begin'`).Scan(&beginID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT MIN(event_id) FROM m1_audit_events WHERE action = 'operator.restore_finalize'`).Scan(&finalizeID); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || artifactExpected != 0 || recoveryID <= 0 || recoveryID >= beginID || beginID >= finalizeID {
+		t.Fatalf("restore recovery state = %q/%d events %d/%d/%d", status, artifactExpected, recoveryID, beginID, finalizeID)
+	}
+	if _, err := os.Lstat(filepath.Join(config.IntakeRoot, intake.StagedDirectoryName, storageKey)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("interrupted staged file remains: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runRestoreRebind(context.Background(), config, testDependencies(), "linux"); err != nil {
+		t.Fatalf("rerun runRestoreRebind() error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	defer db.Close()
+	var recoveryCount, beginCount, finalizeCount int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'upload.recovery_rolled_back'`).Scan(&recoveryCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'operator.restore_begin'`).Scan(&beginCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'operator.restore_finalize'`).Scan(&finalizeCount); err != nil {
+		t.Fatal(err)
+	}
+	if recoveryCount != 1 || beginCount != 2 || finalizeCount != 2 {
+		t.Fatalf("rerun audit counts recovery/begin/finalize = %d/%d/%d", recoveryCount, beginCount, finalizeCount)
+	}
+}
+
+func TestRunRecognizesOnlyExactRestoreRebindCommand(t *testing.T) {
+	for _, args := range [][]string{
+		{"operator"},
+		{"restore-rebind"},
+		{"Operator", "restore-rebind"},
+		{"operator", "restore-rebind", "extra"},
+		{"legacy-seal"},
+		{"operator", "legacy-seal"},
+		{"Operator", "legacy-seal", "admin"},
+		{"operator", "Legacy-seal", "admin"},
+		{"operator", "legacy-seal", "admin", "extra"},
+	} {
+		if err := Run(context.Background(), args, nil, testDependencies()); !errors.Is(err, ErrInvalidStartupConfig) {
+			t.Fatalf("Run(%q) error = %v, want ErrInvalidStartupConfig", args, err)
+		}
+	}
+}
+
+func TestLegacySealOperatorNeverListensAndRejectsModernInstallation(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	db := createInstalledCurrentDatabase(t, config, dependencies)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config.BootstrapSecret = nil
+	listenCalls := 0
+	operatorDependencies := testDependencies()
+	operatorDependencies.Input = strings.NewReader("new recovery administrator password\n")
+	operatorDependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return nil, errors.New("operator must not listen")
+	}
+	err := runLegacySeal(context.Background(), config, operatorDependencies, "linux", "admin")
+	var startupErr *StartupError
+	if !errors.As(err, &startupErr) || startupErr.Stage != "seal legacy authority" || !errors.Is(err, authn.ErrAuditIntegrity) || listenCalls != 0 {
+		t.Fatalf("runLegacySeal(modern database) error = %v (cause %v), stage=%v, listener calls=%d", err, errors.Unwrap(err), startupErr, listenCalls)
+	}
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	defer db.Close()
+	var seals int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'operator.legacy_seal'`).Scan(&seals); err != nil || seals != 0 {
+		t.Fatalf("failed legacy seal events = %d, %v; want 0", seals, err)
+	}
+}
+
+func TestLegacySealOperatorExactRouteSealsWithoutListening(t *testing.T) {
+	environ := validDirectEnvironment(t)
+	config, err := ParseConfig(nil, environ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer config.EraseSecrets()
+	createMinimalLegacyDatabase(t, config)
+	listenCalls := 0
+	dependencies := testDependencies()
+	dependencies.Input = strings.NewReader("new recovery administrator password\n")
+	dependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return nil, errors.New("operator must not listen")
+	}
+	if err := run(context.Background(), []string{"operator", "legacy-seal", "admin"}, environ, dependencies, "linux"); err != nil {
+		t.Fatalf("run(operator legacy-seal) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	if listenCalls != 0 {
+		t.Fatalf("operator listener calls = %d, want 0", listenCalls)
+	}
+
+	db := openPreparedDatabase(t, config.DatabaseSource)
+	defer db.Close()
+	hasher, err := password.New(password.Options{Rand: rand.Reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := authn.New(authn.Options{
+		DB: db, Dialect: migrate.SQLite, Clock: dependencies.Clock, Random: rand.Reader, PasswordHasher: hasher,
+		Keys: config.Keys, ShareHMACKey: config.ShareHMACKey, SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	metadata := authn.AuditMetadata{RequestID: "startup-legacy-seal-login", Source: authn.SourceCLI}
+	preauth, err := manager.BeginLogin(context.Background(), metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Login(context.Background(), authn.LoginRequest{
+		Username: "admin", Password: []byte("new recovery administrator password"),
+		PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: metadata,
+	}); err != nil {
+		t.Fatalf("Login(sealed recovery administrator) error = %v", err)
+	}
+	if _, err := manager.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain(sealed startup route) error = %v", err)
+	}
+}
+
+func TestReadOperatorPasswordUsesOneBoundedStdinLine(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+		err   bool
+	}{
+		{name: "line feed", input: "recovery password\n", want: "recovery password"},
+		{name: "CRLF", input: "recovery password\r\n", want: "recovery password"},
+		{name: "EOF", input: "recovery password", want: "recovery password"},
+		{name: "empty", input: "\n", err: true},
+		{name: "embedded carriage return", input: "recovery\rpassword\n", err: true},
+		{name: "too long", input: strings.Repeat("x", password.MaxPasswordLength+1), err: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			value, err := readOperatorPassword(strings.NewReader(test.input))
+			defer eraseBytes(value)
+			if (err != nil) != test.err || !test.err && string(value) != test.want {
+				t.Fatalf("readOperatorPassword() = %q, %v", value, err)
+			}
+		})
+	}
+}
+
+func TestRestoreRebindOperatorRejectsZeroClockBeforeOpeningDatabase(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	dependencies.Clock = func() time.Time { return time.Time{} }
+	dependencies.Listen = func(string, string) (net.Listener, error) {
+		t.Fatal("operator attempted to listen")
+		return nil, nil
+	}
+	err := runRestoreRebind(context.Background(), config, dependencies, "linux")
+	var startupErr *StartupError
+	if !errors.As(err, &startupErr) || startupErr.Stage != "validate dependencies" {
+		t.Fatalf("runRestoreRebind(zero clock) error = %v, want dependency-stage failure", err)
+	}
+}
+
+func TestBuildRestartsAfterNondurablePreinstallDenial(t *testing.T) {
 	config := validStartupConfig(t, ProxyMode)
 	dependencies := testDependencies()
 	dependencies.Listen = func(string, string) (net.Listener, error) { return newBlockingListener(), nil }
@@ -348,7 +1043,10 @@ func TestBuildRestartsAfterVerifiedPreinstallDenial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE m1_audit_events SET reason = 'tampered' WHERE event_id = 1`); err != nil {
+	zero := make([]byte, 32)
+	if _, err := db.Exec(`INSERT INTO m1_audit_events
+		(event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash)
+		VALUES (1, 1, NULL, 'bootstrap', 'bootstrap', 'invalid', 'auth.denied', 'denied', 'bootstrap_secret_rejected', 'corrupt-preinstall', 'api', '{}', '{}', ?, ?)`, zero, zero); err != nil {
 		_ = db.Close()
 		t.Fatal(err)
 	}
@@ -360,7 +1058,7 @@ func TestBuildRestartsAfterVerifiedPreinstallDenial(t *testing.T) {
 		if runtime != nil {
 			_ = runtime.Close()
 		}
-		t.Fatalf("Build(corrupt preinstall audit) = %v, %v; listener calls=%d", runtime, err, listenCalls)
+		t.Fatalf("Build(orphan preinstall event) = %v, %v; listener calls=%d", runtime, err, listenCalls)
 	}
 }
 
@@ -413,7 +1111,14 @@ func TestRuntimeHandlerExcludesLegacyRoutesAndRequiresTrustedProxy(t *testing.T)
 		t.Fatalf("untrusted proxy response disclosed policy: %q", untrustedResponse.Body.String())
 	}
 
-	legacyPaths := []string{"/", "/api/file/list", "/api/image/upload", "/static/index.html"}
+	index := trustedProxyRequest(http.MethodGet, "/")
+	indexResponse := httptest.NewRecorder()
+	runtime.Server.Handler.ServeHTTP(indexResponse, index)
+	if indexResponse.Code != http.StatusOK || !strings.Contains(indexResponse.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("browser UI status/content type = %d/%q", indexResponse.Code, indexResponse.Header().Get("Content-Type"))
+	}
+
+	legacyPaths := []string{"/api/file/list", "/api/image/upload", "/static/index.html"}
 	for _, path := range legacyPaths {
 		request := trustedProxyRequest(http.MethodGet, path)
 		response := httptest.NewRecorder()
@@ -431,6 +1136,12 @@ func TestRuntimeHandlerExcludesLegacyRoutesAndRequiresTrustedProxy(t *testing.T)
 	}
 	if got := healthResponse.Header().Get("Strict-Transport-Security"); got != httpsecurity.StrictTransportPolicy {
 		t.Fatalf("trusted proxy HSTS = %q, want %q", got, httpsecurity.StrictTransportPolicy)
+	}
+	ready := trustedProxyRequest(http.MethodGet, "/readyz")
+	readyResponse := httptest.NewRecorder()
+	runtime.Server.Handler.ServeHTTP(readyResponse, ready)
+	if readyResponse.Code != http.StatusNoContent {
+		t.Fatalf("trusted proxy readiness status = %d, want %d", readyResponse.Code, http.StatusNoContent)
 	}
 }
 
@@ -518,6 +1229,8 @@ func TestRuntimeServeGracefulCancellation(t *testing.T) {
 
 func TestRuntimeCloseDrainsActiveHandlersBeforeDatabaseClose(t *testing.T) {
 	runtime := buildTestRuntime(t, ProxyMode)
+	authority := &trackedAuthorityCloser{closed: make(chan struct{})}
+	runtime.authority = authority
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	handlerDone := make(chan error, 1)
@@ -548,6 +1261,11 @@ func TestRuntimeCloseDrainsActiveHandlersBeforeDatabaseClose(t *testing.T) {
 	if err := runtime.db.Ping(); err != nil {
 		t.Fatalf("database closed while handler was active: %v", err)
 	}
+	select {
+	case <-authority.closed:
+		t.Fatal("authority secrets erased while handler was active")
+	default:
+	}
 
 	close(release)
 	if err := <-handlerDone; err != nil {
@@ -561,9 +1279,39 @@ func TestRuntimeCloseDrainsActiveHandlersBeforeDatabaseClose(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close() did not finish after handler drained")
 	}
+	select {
+	case <-authority.closed:
+	default:
+		t.Fatal("authority secrets were not erased after handler drain")
+	}
+	if authority.CloseCount() != 1 {
+		t.Fatalf("authority close count = %d, want 1", authority.CloseCount())
+	}
 	if err := runtime.db.Ping(); err == nil {
 		t.Fatal("database remains open after Close")
 	}
+}
+
+type trackedAuthorityCloser struct {
+	mu     sync.Mutex
+	closed chan struct{}
+	count  int
+}
+
+func (closer *trackedAuthorityCloser) Close() error {
+	closer.mu.Lock()
+	defer closer.mu.Unlock()
+	closer.count++
+	if closer.count == 1 {
+		close(closer.closed)
+	}
+	return nil
+}
+
+func (closer *trackedAuthorityCloser) CloseCount() int {
+	closer.mu.Lock()
+	defer closer.mu.Unlock()
+	return closer.count
 }
 
 func TestRuntimeCloseTimeoutRetainsDatabaseUntilHandlerExits(t *testing.T) {
@@ -627,6 +1375,7 @@ func validStartupConfig(t *testing.T, mode Mode) Config {
 		IntakeRoot:      root,
 		ExpectedOrigin:  "https://files.example",
 		Keys:            testKeys(),
+		ShareHMACKey:    bytes.Repeat([]byte{0x66}, 32),
 		BootstrapSecret: bytes.Repeat([]byte{0x55}, 32),
 		MaxUploadBytes:  1 << 20,
 		SessionIdle:     authn.SessionIdleLifetime,
@@ -644,6 +1393,7 @@ func validStartupConfig(t *testing.T, mode Mode) Config {
 func testDependencies() Dependencies {
 	return Dependencies{
 		Random: bytes.NewReader(bytes.Repeat([]byte{0x7a}, 1<<20)),
+		Input:  strings.NewReader("correct horse battery staple\n"),
 		Clock: func() time.Time {
 			return time.Date(2026, 7, 26, 12, 0, 0, 123456000, time.UTC)
 		},
@@ -660,6 +1410,21 @@ func testKeys() authn.KeySet {
 		Tokens:   authn.HMACKey{ID: "startup-token", Material: bytes.Repeat([]byte{0x22}, 32)},
 		Audit:    authn.HMACKey{ID: "startup-audit", Material: bytes.Repeat([]byte{0x33}, 32)},
 		CSRF:     authn.HMACKey{ID: "startup-csrf", Material: bytes.Repeat([]byte{0x44}, 32)},
+	}
+}
+
+type startupAuthorityKeyMutation struct {
+	name   string
+	mutate func(*Config)
+}
+
+func startupAuthorityKeyMutations() []startupAuthorityKeyMutation {
+	return []startupAuthorityKeyMutation{
+		{name: "session key", mutate: func(config *Config) { config.Keys.Sessions.Material = bytes.Repeat([]byte{0x71}, 32) }},
+		{name: "token key", mutate: func(config *Config) { config.Keys.Tokens.Material = bytes.Repeat([]byte{0x72}, 32) }},
+		{name: "audit key", mutate: func(config *Config) { config.Keys.Audit.Material = bytes.Repeat([]byte{0x73}, 32) }},
+		{name: "CSRF key", mutate: func(config *Config) { config.Keys.CSRF.Material = bytes.Repeat([]byte{0x74}, 32) }},
+		{name: "share key", mutate: func(config *Config) { config.ShareHMACKey = bytes.Repeat([]byte{0x75}, 32) }},
 	}
 }
 
@@ -704,9 +1469,209 @@ func migratedDatabase(t *testing.T, path string) *sql.DB {
 	return db
 }
 
+func createInstalledV1Database(t *testing.T, config Config, dependencies Dependencies) *sql.DB {
+	t.Helper()
+	db := openPreparedDatabase(t, config.DatabaseSource)
+	if _, err := db.Exec(`CREATE TABLE schema_migrations (version INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, dirty INTEGER NOT NULL CHECK (dirty IN (0, 1)), applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_migration_lock (id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migration_lock (id) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	v1 := migrate.Catalog()[0]
+	statements, err := v1.Statements(migrate.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checksum, err := v1.Checksum(migrate.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, ?, ?, 0, ?)`, v1.Version(), v1.Name(), checksum, dependencies.Clock().UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	hasher, err := password.New(password.Options{Rand: rand.Reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := authn.New(authn.Options{
+		DB: db, Dialect: migrate.SQLite, Clock: dependencies.Clock, Random: rand.Reader, PasswordHasher: hasher,
+		Keys: config.Keys, ShareHMACKey: config.ShareHMACKey, BootstrapSecret: append([]byte(nil), config.BootstrapSecret...),
+		SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.EnsureInstallState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.BootstrapNetwork(context.Background(), authn.BootstrapNetworkRequest{
+		BootstrapRequest: authn.BootstrapRequest{Username: "admin", Password: []byte("correct horse battery staple"), Audit: authn.AuditMetadata{RequestID: "0123456789abcdef0123456789abcdef", Source: authn.SourceWeb}},
+		Secret:           append([]byte(nil), config.BootstrapSecret...),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func createInstalledCurrentDatabase(t *testing.T, config Config, dependencies Dependencies) *sql.DB {
+	t.Helper()
+	db := migratedDatabase(t, config.DatabaseSource)
+	hasher, err := password.New(password.Options{Rand: rand.Reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := authn.New(authn.Options{
+		DB: db, Dialect: migrate.SQLite, Clock: dependencies.Clock, Random: rand.Reader, PasswordHasher: hasher,
+		Keys: config.Keys, ShareHMACKey: config.ShareHMACKey, BootstrapSecret: append([]byte(nil), config.BootstrapSecret...),
+		SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.EnsureInstallState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.BootstrapNetwork(context.Background(), authn.BootstrapNetworkRequest{
+		BootstrapRequest: authn.BootstrapRequest{Username: "admin", Password: []byte("correct horse battery staple"), Audit: authn.AuditMetadata{RequestID: "0123456789abcdef0123456789abcdef", Source: authn.SourceWeb}},
+		Secret:           append([]byte(nil), config.BootstrapSecret...),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+type startupLegacyAuditEvent struct {
+	EventID     int64           `json:"event_id"`
+	OccurredAt  int64           `json:"occurred_at"`
+	ActorUserID *int64          `json:"actor_user_id"`
+	AuthMethod  string          `json:"auth_method"`
+	TargetType  string          `json:"target_type"`
+	TargetID    string          `json:"target_id"`
+	Action      string          `json:"action"`
+	Result      string          `json:"result"`
+	Reason      string          `json:"reason"`
+	RequestID   string          `json:"request_id"`
+	Source      string          `json:"source_channel"`
+	Before      json.RawMessage `json:"before"`
+	After       json.RawMessage `json:"after"`
+}
+
+func createMinimalLegacyDatabase(t *testing.T, config Config) {
+	t.Helper()
+	db := migratedDatabase(t, config.DatabaseSource)
+	defer db.Close()
+	occurred := time.Date(2026, 7, 25, 12, 0, 0, 123456000, time.UTC).UnixMicro()
+	actorID := int64(1)
+	beforeJSON := json.RawMessage(`{}`)
+	afterJSON := json.RawMessage(`{"role":"admin","status":"active","username":"admin"}`)
+	canonical, err := json.Marshal(startupLegacyAuditEvent{
+		EventID: 1, OccurredAt: occurred, ActorUserID: &actorID, AuthMethod: string(authn.AuthMethodBootstrap),
+		TargetType: "user", TargetID: "1", Action: "install.bootstrap", Result: "success", Reason: "initial_administrator_created",
+		RequestID: "startup-legacy-bootstrap", Source: string(authn.SourceCLI), Before: beforeJSON, After: afterJSON,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousHash := make([]byte, sha256.Size)
+	eventHash := startupLegacyHMAC(config.Keys.Audit, "audit-event", previousHash, canonical)
+	anchor := startupLegacyHMAC(config.Keys.Audit, "audit-head-anchor", startupLegacyInt64(1), startupLegacyInt64(1), eventHash)
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, statement := range []struct {
+		query string
+		args  []interface{}
+	}{
+		{`INSERT INTO m1_install_state (id, installed_at, global_epoch, created_at, updated_at) VALUES (1, ?, 0, ?, ?)`, []interface{}{occurred, occurred, occurred}},
+		{`INSERT INTO m1_users (id, username, password_hash, reset_required, role, status, auth_version, created_at, updated_at) VALUES (1, 'admin', ?, 0, 'admin', 'active', 1, ?, ?)`, []interface{}{[]byte("legacy-password-verifier"), occurred, occurred}},
+		{`INSERT INTO m1_audit_events (event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash) VALUES (1, ?, 1, 'bootstrap', 'user', '1', 'install.bootstrap', 'success', 'initial_administrator_created', 'startup-legacy-bootstrap', 'cli', ?, ?, ?, ?)`, []interface{}{occurred, string(beforeJSON), string(afterJSON), previousHash, eventHash}},
+		{`INSERT INTO m1_audit_head (id, last_event_id, last_event_hash, anchor_hmac, updated_at) VALUES (1, 1, ?, ?, ?)`, []interface{}{eventHash, anchor, occurred}},
+	} {
+		if _, err := tx.Exec(statement.query, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func startupLegacyHMAC(key authn.HMACKey, domain string, parts ...[]byte) []byte {
+	mac := hmac.New(sha256.New, key.Material)
+	startupLegacyMACPart(mac, []byte("gfp-authn-v1"))
+	startupLegacyMACPart(mac, []byte(key.ID))
+	startupLegacyMACPart(mac, []byte(domain))
+	for _, part := range parts {
+		startupLegacyMACPart(mac, part)
+	}
+	return mac.Sum(nil)
+}
+
+func startupLegacyMACPart(mac hash.Hash, value []byte) {
+	var length [8]byte
+	binary.BigEndian.PutUint64(length[:], uint64(len(value)))
+	_, _ = mac.Write(length[:])
+	_, _ = mac.Write(value)
+}
+
+func startupLegacyInt64(value int64) []byte {
+	var encoded [8]byte
+	binary.BigEndian.PutUint64(encoded[:], uint64(value))
+	return encoded[:]
+}
+
+func sqliteColumnExists(t *testing.T, db *sql.DB, table, column string) bool {
+	t.Helper()
+	rows, err := db.Query(`PRAGMA table_info("` + table + `")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ordinal, notNull, primaryKey int64
+		var name, columnType string
+		var defaultValue interface{}
+		if err := rows.Scan(&ordinal, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			t.Fatal(err)
+		}
+		if name == column {
+			return true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return false
+}
+
 type errorReader struct{}
 
 func (errorReader) Read([]byte) (int, error) { return 0, errors.New("random source failed") }
+
+func sufficientTestCapacity() intake.CapacityChecker {
+	return intake.CapacityCheckerFunc(func(context.Context, string, string) (intake.Capacity, error) {
+		return intake.Capacity{TotalBytes: 100 << 30, AvailableBytes: 90 << 30}, nil
+	})
+}
+
+const panicBeforeCommit = "startup restore commit interruption"
+
+type panicBeforeCommitStore struct{ intake.Store }
+
+func (*panicBeforeCommitStore) CommitWithAudit(context.Context, intake.Result, intake.AuditEvent) (int64, error) {
+	panic(panicBeforeCommit)
+}
 
 type blockingListener struct {
 	closed     chan struct{}

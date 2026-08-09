@@ -24,6 +24,8 @@ const (
 	RoleUser                        = "user"
 	UserStatusActive                = "active"
 	UserStatusDisabled              = "disabled"
+	ResourceStatusActive            = "active"
+	ResourceStatusDeleted           = "deleted"
 )
 
 func validRole(role string) bool { return role == RoleAdmin || role == RoleUser }
@@ -120,6 +122,50 @@ type User struct {
 	AuthVersion   int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+}
+
+// Resource is the access-controlled metadata and private blob descriptor for
+// a committed upload. StorageKey, ArtifactID, and ArtifactIdentity are for
+// trusted server-side storage access and must not be exposed by public APIs.
+type Resource struct {
+	ID               int64      `json:"id"`
+	OwnerID          int64      `json:"owner_id"`
+	OriginalFilename string     `json:"original_filename"`
+	ContentType      string     `json:"content_type"`
+	Size             int64      `json:"size"`
+	SHA256           string     `json:"sha256"`
+	Status           string     `json:"status"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	DeletedAt        *time.Time `json:"deleted_at,omitempty"`
+	StorageKey       string     `json:"-"`
+	ArtifactID       string     `json:"-"`
+	ArtifactIdentity string     `json:"-"`
+}
+
+type ResourcePage struct {
+	Resources    []Resource `json:"resources"`
+	NextBeforeID int64      `json:"next_before_id,omitempty"`
+	HasMore      bool       `json:"has_more"`
+}
+
+// Share is non-secret metadata for a resource share. The credential HMAC and
+// key identifier are deliberately not exposed.
+type Share struct {
+	ID            int64      `json:"id"`
+	ResourceID    int64      `json:"resource_id"`
+	CreatorUserID int64      `json:"creator_user_id"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// ShareCredentials contains the only copy of a newly generated share token.
+// Token has the exact form gfs_v1_<43-char-base64url-secret>.
+type ShareCredentials struct {
+	Token    string `json:"token"`
+	Metadata Share  `json:"metadata"`
 }
 
 type BootstrapRequest struct {
