@@ -759,7 +759,7 @@ func sameLinuxFile(left, right unix.Stat_t) bool {
 }
 
 func safeMember(name string) bool {
-	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\\\x00`)
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }
 
 func existsAt(parentFD int, name string) bool {

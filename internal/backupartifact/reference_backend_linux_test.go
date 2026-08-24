@@ -15,7 +15,7 @@ func TestReferenceBackendRejectsUnsafePathAndNonemptyStaging(t *testing.T) {
 	if _, err := InitReferenceBackend("relative", testBackendID); !errors.Is(err, ErrUnsafePath) {
 		t.Fatalf("relative root error = %v", err)
 	}
-	root := filepath.Join(t.TempDir(), "backend")
+	root := filepath.Join(privateTempDir(t), "backend")
 	backend, err := InitReferenceBackend(root, testBackendID)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +35,7 @@ func TestReferenceBackendRejectsUnsafePathAndNonemptyStaging(t *testing.T) {
 }
 
 func TestReferenceBackendRejectsSymlinkAndWeakPermissions(t *testing.T) {
-	parent := t.TempDir()
+	parent := privateTempDir(t)
 	realRoot := filepath.Join(parent, "real")
 	backend, err := InitReferenceBackend(realRoot, testBackendID)
 	if err != nil {
@@ -62,7 +62,7 @@ func TestReferenceBackendRejectsSymlinkAndWeakPermissions(t *testing.T) {
 func TestReferenceBackendSealReadbackAndClaim(t *testing.T) {
 	payload := []byte("linux-reference-integration")
 	fixture := newFixture(t, payload, 2)
-	root := filepath.Join(t.TempDir(), "backend")
+	root := filepath.Join(privateTempDir(t), "backend")
 	backend, err := InitReferenceBackend(root, testBackendID)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestReferenceBackendSealReadbackAndClaim(t *testing.T) {
 func TestReferenceBackendRejectsChangedMemberModeAndHardlink(t *testing.T) {
 	payload := []byte("linux-reference-metadata")
 	fixture := newFixture(t, payload, 1)
-	root := filepath.Join(t.TempDir(), "backend")
+	root := filepath.Join(privateTempDir(t), "backend")
 	backend, err := InitReferenceBackend(root, testBackendID)
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestReferenceBackendRejectsChangedMemberModeAndHardlink(t *testing.T) {
 func TestReferenceBackendUsesPinnedRootAfterPathReplacement(t *testing.T) {
 	payload := []byte("pinned-reference-root")
 	fixture := newFixture(t, payload, 1)
-	parent := t.TempDir()
+	parent := privateTempDir(t)
 	root := filepath.Join(parent, "backend")
 	backend, err := InitReferenceBackend(root, testBackendID)
 	if err != nil {
@@ -163,7 +163,7 @@ func TestReferenceBackendUsesPinnedRootAfterPathReplacement(t *testing.T) {
 func TestReferenceBackendRenameUncertaintyPreservesPublishedArtifact(t *testing.T) {
 	payload := []byte("uncertain-rename")
 	fixture := newFixture(t, payload, 1)
-	root := filepath.Join(t.TempDir(), "backend")
+	root := filepath.Join(privateTempDir(t), "backend")
 	backend, err := InitReferenceBackend(root, testBackendID)
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestReferenceBackendRenameUncertaintyPreservesPublishedArtifact(t *testing.
 func TestReferenceBackendRejectsDamagedExistingClaim(t *testing.T) {
 	payload := []byte("damaged-claim")
 	fixture := newFixture(t, payload, 1)
-	root := filepath.Join(t.TempDir(), "backend")
+	root := filepath.Join(privateTempDir(t), "backend")
 	backend, err := InitReferenceBackend(root, testBackendID)
 	if err != nil {
 		t.Fatal(err)
@@ -222,4 +222,26 @@ func TestReferenceBackendRejectsDamagedExistingClaim(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("claim staging was not cleaned: %v", entries)
 	}
+}
+
+func TestSafeMemberAcceptsCanonicalIDsAndRejectsPathSyntax(t *testing.T) {
+	for _, member := range []string{testArtifactID, testBackendID, testClaimID, "0123456789abcdef", "backend-x0"} {
+		if !safeMember(member) {
+			t.Fatalf("safeMember(%q) = false", member)
+		}
+	}
+	for _, member := range []string{"", ".", "..", "a/b", `a\b`, "a\x00b"} {
+		if safeMember(member) {
+			t.Fatalf("safeMember(%q) = true", member)
+		}
+	}
+}
+
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	path := t.TempDir()
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
