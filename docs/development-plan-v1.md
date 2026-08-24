@@ -1,5 +1,8 @@
 # go-file-platform v1.0 开发与证据复核计划
 
+> [!IMPORTANT]
+> **历史材料，非当前 MVP 执行计划。** 当前权威是 [`mvp-requirements.md`](mvp-requirements.md)，从属执行计划是 [`mvp-development-plan.md`](mvp-development-plan.md)。本文件保留用于审计和未来严格治理设计，不阻塞当前 MVP，也不授权任何操作。
+
 - 计划版本：v1.5
 - 需求基线：`docs/requirements-v1.md`
 - 上游基线：`UPSTREAM.md`

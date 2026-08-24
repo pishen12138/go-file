@@ -1,7 +1,7 @@
 # go-file-platform 历史交接文档
 
 > [!IMPORTANT]
-> 本文是 2026-07-21 的只读交接快照，已由 `20260723T173237Z-m0-closeout` 批次和后续治理候选提交取代，不再是当前状态或流程的权威来源。当前规范流程始终以 `docs/development-plan-v1.md` 和 `docs/governance/finding-closure-ledger.md` 各自当前文件头版本（现为 v1.5/v1.3）的 Layer A-D `SOLO_COOLOFF` 模型为准；本文中的独立 AUD/OWNER、closure overlay、路径、哈希、未执行项和建议只描述历史状态，不得据此覆盖新证据或授权操作。
+> 本文是 2026-07-21 的只读交接快照，已由后续候选取代，不再是当前状态或流程的权威来源。当前唯一产品范围、安全要求、生产资格和发布验收权威是 [`mvp-requirements.md`](mvp-requirements.md)，从属执行计划是 [`mvp-development-plan.md`](mvp-development-plan.md)。本文中的 Layer A-D、`SOLO_COOLOFF`、独立 AUD/OWNER、closure overlay、路径、哈希、未执行项和建议只描述历史状态，不阻塞当前 MVP，也不得授权操作。
 >
 > 2026-08-01 治理边界补充：本阶段先将 M1/M0-B 收口为单一仓库内冻结候选，并使用仓库外 closure overlay/manifest/AUD/OWNER 记录闭环，不创建审计后的矩阵回填提交。M1 仍须完成 Session idle/absolute 可配置超时、旧 `User.Token` cutoff 和主动内容拒绝；用户删除、独立内容 Origin/Cookie 隔离、历史账号导入移至 M2，当前均为 `NOT_EXECUTED`。正式 Linux runtime 改为固定 digest 的最小 Debian 动态 runtime；生产数据库统一为 Oracle MySQL 8.4 LTS，且只信任 operator-supplied 专用 CA，不依赖系统公共 CA。正式产物仅由 `cmd/buildartifact` 及受控 Docker/CI wrapper 生成，裸 `go build` 只提供开发编译信号。
 
