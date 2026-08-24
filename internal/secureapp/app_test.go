@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,36 +27,52 @@ import (
 )
 
 type fakeAuth struct {
-	bootstrap      func(context.Context, authn.BootstrapNetworkRequest) (authn.User, error)
-	begin          func(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error)
-	login          func(context.Context, authn.LoginRequest) (authn.SessionCredentials, error)
-	recordDenial   func(context.Context, authn.AuthenticationDenialRequest) error
-	authSession    func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error)
-	verifyCSRF     func(context.Context, authn.Actor, string) error
-	logout         func(context.Context, authn.Actor, authn.AuditMetadata) error
-	authToken      func(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error)
-	createToken    func(context.Context, authn.Actor, authn.CreateTokenRequest) (authn.TokenCredentials, error)
-	revokeToken    func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
-	changePassword func(context.Context, authn.Actor, authn.ChangePasswordRequest) (authn.SessionCredentials, error)
-	createUser     func(context.Context, authn.Actor, authn.CreateUserRequest) (authn.User, error)
-	resetPassword  func(context.Context, authn.Actor, authn.ResetUserPasswordRequest) error
-	revokeUser     func(context.Context, authn.Actor, authn.UserMutationRequest) error
-	setRole        func(context.Context, authn.Actor, authn.SetUserRoleRequest) (authn.SessionCredentials, error)
-	setStatus      func(context.Context, authn.Actor, authn.SetUserStatusRequest) (authn.SessionCredentials, error)
-	requireReset   func(context.Context, authn.Actor, authn.UserMutationRequest) error
-	invalidateAll  func(context.Context, authn.Actor, authn.AuditMetadata) (int64, error)
-	listResources  func(context.Context, authn.Actor, int64, int) (authn.ResourcePage, error)
-	getResource    func(context.Context, authn.Actor, int64) (authn.Resource, error)
-	deleteResource func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
-	listShares     func(context.Context, authn.Actor, int64) ([]authn.Share, error)
-	createShare    func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error)
-	revokeShare    func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
-	resolveShare   func(context.Context, string) (authn.Resource, error)
-	bootstrapCalls int
-	beginCalls     int
-	loginCalls     int
-	sessionCalls   int
-	tokenCalls     int
+	installationStatus func(context.Context) (authn.InstallationStatus, error)
+	bootstrap          func(context.Context, authn.BootstrapNetworkRequest) (authn.User, error)
+	begin              func(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error)
+	login              func(context.Context, authn.LoginRequest) (authn.SessionCredentials, error)
+	recordDenial       func(context.Context, authn.AuthenticationDenialRequest) error
+	authSession        func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error)
+	verifyCSRF         func(context.Context, authn.Actor, string) error
+	logout             func(context.Context, authn.Actor, authn.AuditMetadata) error
+	authToken          func(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error)
+	createToken        func(context.Context, authn.Actor, authn.CreateTokenRequest) (authn.TokenCredentials, error)
+	revokeToken        func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	changePassword     func(context.Context, authn.Actor, authn.ChangePasswordRequest) (authn.SessionCredentials, error)
+	createUser         func(context.Context, authn.Actor, authn.CreateUserRequest) (authn.User, error)
+	resetPassword      func(context.Context, authn.Actor, authn.ResetUserPasswordRequest) error
+	revokeUser         func(context.Context, authn.Actor, authn.UserMutationRequest) error
+	setRole            func(context.Context, authn.Actor, authn.SetUserRoleRequest) (authn.SessionCredentials, error)
+	setStatus          func(context.Context, authn.Actor, authn.SetUserStatusRequest) (authn.SessionCredentials, error)
+	requireReset       func(context.Context, authn.Actor, authn.UserMutationRequest) error
+	invalidateAll      func(context.Context, authn.Actor, authn.AuditMetadata) (int64, error)
+	httpListenerState  func(context.Context, authn.Actor) (authn.HTTPListenerState, error)
+	setHTTPListener    func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error)
+	listResources      func(context.Context, authn.Actor, int64, int) (authn.ResourcePage, error)
+	getResource        func(context.Context, authn.Actor, int64) (authn.Resource, error)
+	deleteResource     func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	listShares         func(context.Context, authn.Actor, int64, int64, int) (authn.SharePage, error)
+	createShare        func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error)
+	revokeShare        func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	resolveShare       func(context.Context, string) (authn.Resource, error)
+	bootstrapCalls     int
+	statusCalls        int
+	denialCalls        int
+	beginCalls         int
+	loginCalls         int
+	sessionCalls       int
+	tokenCalls         int
+	beginBinding       func(authn.BrowserBinding)
+	sessionBinding     func(authn.BrowserBinding)
+	csrfBinding        func(authn.BrowserBinding)
+}
+
+func (f *fakeAuth) InstallationStatus(ctx context.Context) (authn.InstallationStatus, error) {
+	f.statusCalls++
+	if f.installationStatus != nil {
+		return f.installationStatus(ctx)
+	}
+	return authn.InstallationStatus{Installed: true}, nil
 }
 
 func (f *fakeAuth) BootstrapNetwork(ctx context.Context, request authn.BootstrapNetworkRequest) (authn.User, error) {
@@ -66,7 +83,11 @@ func (f *fakeAuth) BootstrapNetwork(ctx context.Context, request authn.Bootstrap
 	return authn.User{}, authn.ErrInternal
 }
 
-func (f *fakeAuth) BeginLogin(ctx context.Context, metadata authn.AuditMetadata) (authn.SessionCredentials, error) {
+func (f *fakeAuth) BeginLogin(ctx context.Context, metadata authn.AuditMetadata, bindings ...authn.BrowserBinding) (authn.SessionCredentials, error) {
+	_ = bindings
+	if f.beginBinding != nil && len(bindings) == 1 {
+		f.beginBinding(bindings[0])
+	}
 	f.beginCalls++
 	if f.begin != nil {
 		return f.begin(ctx, metadata)
@@ -83,13 +104,18 @@ func (f *fakeAuth) Login(ctx context.Context, request authn.LoginRequest) (authn
 }
 
 func (f *fakeAuth) RecordAuthenticationDenial(ctx context.Context, request authn.AuthenticationDenialRequest) error {
+	f.denialCalls++
 	if f.recordDenial != nil {
 		return f.recordDenial(ctx, request)
 	}
 	return nil
 }
 
-func (f *fakeAuth) AuthenticateSession(ctx context.Context, raw string, metadata authn.AuditMetadata) (authn.SessionPrincipal, error) {
+func (f *fakeAuth) AuthenticateSession(ctx context.Context, raw string, metadata authn.AuditMetadata, bindings ...authn.BrowserBinding) (authn.SessionPrincipal, error) {
+	_ = bindings
+	if f.sessionBinding != nil && len(bindings) == 1 {
+		f.sessionBinding(bindings[0])
+	}
 	f.sessionCalls++
 	if f.authSession != nil {
 		return f.authSession(ctx, raw, metadata)
@@ -97,7 +123,11 @@ func (f *fakeAuth) AuthenticateSession(ctx context.Context, raw string, metadata
 	return authn.SessionPrincipal{}, authn.ErrUnauthenticated
 }
 
-func (f *fakeAuth) VerifyCSRF(ctx context.Context, actor authn.Actor, token string) error {
+func (f *fakeAuth) VerifyCSRF(ctx context.Context, actor authn.Actor, token string, bindings ...authn.BrowserBinding) error {
+	_ = bindings
+	if f.csrfBinding != nil && len(bindings) == 1 {
+		f.csrfBinding(bindings[0])
+	}
 	if f.verifyCSRF != nil {
 		return f.verifyCSRF(ctx, actor, token)
 	}
@@ -189,6 +219,20 @@ func (f *fakeAuth) InvalidateAllSessions(ctx context.Context, actor authn.Actor,
 	return 0, authn.ErrInternal
 }
 
+func (f *fakeAuth) HTTPListenerControlState(ctx context.Context, actor authn.Actor) (authn.HTTPListenerState, error) {
+	if f.httpListenerState != nil {
+		return f.httpListenerState(ctx, actor)
+	}
+	return authn.HTTPListenerState{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) SetHTTPListenerControl(ctx context.Context, actor authn.Actor, request authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error) {
+	if f.setHTTPListener != nil {
+		return f.setHTTPListener(ctx, actor, request)
+	}
+	return authn.HTTPListenerControlResult{}, authn.ErrInternal
+}
+
 func (f *fakeAuth) ListResources(ctx context.Context, actor authn.Actor, beforeID int64, limit int) (authn.ResourcePage, error) {
 	if f.listResources != nil {
 		return f.listResources(ctx, actor, beforeID, limit)
@@ -210,11 +254,11 @@ func (f *fakeAuth) DeleteResource(ctx context.Context, actor authn.Actor, resour
 	return authn.ErrInternal
 }
 
-func (f *fakeAuth) ListShares(ctx context.Context, actor authn.Actor, resourceID int64) ([]authn.Share, error) {
+func (f *fakeAuth) ListShares(ctx context.Context, actor authn.Actor, resourceID, beforeID int64, limit int) (authn.SharePage, error) {
 	if f.listShares != nil {
-		return f.listShares(ctx, actor, resourceID)
+		return f.listShares(ctx, actor, resourceID, beforeID, limit)
 	}
-	return nil, authn.ErrInternal
+	return authn.SharePage{}, authn.ErrInternal
 }
 
 func (f *fakeAuth) CreateShare(ctx context.Context, actor authn.Actor, resourceID int64, expiresAt *time.Time, metadata authn.AuditMetadata) (authn.ShareCredentials, error) {
@@ -269,7 +313,7 @@ func (f *fakeIntake) OpenVerifiedBlob(ctx context.Context, descriptor intake.Blo
 
 func validOptions(t *testing.T, authentication *fakeAuth, uploads *fakeIntake) Options {
 	t.Helper()
-	origin, err := httpsecurity.NewOriginValidator("https://app.example")
+	policy, err := httpsecurity.NewHostPolicy(httpsecurity.HostPolicyAllowlist, []string{"app.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,9 +322,9 @@ func validOptions(t *testing.T, authentication *fakeAuth, uploads *fakeIntake) O
 		t.Fatal(err)
 	}
 	return Options{
-		Auth: authentication, Intake: uploads, OriginValidator: origin,
+		Auth: authentication, Intake: uploads, HostPolicy: policy,
 		TrustedProxyEvaluator: proxy, RequestIDRandom: bytes.NewReader(bytes.Repeat([]byte{1}, 64<<10)),
-		MaxUploadBytes: 1024, PublicOrigin: "https://app.example", Ready: func(context.Context) error { return nil },
+		MaxUploadBytes: 1024, HSTSEnabled: true, Ready: func(context.Context) error { return nil },
 	}
 }
 
@@ -291,6 +335,70 @@ func newHandler(t *testing.T, authentication *fakeAuth, uploads *fakeIntake) htt
 		t.Fatal(err)
 	}
 	return handler
+}
+
+type fakeHTTPListenerRuntime struct {
+	effective    authn.HTTPListenerDesiredState
+	transition   HTTPListenerRuntimeTransition
+	prepareErr   error
+	prepareCalls int
+	prepared     []authn.HTTPListenerDesiredState
+}
+
+func (f *fakeHTTPListenerRuntime) EffectiveState() authn.HTTPListenerDesiredState {
+	return f.effective
+}
+
+func (f *fakeHTTPListenerRuntime) Prepare(_ context.Context, desired authn.HTTPListenerDesiredState) (HTTPListenerRuntimeTransition, error) {
+	f.prepareCalls++
+	f.prepared = append(f.prepared, desired)
+	return f.transition, f.prepareErr
+}
+
+type fakeHTTPListenerTransition struct {
+	commitErr   error
+	commitCalls int
+	abortCalls  int
+	onCommit    func()
+}
+
+func (f *fakeHTTPListenerTransition) Commit() error {
+	f.commitCalls++
+	if f.onCommit != nil {
+		f.onCommit()
+	}
+	return f.commitErr
+}
+
+func (f *fakeHTTPListenerTransition) Abort() {
+	f.abortCalls++
+}
+
+func newHTTPListenerHandler(t *testing.T, authentication *fakeAuth, runtime HTTPListenerRuntimeControl, limiter RateLimiter) http.Handler {
+	t.Helper()
+	options := validOptions(t, authentication, &fakeIntake{})
+	options.HTTPListenerControl = runtime
+	options.RateLimiter = limiter
+	handler, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handler
+}
+
+func httpListenerSessionAuth() *fakeAuth {
+	return &fakeAuth{authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+		return authn.SessionPrincipal{Role: authn.RoleAdmin}, nil
+	}}
+}
+
+func httpListenerPUT(body io.Reader) *http.Request {
+	r := request(http.MethodPut, "/admin/listeners/http", body)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Cookie", authn.SessionCookieName+"=session")
+	r.Header.Set("X-CSRF-Token", "csrf")
+	browser(r)
+	return r
 }
 
 func request(method, path string, body io.Reader) *http.Request {
@@ -352,12 +460,11 @@ func TestNewValidatesOptions(t *testing.T) {
 	}{
 		{"auth", func(o *Options) { o.Auth = nil }},
 		{"intake", func(o *Options) { o.Intake = nil }},
-		{"origin", func(o *Options) { o.OriginValidator = nil }},
+		{"host policy", func(o *Options) { o.HostPolicy = nil }},
 		{"proxy", func(o *Options) { o.TrustedProxyEvaluator = nil }},
 		{"random", func(o *Options) { o.RequestIDRandom = nil }},
-		{"public origin", func(o *Options) { o.PublicOrigin = "" }},
-		{"public origin mismatch", func(o *Options) { o.PublicOrigin = "https://other.example" }},
 		{"ready", func(o *Options) { o.Ready = nil }},
+		{"HTTP listener typed nil", func(o *Options) { var control *fakeHTTPListenerRuntime; o.HTTPListenerControl = control }},
 		{"zero clock", func(o *Options) { o.Clock = func() time.Time { return time.Time{} } }},
 		{"negative max", func(o *Options) { o.MaxUploadBytes = -1 }},
 		{"raised max", func(o *Options) { o.MaxUploadBytes = intake.HardMaxFileSize + 1 }},
@@ -378,7 +485,8 @@ func TestNewValidatesOptions(t *testing.T) {
 }
 
 func TestRouteInventoryAndBoundary(t *testing.T) {
-	handler := newHandler(t, &fakeAuth{}, &fakeIntake{})
+	authentication := &fakeAuth{}
+	handler := newHandler(t, authentication, &fakeIntake{})
 
 	health := request(http.MethodGet, "/healthz", nil)
 	health.Header.Set(httpsecurity.RequestIDHeader, "attacker-controlled")
@@ -392,7 +500,7 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 	}
 
 	required := []struct{ method, path string }{
-		{http.MethodGet, "/readyz"}, {http.MethodGet, "/auth/session"},
+		{http.MethodGet, "/readyz"}, {http.MethodGet, "/setup/status"}, {http.MethodGet, "/auth/session"},
 		{http.MethodPost, "/bootstrap"}, {http.MethodPost, "/auth/login/begin"},
 		{http.MethodPost, "/auth/login"}, {http.MethodPost, "/auth/logout"},
 		{http.MethodPut, "/auth/password"}, {http.MethodPost, "/auth/sessions/invalidate-all"},
@@ -414,6 +522,9 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 	}
 	if methods := allowedMethods("/s/gfs_v1_token"); len(methods) != 1 || methods[0] != http.MethodGet {
 		t.Fatalf("anonymous share route methods = %v", methods)
+	}
+	if methods := allowedMethods("/admin/listeners/http"); len(methods) != 2 || methods[0] != http.MethodGet || methods[1] != http.MethodPut {
+		t.Fatalf("HTTP listener control route methods = %v", methods)
 	}
 
 	legacy := []string{"/status", "/login", "/logout", "/api/file", "/api/image", "/api/v1/file", "/upload", "/upload/x", "/image", "/image/x", "/explorer", "/video", "/healthz/", "/Healthz", "/auth//login"}
@@ -445,10 +556,13 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 		}
 	}
 
-	insecure := httptest.NewRequest(http.MethodPost, "http://app.example/bootstrap", nil)
+	insecureBody := &observingReader{data: []byte(`{"username":"admin","password":"password"}`)}
+	insecure := httptest.NewRequest(http.MethodPost, "http://app.example/bootstrap", insecureBody)
 	insecure.RemoteAddr = "192.0.2.10:1234"
-	if result := serve(handler, insecure); result.Code != http.StatusUpgradeRequired {
-		t.Errorf("insecure status = %d", result.Code)
+	insecure.Header.Set("Authorization", "Bearer must-not-be-inspected")
+	insecure.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "must-not-be-inspected"})
+	if result := serve(handler, insecure); result.Code != http.StatusUpgradeRequired || insecureBody.read || authentication.bootstrapCalls != 0 || authentication.sessionCalls != 0 {
+		t.Errorf("insecure status = %d body_read=%v bootstrap=%d session=%d", result.Code, insecureBody.read, authentication.bootstrapCalls, authentication.sessionCalls)
 	}
 	badRemote := request(http.MethodGet, "/healthz", nil)
 	badRemote.RemoteAddr = "malformed"
@@ -473,6 +587,597 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 	}
 }
 
+func TestHTTPListenerControlUnavailableAndHTTPSPrecedeBodyAndAuthentication(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		t.Run("unavailable/"+method, func(t *testing.T) {
+			authentication := httpListenerSessionAuth()
+			body := &observingReader{data: []byte(`{"address":"must-not-be-read"}`)}
+			r := request(method, "/admin/listeners/http", body)
+			r.Header.Set("Authorization", "Bearer must-not-be-inspected")
+			r.Header.Set("Cookie", authn.SessionCookieName+"=must-not-be-inspected")
+			r.URL.RawQuery = "address=must-not-be-inspected"
+			result := serve(newHandler(t, authentication, &fakeIntake{}), r)
+			assertErrorEnvelope(t, result, http.StatusNotFound, "not_found", "resource was not found")
+			if body.read || authentication.sessionCalls != 0 || authentication.tokenCalls != 0 || authentication.denialCalls != 0 {
+				t.Fatalf("unavailable route inspected request: body=%v session=%d token=%d denial=%d", body.read, authentication.sessionCalls, authentication.tokenCalls, authentication.denialCalls)
+			}
+		})
+
+		t.Run("HTTP/"+method, func(t *testing.T) {
+			authentication := httpListenerSessionAuth()
+			body := &observingReader{data: []byte(`{"address":"must-not-be-read"}`)}
+			r := httptest.NewRequest(method, "http://app.example/admin/listeners/http", body)
+			r.RemoteAddr = "192.0.2.10:1234"
+			r.Header.Set("Authorization", "Bearer must-not-be-inspected")
+			r.Header.Set("Cookie", authn.InsecureHTTPSessionCookieName+"=must-not-be-inspected")
+			runtime := &fakeHTTPListenerRuntime{}
+			r.Header.Set("Range", "bytes=0-1")
+			result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), r)
+			assertErrorEnvelope(t, result, http.StatusUpgradeRequired, "https_required", "HTTPS is required")
+			if len(result.Header().Values("Set-Cookie")) != 0 {
+				t.Fatalf("HTTP route set cookies: %v", result.Header().Values("Set-Cookie"))
+			}
+			if body.read || authentication.sessionCalls != 0 || authentication.tokenCalls != 0 || authentication.denialCalls != 0 || runtime.prepareCalls != 0 {
+				t.Fatalf("HTTP route inspected request: body=%v session=%d token=%d denial=%d prepare=%d", body.read, authentication.sessionCalls, authentication.tokenCalls, authentication.denialCalls, runtime.prepareCalls)
+			}
+		})
+	}
+}
+
+func TestGetHTTPListenerControlDelegatesAdminSessionAndLimitsOutput(t *testing.T) {
+	updatedAt := time.Date(2026, time.August, 11, 12, 13, 14, 123000000, time.UTC)
+	stateCalls := 0
+	authentication := httpListenerSessionAuth()
+	authentication.httpListenerState = func(context.Context, authn.Actor) (authn.HTTPListenerState, error) {
+		stateCalls++
+		return authn.HTTPListenerState{
+			ContractVersion: authn.HTTPListenerContractVersion,
+			OperatorBinding: "tcp://0.0.0.0:8080 secret-address",
+			DesiredState:    authn.HTTPListenerEnabled,
+			StateVersion:    42,
+			UpdatedAt:       updatedAt,
+		}, nil
+	}
+	runtime := &fakeHTTPListenerRuntime{effective: authn.HTTPListenerDisabled}
+	r := request(http.MethodGet, "/admin/listeners/http", nil)
+	r.Header.Set("Cookie", authn.SessionCookieName+"=session")
+	result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), r)
+	if result.Code != http.StatusOK {
+		t.Fatalf("GET listener status = %d body=%s", result.Code, result.Body.String())
+	}
+	var response map[string]interface{}
+	if err := json.Unmarshal(result.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]interface{}{
+		"contract_version": float64(1), "desired_state": "enabled", "effective_state": "disabled",
+		"state_version": "42", "updated_at": updatedAt.Format(time.RFC3339Nano), "controllable": true,
+	}
+	if len(response) != len(want) {
+		t.Fatalf("GET listener fields = %#v", response)
+	}
+	for field, value := range want {
+		if response[field] != value {
+			t.Errorf("GET listener %s = %#v, want %#v", field, response[field], value)
+		}
+	}
+	if strings.Contains(result.Body.String(), "operator") || strings.Contains(result.Body.String(), "address") || strings.Contains(result.Body.String(), "0.0.0.0") {
+		t.Fatalf("GET listener leaked operator binding: %s", result.Body.String())
+	}
+	if authentication.sessionCalls != 1 || authentication.tokenCalls != 0 || stateCalls != 1 {
+		t.Fatalf("GET listener delegation: session=%d token=%d state=%d", authentication.sessionCalls, authentication.tokenCalls, stateCalls)
+	}
+	permissionAuth := httpListenerSessionAuth()
+	permissionAuth.httpListenerState = func(context.Context, authn.Actor) (authn.HTTPListenerState, error) {
+		return authn.HTTPListenerState{}, authn.ErrPermissionDenied
+	}
+	permissionRequest := request(http.MethodGet, "/admin/listeners/http", nil)
+	permissionRequest.Header.Set("Cookie", authn.SessionCookieName+"=session")
+	assertErrorEnvelope(t, serve(newHTTPListenerHandler(t, permissionAuth, runtime, nil), permissionRequest), http.StatusForbidden, "permission_denied", "permission was denied")
+
+	bearer := request(http.MethodGet, "/admin/listeners/http", nil)
+	bearer.Header.Set("Authorization", "Bearer gfp_v1_rejected")
+	rejected := serve(newHTTPListenerHandler(t, authentication, runtime, nil), bearer)
+	assertErrorEnvelope(t, rejected, http.StatusUnauthorized, "authentication_failed", "authentication failed")
+	if authentication.tokenCalls != 0 || stateCalls != 1 {
+		t.Fatalf("bearer reached listener authority: token=%d state=%d", authentication.tokenCalls, stateCalls)
+	}
+
+	withBody := request(http.MethodGet, "/admin/listeners/http", strings.NewReader(`{}`))
+	withBody.Header.Set("Cookie", authn.SessionCookieName+"=session")
+	assertErrorEnvelope(t, serve(newHTTPListenerHandler(t, authentication, runtime, nil), withBody), http.StatusBadRequest, "invalid_request", "request is not valid")
+	if stateCalls != 1 {
+		t.Fatalf("GET with body reached authority %d times", stateCalls)
+	}
+}
+
+func TestPutHTTPListenerControlAuthenticatesOriginAndCSRFFirst(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(*http.Request)
+	}{
+		{name: "origin", prepare: func(r *http.Request) {
+			r.Header.Del("Origin")
+		}},
+		{name: "CSRF", prepare: func(r *http.Request) {
+			r.Header.Set("X-CSRF-Token", "different")
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			authentication := httpListenerSessionAuth()
+			body := &observingReader{data: []byte(`{"address":"must-not-be-read"}`)}
+			r := httpListenerPUT(body)
+			test.prepare(r)
+			runtime := &fakeHTTPListenerRuntime{}
+			result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), r)
+			if result.Code != http.StatusForbidden {
+				t.Fatalf("%s rejection = %d body=%s", test.name, result.Code, result.Body.String())
+			}
+			if body.read || runtime.prepareCalls != 0 {
+				t.Fatalf("%s rejection read body=%v prepare=%d", test.name, body.read, runtime.prepareCalls)
+			}
+			if test.name == "origin" && authentication.sessionCalls != 0 {
+				t.Fatalf("origin rejection authenticated session %d times", authentication.sessionCalls)
+			}
+		})
+	}
+
+	t.Run("over 8 KiB", func(t *testing.T) {
+		authentication := httpListenerSessionAuth()
+		runtime := &fakeHTTPListenerRuntime{}
+		result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), httpListenerPUT(strings.NewReader(`{"contract_version":1,"desired_state":"enabled","expected_version":"7","current_password":"`+strings.Repeat("x", 8<<10)+`","risk_confirmation":"`+authn.HTTPListenerEnableRiskConfirmation+`"}`)))
+		assertErrorEnvelope(t, result, http.StatusRequestEntityTooLarge, "payload_too_large", "request payload is too large")
+		if runtime.prepareCalls != 0 {
+			t.Fatalf("oversized request prepared transition %d times", runtime.prepareCalls)
+		}
+	})
+}
+
+func TestPutHTTPListenerControlRejectsBearerBeforeBody(t *testing.T) {
+	authentication := httpListenerSessionAuth()
+	body := &observingReader{data: []byte(`{"address":"must-not-be-read"}`)}
+	r := request(http.MethodPut, "/admin/listeners/http", body)
+	r.Header.Set("Authorization", "Bearer gfp_v1_rejected")
+	runtime := &fakeHTTPListenerRuntime{}
+	result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), r)
+	assertErrorEnvelope(t, result, http.StatusUnauthorized, "authentication_failed", "authentication failed")
+	if body.read || authentication.tokenCalls != 0 || runtime.prepareCalls != 0 {
+		t.Fatalf("PUT bearer inspected body or delegated: body=%v token=%d prepare=%d", body.read, authentication.tokenCalls, runtime.prepareCalls)
+	}
+}
+
+func TestPutHTTPListenerControlStrictBody(t *testing.T) {
+	valid := `{"contract_version":1,"desired_state":"enabled","expected_version":"7","current_password":"correct horse battery staple","risk_confirmation":"` + authn.HTTPListenerEnableRiskConfirmation + `"}`
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "unknown address", body: strings.TrimSuffix(valid, "}") + `,"address":"0.0.0.0"}`},
+		{name: "duplicate", body: strings.Replace(valid, `"contract_version":1`, `"contract_version":1,"contract_version":1`, 1)},
+		{name: "null contract", body: strings.Replace(valid, `"contract_version":1`, `"contract_version":null`, 1)},
+		{name: "wrong contract", body: strings.Replace(valid, `"contract_version":1`, `"contract_version":2`, 1)},
+		{name: "noncanonical version", body: strings.Replace(valid, `"expected_version":"7"`, `"expected_version":"07"`, 1)},
+		{name: "numeric version", body: strings.Replace(valid, `"expected_version":"7"`, `"expected_version":7`, 1)},
+		{name: "null password", body: strings.Replace(valid, `"current_password":"correct horse battery staple"`, `"current_password":null`, 1)},
+		{name: "wrong risk", body: strings.Replace(valid, authn.HTTPListenerEnableRiskConfirmation, authn.HTTPListenerDisableRiskConfirmation, 1)},
+		{name: "unknown desired", body: strings.Replace(valid, `"desired_state":"enabled"`, `"desired_state":"enable"`, 1)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setCalls := 0
+			authentication := httpListenerSessionAuth()
+			authentication.setHTTPListener = func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error) {
+				setCalls++
+				return authn.HTTPListenerControlResult{}, nil
+			}
+			runtime := &fakeHTTPListenerRuntime{}
+			result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), httpListenerPUT(strings.NewReader(test.body)))
+			assertErrorEnvelope(t, result, http.StatusBadRequest, "invalid_request", "request is not valid")
+			if runtime.prepareCalls != 0 || setCalls != 0 {
+				t.Fatalf("invalid request reached mutation: prepare=%d set=%d", runtime.prepareCalls, setCalls)
+			}
+		})
+	}
+}
+
+func TestPutHTTPListenerControlTransitionAndRotatedCredentials(t *testing.T) {
+	now := time.Now().UTC()
+	state := authn.HTTPListenerState{
+		ContractVersion: authn.HTTPListenerContractVersion, DesiredState: authn.HTTPListenerEnabled,
+		StateVersion: 8, UpdatedAt: now,
+	}
+	body := `{"contract_version":1,"desired_state":"enabled","expected_version":"7","current_password":"correct horse battery staple","risk_confirmation":"` + authn.HTTPListenerEnableRiskConfirmation + `"}`
+
+	t.Run("prepare failure", func(t *testing.T) {
+		setCalls := 0
+		authentication := httpListenerSessionAuth()
+		authentication.setHTTPListener = func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error) {
+			setCalls++
+			return authn.HTTPListenerControlResult{}, nil
+		}
+		runtime := &fakeHTTPListenerRuntime{prepareErr: errors.New("bind failed")}
+		result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), httpListenerPUT(strings.NewReader(body)))
+		assertErrorEnvelope(t, result, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable")
+		if runtime.prepareCalls != 1 || setCalls != 0 {
+			t.Fatalf("prepare failure: prepare=%d set=%d", runtime.prepareCalls, setCalls)
+		}
+	})
+
+	t.Run("wrong password aborts", func(t *testing.T) {
+		transition := &fakeHTTPListenerTransition{}
+		authentication := httpListenerSessionAuth()
+		authentication.setHTTPListener = func(_ context.Context, _ authn.Actor, request authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error) {
+			if string(request.CurrentPassword) != "correct horse battery staple" || request.ExpectedVersion != 7 || request.DesiredState != authn.HTTPListenerEnabled || request.RiskConfirmation != authn.HTTPListenerEnableRiskConfirmation || request.Audit.Source != authn.SourceWeb {
+				t.Fatalf("SetHTTPListenerControl request = %#v", request)
+			}
+			return authn.HTTPListenerControlResult{}, authn.ErrReauthenticationFailed
+		}
+		runtime := &fakeHTTPListenerRuntime{transition: transition}
+		result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), httpListenerPUT(strings.NewReader(body)))
+		assertErrorEnvelope(t, result, http.StatusUnauthorized, "reauthentication_failed", "reauthentication failed")
+		if transition.abortCalls != 1 || transition.commitCalls != 0 {
+			t.Fatalf("wrong password transition: abort=%d commit=%d", transition.abortCalls, transition.commitCalls)
+		}
+	})
+
+	t.Run("authentication panic aborts", func(t *testing.T) {
+		transition := &fakeHTTPListenerTransition{}
+		authentication := httpListenerSessionAuth()
+		authentication.setHTTPListener = func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error) {
+			panic("private listener authentication state")
+		}
+		runtime := &fakeHTTPListenerRuntime{transition: transition}
+		result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), httpListenerPUT(strings.NewReader(body)))
+		assertErrorEnvelope(t, result, http.StatusInternalServerError, "internal_error", "request could not be completed")
+		if transition.abortCalls != 1 || transition.commitCalls != 0 || strings.Contains(result.Body.String(), "authentication") {
+			t.Fatalf("panic transition/body: abort=%d commit=%d body=%q", transition.abortCalls, transition.commitCalls, result.Body.String())
+		}
+	})
+
+	t.Run("runtime commit panic aborts", func(t *testing.T) {
+		transition := &fakeHTTPListenerTransition{onCommit: func() { panic("private runtime listener state") }}
+		authentication := httpListenerSessionAuth()
+		authentication.setHTTPListener = func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error) {
+			return authn.HTTPListenerControlResult{State: state}, nil
+		}
+		runtime := &fakeHTTPListenerRuntime{transition: transition}
+		result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), httpListenerPUT(strings.NewReader(body)))
+		assertErrorEnvelope(t, result, http.StatusInternalServerError, "internal_error", "request could not be completed")
+		if transition.abortCalls != 1 || transition.commitCalls != 1 || strings.Contains(result.Body.String(), "runtime") {
+			t.Fatalf("commit panic transition/body: abort=%d commit=%d body=%q", transition.abortCalls, transition.commitCalls, result.Body.String())
+		}
+	})
+
+	for _, test := range []struct {
+		name      string
+		commitErr error
+		status    int
+	}{
+		{name: "success", status: http.StatusOK},
+		{name: "commit failure", commitErr: errors.New("activate failed"), status: http.StatusServiceUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := &fakeHTTPListenerRuntime{effective: authn.HTTPListenerDisabled}
+			transition := &fakeHTTPListenerTransition{commitErr: test.commitErr, onCommit: func() {
+				if test.commitErr == nil {
+					runtime.effective = authn.HTTPListenerEnabled
+				}
+			}}
+			runtime.transition = transition
+			authentication := httpListenerSessionAuth()
+			authentication.setHTTPListener = func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error) {
+				return authn.HTTPListenerControlResult{State: state, SessionCredentials: authn.SessionCredentials{
+					Credential: "gfs_v1_rotated", ExpiresAt: now.Add(time.Hour), CSRFToken: "rotated-csrf",
+				}}, nil
+			}
+			result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), httpListenerPUT(strings.NewReader(body)))
+			if test.status == http.StatusOK {
+				if result.Code != http.StatusOK {
+					t.Fatalf("successful PUT = %d body=%s", result.Code, result.Body.String())
+				}
+				var response map[string]interface{}
+				if err := json.Unmarshal(result.Body.Bytes(), &response); err != nil {
+					t.Fatal(err)
+				}
+				if len(response) != 7 || response["csrf_token"] != "rotated-csrf" || response["effective_state"] != "enabled" || response["state_version"] != "8" {
+					t.Fatalf("successful PUT response = %#v", response)
+				}
+			} else {
+				assertErrorEnvelope(t, result, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable")
+			}
+			cookies := result.Result().Cookies()
+			if len(cookies) != 2 {
+				t.Fatalf("rotated cookies = %#v", cookies)
+			}
+			seen := map[string]bool{}
+			for _, cookie := range cookies {
+				seen[cookie.Name] = true
+				if !cookie.Secure || cookie.Path != "/" || cookie.Domain != "" || cookie.SameSite != http.SameSiteStrictMode {
+					t.Errorf("rotated cookie attributes = %#v", cookie)
+				}
+			}
+			if !seen[authn.SessionCookieName] || !seen[csrfCookieName] || transition.commitCalls != 1 || transition.abortCalls != 0 {
+				t.Fatalf("rotated result: cookies=%v commit=%d abort=%d", seen, transition.commitCalls, transition.abortCalls)
+			}
+		})
+
+	}
+
+	t.Run("version conflict aborts", func(t *testing.T) {
+		transition := &fakeHTTPListenerTransition{}
+		authentication := httpListenerSessionAuth()
+		authentication.setHTTPListener = func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error) {
+			return authn.HTTPListenerControlResult{}, authn.ErrNoChange
+		}
+		runtime := &fakeHTTPListenerRuntime{transition: transition}
+		result := serve(newHTTPListenerHandler(t, authentication, runtime, nil), httpListenerPUT(strings.NewReader(body)))
+		assertErrorEnvelope(t, result, http.StatusConflict, "conflict", "request conflicts with current state")
+		if transition.abortCalls != 1 || transition.commitCalls != 0 {
+			t.Fatalf("conflict transition: abort=%d commit=%d", transition.abortCalls, transition.commitCalls)
+		}
+	})
+}
+
+func TestPutHTTPListenerControlReauthenticationRateLimit(t *testing.T) {
+	limiter := &operationRateLimiter{denied: RateLimitPasswordReauthentication, retryAfter: 9 * time.Second}
+	authentication := httpListenerSessionAuth()
+	setCalls := 0
+	authentication.setHTTPListener = func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error) {
+		setCalls++
+		return authn.HTTPListenerControlResult{}, nil
+	}
+	runtime := &fakeHTTPListenerRuntime{}
+	body := &observingReader{data: []byte(`{"must":"not be read"}`)}
+	result := serve(newHTTPListenerHandler(t, authentication, runtime, limiter), httpListenerPUT(body))
+	assertRateLimited(t, result)
+	if result.Header().Get("Retry-After") != "9" || body.read || runtime.prepareCalls != 0 || setCalls != 0 {
+		t.Fatalf("reauth rate limit: retry=%q body=%v prepare=%d set=%d", result.Header().Get("Retry-After"), body.read, runtime.prepareCalls, setCalls)
+	}
+	if len(limiter.calls) != 2 || limiter.calls[0] != RateLimitSessionAuthentication || limiter.calls[1] != RateLimitPasswordReauthentication {
+		t.Fatalf("reauth limiter calls = %v", limiter.calls)
+	}
+}
+
+func TestPasswordReauthenticationRateLimitPolicy(t *testing.T) {
+	policy, ok := policyFor(RateLimitPasswordReauthentication)
+	if !ok || policy.clientTokens != 5 || policy.globalTokens != 100 {
+		t.Fatalf("password reauthentication policy = %#v valid=%v", policy, ok)
+	}
+
+	clock := &rateLimitTestClock{now: time.Unix(1_700_000_000, 0)}
+	clientLimiter, err := newLocalRateLimiter(clock.Now, defaultRateLimitEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= 5; attempt++ {
+		if allowed, _ := clientLimiter.Allow(net.ParseIP("192.0.2.10"), RateLimitPasswordReauthentication); !allowed {
+			t.Fatalf("per-IP reauthentication attempt %d denied", attempt)
+		}
+	}
+	if allowed, retry := clientLimiter.Allow(net.ParseIP("192.0.2.10"), RateLimitPasswordReauthentication); allowed || retry <= 0 {
+		t.Fatalf("per-IP reauthentication overflow = %v retry=%v", allowed, retry)
+	}
+
+	globalLimiter, err := newLocalRateLimiter(clock.Now, defaultRateLimitEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= 100; attempt++ {
+		ip := net.ParseIP(fmt.Sprintf("2001:db8:%x::1", attempt))
+		if allowed, _ := globalLimiter.Allow(ip, RateLimitPasswordReauthentication); !allowed {
+			t.Fatalf("global reauthentication attempt %d denied", attempt)
+		}
+	}
+	if allowed, retry := globalLimiter.Allow(net.ParseIP("2001:db8:ffff::1"), RateLimitPasswordReauthentication); allowed || retry <= 0 {
+		t.Fatalf("global reauthentication overflow = %v retry=%v", allowed, retry)
+	}
+}
+
+func TestSetupStatusIsStableNoStoreJSON(t *testing.T) {
+	status := authn.InstallationStatus{SetupAvailable: true}
+	authentication := &fakeAuth{installationStatus: func(context.Context) (authn.InstallationStatus, error) {
+		return status, nil
+	}}
+	handler := newHandler(t, authentication, &fakeIntake{})
+
+	result := serve(handler, request(http.MethodGet, "/setup/status", nil))
+	if result.Code != http.StatusOK || result.Body.String() != "{\"installed\":false,\"setup_available\":true}\n" {
+		t.Fatalf("uninstalled setup status = %d %q", result.Code, result.Body.String())
+	}
+	assertSecurityHeaders(t, result)
+
+	status = authn.InstallationStatus{Installed: true}
+	result = serve(handler, request(http.MethodGet, "/setup/status", nil))
+	if result.Code != http.StatusOK || result.Body.String() != "{\"installed\":true,\"setup_available\":false}\n" {
+		t.Fatalf("installed setup status = %d %q", result.Code, result.Body.String())
+	}
+	if authentication.statusCalls != 2 || authentication.bootstrapCalls != 0 || authentication.denialCalls != 0 {
+		t.Fatalf("status calls=%d bootstrap=%d denials=%d", authentication.statusCalls, authentication.bootstrapCalls, authentication.denialCalls)
+	}
+}
+
+func TestAuthorityRejectedBeforeBodyAndCredentials(t *testing.T) {
+	authentication := &fakeAuth{}
+	handler := newHandler(t, authentication, &fakeIntake{})
+	body := &observingReader{data: []byte(`{"username":"admin"}`)}
+	r := httptest.NewRequest(http.MethodPost, "https://unknown.example/bootstrap", body)
+	r.RemoteAddr = "192.0.2.10:1234"
+	result := serve(handler, r)
+	if result.Code != http.StatusMisdirectedRequest || body.read || authentication.bootstrapCalls != 0 || authentication.sessionCalls != 0 {
+		t.Fatalf("unknown Host = status %d body_read=%v bootstrap=%d session=%d", result.Code, body.read, authentication.bootstrapCalls, authentication.sessionCalls)
+	}
+
+	malformed := request(http.MethodGet, "/healthz", nil)
+	malformed.Host = "FILES.example"
+	if result := serve(handler, malformed); result.Code != http.StatusBadRequest {
+		t.Fatalf("malformed Host status = %d", result.Code)
+	}
+}
+
+func TestMultiHostOriginUsesCurrentAuthority(t *testing.T) {
+	policy, err := httpsecurity.NewHostPolicy(httpsecurity.HostPolicyAllowlist, []string{"app.example", "second.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var binding authn.BrowserBinding
+	authentication := &fakeAuth{
+		beginBinding: func(value authn.BrowserBinding) { binding = value },
+		begin: func(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error) {
+			expires := time.Now().Add(time.Hour)
+			return authn.SessionCredentials{Credential: "preauth", ExpiresAt: expires, CSRFToken: "csrf", Session: authn.SessionPrincipal{AbsoluteExpiresAt: expires}}, nil
+		},
+		bootstrap: func(context.Context, authn.BootstrapNetworkRequest) (authn.User, error) {
+			return authn.User{ID: 1, Username: "admin", Role: authn.RoleAdmin, CreatedAt: time.Now()}, nil
+		},
+	}
+	options := validOptions(t, authentication, &fakeIntake{})
+	options.HostPolicy = policy
+	handler, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mismatch := request(http.MethodPost, "/auth/login/begin", nil)
+	mismatch.Host = "second.example"
+	mismatch.Header.Set("Origin", "https://app.example")
+	mismatch.Header.Set("Sec-Fetch-Site", "same-origin")
+	if result := serve(handler, mismatch); result.Code != http.StatusForbidden || authentication.beginCalls != 0 {
+		t.Fatalf("mismatched current Origin = %d calls=%d", result.Code, authentication.beginCalls)
+	}
+
+	matched := request(http.MethodPost, "/auth/login/begin", nil)
+	matched.Host = "second.example"
+	matched.Header.Set("Origin", "https://second.example")
+	matched.Header.Set("Sec-Fetch-Site", "same-origin")
+	if result := serve(handler, matched); result.Code != http.StatusCreated || binding.Origin != "https://second.example" {
+		t.Fatalf("matched current Origin = %d binding=%q", result.Code, binding.Origin)
+	}
+
+	secret := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	bootstrap := request(http.MethodPost, "/bootstrap", strings.NewReader(fmt.Sprintf(`{"username":"admin","password":"password","bootstrap_secret":%q}`, secret)))
+	bootstrap.Host = "second.example"
+	bootstrap.Header.Set("Content-Type", "application/json")
+	bootstrap.Header.Set("Origin", "https://second.example")
+	bootstrap.Header.Set("Sec-Fetch-Site", "same-origin")
+	if result := serve(handler, bootstrap); result.Code != http.StatusCreated || authentication.bootstrapCalls != 1 {
+		t.Fatalf("dynamic bootstrap Origin = %d calls=%d body=%s", result.Code, authentication.bootstrapCalls, result.Body.String())
+	}
+}
+
+func TestHTTPFullCookiesHeaderAndHTTPSIsolation(t *testing.T) {
+	expires := time.Now().Add(time.Hour)
+	denialReason := ""
+	authentication := &fakeAuth{begin: func(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error) {
+		return authn.SessionCredentials{Credential: "http-preauth", ExpiresAt: expires, CSRFToken: "http-csrf", Session: authn.SessionPrincipal{AbsoluteExpiresAt: expires}}, nil
+	}, recordDenial: func(_ context.Context, request authn.AuthenticationDenialRequest) error {
+		denialReason = request.Reason
+		return nil
+	}}
+	options := validOptions(t, authentication, &fakeIntake{})
+	options.HTTPAccessFull = true
+	handler, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://app.example/auth/login/begin", nil)
+	r.RemoteAddr = "192.0.2.10:1234"
+	r.Header.Set("Origin", "http://app.example")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	result := serve(handler, r)
+	if result.Code != http.StatusCreated || result.Header().Get("X-GFP-Insecure-Transport") != "true" || result.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatalf("HTTP begin = %d insecure=%q HSTS=%q begin=%d session=%d denial=%q body=%s", result.Code, result.Header().Get("X-GFP-Insecure-Transport"), result.Header().Get("Strict-Transport-Security"), authentication.beginCalls, authentication.sessionCalls, denialReason, result.Body.String())
+	}
+	cookies := result.Result().Cookies()
+	if len(cookies) != 2 || cookies[0].Name != authn.InsecureHTTPSessionCookieName || cookies[1].Name != insecureCSRFCookieName || cookies[0].Secure || cookies[1].Secure || !cookies[0].HttpOnly || cookies[1].HttpOnly {
+		t.Fatalf("HTTP cookies = %#v", cookies)
+	}
+
+	ui := httptest.NewRequest(http.MethodGet, "http://app.example/", nil)
+	ui.RemoteAddr = "192.0.2.10:1234"
+	uiResult := serve(handler, ui)
+	if uiResult.Code != http.StatusOK || uiResult.Header().Get("X-GFP-Insecure-Transport") != "true" || !strings.Contains(uiResult.Body.String(), "insecure-transport-warning") {
+		t.Fatalf("HTTP UI = %d header=%q", uiResult.Code, uiResult.Header().Get("X-GFP-Insecure-Transport"))
+	}
+
+	before := authentication.sessionCalls
+	httpsSession := request(http.MethodGet, "/auth/session", nil)
+	httpsSession.AddCookie(cookies[0])
+	httpsSession.AddCookie(cookies[1])
+	if result := serve(handler, httpsSession); result.Code != http.StatusUnauthorized || authentication.sessionCalls != before {
+		t.Fatalf("HTTP cookies on HTTPS = %d auth calls=%d", result.Code, authentication.sessionCalls-before)
+	}
+
+	httpSession := httptest.NewRequest(http.MethodGet, "http://app.example/auth/session", nil)
+	httpSession.RemoteAddr = "192.0.2.10:1234"
+	httpSession.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "https-session"})
+	httpSession.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "https-csrf"})
+	if result := serve(handler, httpSession); result.Code != http.StatusUnauthorized || authentication.sessionCalls != before {
+		t.Fatalf("HTTPS cookies on HTTP = %d auth calls=%d", result.Code, authentication.sessionCalls-before)
+	}
+}
+
+func TestSessionCookieLifetimeUsesApplicationClock(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	r := request(http.MethodPost, "/auth/login/begin", nil)
+	authority := httpsecurity.RequestAuthority{
+		ClientIP: net.ParseIP("192.0.2.10"), Scheme: "https", Host: "app.example",
+		Authority: "app.example", Origin: "https://app.example",
+	}
+	r = r.WithContext(context.WithValue(r.Context(), requestAuthorityContextKey{}, authority))
+	credentials := authn.SessionCredentials{
+		Credential: "preauth", ExpiresAt: now.Add(1500 * time.Millisecond), CSRFToken: "csrf",
+		Cookie: http.Cookie{MaxAge: 3600},
+	}
+	result := httptest.NewRecorder()
+	if !setSessionCookies(result, r, credentials, now) {
+		t.Fatal("setSessionCookies() rejected valid credentials")
+	}
+	cookies := result.Result().Cookies()
+	if len(cookies) != 2 || cookies[0].MaxAge != 1 || cookies[1].MaxAge != 1 {
+		t.Fatalf("cookie Max-Age = %#v, want one second from application clock", cookies)
+	}
+
+	expired := httptest.NewRecorder()
+	credentials.ExpiresAt = now
+	if setSessionCookies(expired, r, credentials, now) || len(expired.Header().Values("Set-Cookie")) != 0 {
+		t.Fatalf("expired credentials issued cookies: %v", expired.Header().Values("Set-Cookie"))
+	}
+}
+
+func TestShareURLUsesVerifiedRequestAuthority(t *testing.T) {
+	policy, err := httpsecurity.NewHostPolicy(httpsecurity.HostPolicyAllowlist, []string{"app.example", "second.example:8443"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authentication := &fakeAuth{
+		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+			return authn.SessionPrincipal{}, nil
+		},
+		createShare: func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error) {
+			return authn.ShareCredentials{Token: "gfs_v1_share", Metadata: authn.Share{ID: 9, ResourceID: 7}}, nil
+		},
+	}
+	options := validOptions(t, authentication, &fakeIntake{})
+	options.HostPolicy = policy
+	handler, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := request(http.MethodPost, "/resources/7/shares", strings.NewReader(`{}`))
+	r.Host = "second.example:8443"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Cookie", authn.SessionCookieName+"=session")
+	r.Header.Set("X-CSRF-Token", "csrf")
+	r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "csrf"})
+	r.Header.Set("Origin", "https://second.example:8443")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	result := serve(handler, r)
+	if result.Code != http.StatusCreated || !strings.Contains(result.Body.String(), `"share_path":"/s/gfs_v1_share"`) || !strings.Contains(result.Body.String(), `"share_url":"https://second.example:8443/s/gfs_v1_share"`) {
+		t.Fatalf("share response = %d %s", result.Code, result.Body.String())
+	}
+}
+
 func TestUIReadinessAndResourceQueryPolicy(t *testing.T) {
 	authentication := &fakeAuth{
 		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
@@ -483,6 +1188,12 @@ func TestUIReadinessAndResourceQueryPolicy(t *testing.T) {
 				t.Fatalf("resource page = before %d limit %d", beforeID, limit)
 			}
 			return authn.ResourcePage{Resources: []authn.Resource{{ID: 8, OriginalFilename: "public.txt"}}}, nil
+		},
+		listShares: func(_ context.Context, _ authn.Actor, resourceID, beforeID int64, limit int) (authn.SharePage, error) {
+			if resourceID != 7 || beforeID != 9 || limit != 3 {
+				t.Fatalf("share page = resource %d before %d limit %d", resourceID, beforeID, limit)
+			}
+			return authn.SharePage{Shares: []authn.Share{{ID: 8, ResourceID: 7}}, HasMore: true, NextBeforeID: 8}, nil
 		},
 	}
 	options := validOptions(t, authentication, &fakeIntake{})
@@ -534,6 +1245,41 @@ func TestUIReadinessAndResourceQueryPolicy(t *testing.T) {
 		if result := serve(handler, r); result.Code != http.StatusBadRequest {
 			t.Errorf("resource query %q = %d body=%s", query, result.Code, result.Body.String())
 		}
+	}
+
+	shares := request(http.MethodGet, "/resources/7/shares?before_id=9&limit=3", nil)
+	shares.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+	if result := serve(handler, shares); result.Code != http.StatusOK || !strings.Contains(result.Body.String(), `"next_before_id":8`) || !strings.Contains(result.Body.String(), `"has_more":true`) {
+		t.Fatalf("valid Share query = %d %s", result.Code, result.Body.String())
+	}
+	for _, query := range []string{"?", "?before_id=", "?before_id=0", "?before_id=01", "?limit=0", "?limit=101", "?unknown=1", "?before_id=1%30"} {
+		r := request(http.MethodGet, "/resources/7/shares"+query, nil)
+		r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+		if result := serve(handler, r); result.Code != http.StatusBadRequest {
+			t.Errorf("Share query %q = %d body=%s", query, result.Code, result.Body.String())
+		}
+	}
+}
+
+func TestCreateShareCapacityIsConflictWithoutCapabilityLeak(t *testing.T) {
+	const token = "gfs_v1_must-not-appear-in-capacity-response"
+	authentication := &fakeAuth{
+		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+			return authn.SessionPrincipal{}, nil
+		},
+		createShare: func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error) {
+			return authn.ShareCredentials{Token: token}, authn.ErrShareCapacity
+		},
+	}
+	r := request(http.MethodPost, "/resources/7/shares", strings.NewReader(`{}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Cookie", authn.SessionCookieName+"=session")
+	r.Header.Set("X-CSRF-Token", "csrf")
+	browser(r)
+	result := serve(newHandler(t, authentication, &fakeIntake{}), r)
+	assertErrorEnvelope(t, result, http.StatusConflict, "conflict", "request conflicts with current state")
+	if result.Header().Get("Retry-After") != "" || strings.Contains(result.Body.String(), token) {
+		t.Fatalf("Share capacity response Retry-After=%q body=%s", result.Header().Get("Retry-After"), result.Body.String())
 	}
 }
 
@@ -603,6 +1349,18 @@ func (b *gatedBlob) Read(destination []byte) (int, error) {
 
 func (b *gatedBlob) Close() error { b.closed = true; return nil }
 func (b *gatedBlob) Size() int64  { return int64(len(b.first) + len(b.second)) }
+
+type staticBlob struct {
+	*bytes.Reader
+	closed bool
+}
+
+func newStaticBlob(value []byte) *staticBlob {
+	return &staticBlob{Reader: bytes.NewReader(value)}
+}
+
+func (b *staticBlob) Close() error { b.closed = true; return nil }
+func (b *staticBlob) Size() int64  { return int64(b.Reader.Len()) }
 
 type firstWriteRecorder struct {
 	header     http.Header
@@ -690,6 +1448,116 @@ func TestResourceDownloadStreamsWithSafeHeadersAndConcealsAccess(t *testing.T) {
 	assertErrorEnvelope(t, serve(handler, concealed), http.StatusNotFound, "not_found", "resource was not found")
 }
 
+func TestDownloadAdmissionHashCapacityAndProbeIsolation(t *testing.T) {
+	resource := authn.Resource{
+		ID: 7, OwnerID: 4, OriginalFilename: "share.txt", ContentType: "text/plain", Size: 1,
+		SHA256: strings.Repeat("a", 64), Status: authn.ResourceStatusActive,
+		StorageKey: strings.Repeat("b", 64), ArtifactID: strings.Repeat("c", 64), ArtifactIdentity: strings.Repeat("d", 48),
+	}
+	started := make(chan struct{}, maxConcurrentBlobHashes)
+	release := make(chan struct{})
+	authentication := &fakeAuth{resolveShare: func(context.Context, string) (authn.Resource, error) {
+		return resource, nil
+	}}
+	uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
+		started <- struct{}{}
+		<-release
+		return newStaticBlob([]byte("x")), nil
+	}}
+	handler := newHandler(t, authentication, uploads)
+
+	type result struct {
+		response *httptest.ResponseRecorder
+	}
+	results := make(chan result, maxConcurrentBlobHashes)
+	for index := 0; index < maxConcurrentBlobHashes; index++ {
+		r := request(http.MethodGet, fmt.Sprintf("/s/capability-%d", index), nil)
+		r.RemoteAddr = net.JoinHostPort(fmt.Sprintf("192.0.2.%d", index+1), "1234")
+		go func() { results <- result{response: serve(handler, r)} }()
+		waitForTestSignal(t, started, "download did not enter OpenVerifiedBlob")
+	}
+
+	blocked := request(http.MethodGet, "/s/capability-overflow", nil)
+	blocked.RemoteAddr = "192.0.2.100:1234"
+	overflow := serve(handler, blocked)
+	assertErrorEnvelope(t, overflow, http.StatusServiceUnavailable, "service_unavailable", "service is at request capacity")
+	if overflow.Header().Get("Retry-After") != "1" || strings.Contains(overflow.Body.String(), "capability-overflow") {
+		t.Fatalf("hash capacity response = Retry-After %q body=%s", overflow.Header().Get("Retry-After"), overflow.Body.String())
+	}
+	if health := serve(handler, request(http.MethodGet, "/healthz", nil)); health.Code != http.StatusNoContent {
+		t.Fatalf("health during Share hash saturation = %d %s", health.Code, health.Body.String())
+	}
+
+	close(release)
+	for index := 0; index < maxConcurrentBlobHashes; index++ {
+		completed := <-results
+		if completed.response.Code != http.StatusOK || completed.response.Body.String() != "x" {
+			t.Fatalf("completed download = %d %q", completed.response.Code, completed.response.Body.String())
+		}
+	}
+	after := request(http.MethodGet, "/s/capability-after-release", nil)
+	after.RemoteAddr = "192.0.2.101:1234"
+	if response := serve(handler, after); response.Code != http.StatusOK || response.Body.String() != "x" {
+		t.Fatalf("download after release = %d %q", response.Code, response.Body.String())
+	}
+}
+
+func TestDownloadHashPermitReleasesOnVerificationError(t *testing.T) {
+	resource := authn.Resource{ID: 1, OriginalFilename: "failed.bin", Size: 1}
+	authentication := &fakeAuth{resolveShare: func(context.Context, string) (authn.Resource, error) {
+		return resource, nil
+	}}
+	uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
+		return nil, intake.ErrVerification
+	}}
+	handler := newHandler(t, authentication, uploads)
+	for index := 0; index < maxConcurrentBlobHashes+2; index++ {
+		r := request(http.MethodGet, fmt.Sprintf("/s/error-%d", index), nil)
+		r.RemoteAddr = net.JoinHostPort(fmt.Sprintf("198.51.100.%d", index+1), "1234")
+		response := serve(handler, r)
+		assertErrorEnvelope(t, response, http.StatusInternalServerError, "internal_error", "request could not be completed")
+	}
+}
+
+func TestShareRevocationDoesNotCancelAuthorizedInFlightDownload(t *testing.T) {
+	release := make(chan struct{})
+	blob := &gatedBlob{first: []byte("abc"), second: []byte("def"), release: release}
+	resource := authn.Resource{
+		ID: 7, OriginalFilename: "share.txt", Size: 6, StorageKey: strings.Repeat("a", 64),
+		ArtifactID: strings.Repeat("b", 64), ArtifactIdentity: strings.Repeat("c", 48), SHA256: strings.Repeat("d", 64),
+	}
+	var revoked atomic.Bool
+	authentication := &fakeAuth{resolveShare: func(context.Context, string) (authn.Resource, error) {
+		if revoked.Load() {
+			return authn.Resource{}, authn.ErrNotFound
+		}
+		return resource, nil
+	}}
+	uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
+		return blob, nil
+	}}
+	handler := newHandler(t, authentication, uploads)
+	first := request(http.MethodGet, "/s/frozen-revocation-capability", nil)
+	recorder := &firstWriteRecorder{header: make(http.Header), firstWrite: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(recorder, first)
+		close(done)
+	}()
+	waitForTestSignal(t, recorder.firstWrite, "authorized Share download did not start")
+
+	// This models a completed RevokeShare transaction. New authorization is
+	// concealed as 404, while no cancellation lease interrupts the old stream.
+	revoked.Store(true)
+	second := serve(handler, request(http.MethodGet, "/s/frozen-revocation-capability", nil))
+	assertErrorEnvelope(t, second, http.StatusNotFound, "not_found", "resource was not found")
+	close(release)
+	waitForTestSignal(t, done, "authorized download did not finish after revocation")
+	if recorder.status != http.StatusOK || recorder.body.String() != "abcdef" || !blob.closed {
+		t.Fatalf("in-flight download = %d %q closed=%v", recorder.status, recorder.body.String(), blob.closed)
+	}
+}
+
 func TestDirectPanicRecoveryBeforeAndAfterCommit(t *testing.T) {
 	for _, test := range []struct {
 		name       string
@@ -743,6 +1611,140 @@ func TestDirectPanicRecoveryBeforeAndAfterCommit(t *testing.T) {
 	}
 }
 
+func TestHSTSDisabledAcrossResponseAndRecoveryPaths(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       string
+		handler    http.Handler
+		wantStatus int
+		wantAbort  bool
+	}{
+		{
+			name: "buffered normal", path: "/setup/status", wantStatus: http.StatusOK,
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "injected")
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				_, _ = w.Write([]byte("{}"))
+			}),
+		},
+		{
+			name: "buffered error", path: "/setup/status", wantStatus: http.StatusBadRequest,
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "injected")
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"bad"}`))
+			}),
+		},
+		{
+			name: "buffered panic", path: "/setup/status", wantStatus: http.StatusInternalServerError,
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "injected")
+				panic("private buffered panic")
+			}),
+		},
+		{
+			name: "direct normal", path: "/", wantStatus: http.StatusOK,
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "injected")
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write([]byte("page"))
+			}),
+		},
+		{
+			name: "direct panic", path: "/", wantStatus: http.StatusInternalServerError,
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "injected")
+				panic("private direct panic")
+			}),
+		},
+		{
+			name: "stream normal", path: "/s/gfs_v1_token", wantStatus: http.StatusOK,
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "injected")
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Content-Length", "1")
+				_, _ = w.Write([]byte("x"))
+			}),
+		},
+		{
+			name: "stream panic before commit", path: "/s/gfs_v1_token", wantStatus: http.StatusInternalServerError,
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "injected")
+				panic("private stream panic")
+			}),
+		},
+		{
+			name: "stream panic after commit", path: "/s/gfs_v1_token", wantStatus: http.StatusOK, wantAbort: true,
+			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "injected")
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Content-Length", "1")
+				_, _ = w.Write([]byte("x"))
+				panic("private committed stream panic")
+			}),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler := routeAwareRecovery(test.handler, false)
+			result := httptest.NewRecorder()
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				handler.ServeHTTP(result, request(http.MethodGet, test.path, nil))
+			}()
+			if test.wantAbort && recovered != http.ErrAbortHandler || !test.wantAbort && recovered != nil {
+				t.Fatalf("recovered panic = %#v, want abort=%v", recovered, test.wantAbort)
+			}
+			if result.Code != test.wantStatus || result.Header().Get("Strict-Transport-Security") != "" {
+				t.Fatalf("response = %d HSTS=%q headers=%v", result.Code, result.Header().Get("Strict-Transport-Security"), result.Header())
+			}
+		})
+	}
+}
+
+func TestHSTSDisabledOnApplicationHTTPSNormalErrorPanicAndStream(t *testing.T) {
+	resource := authn.Resource{
+		ID: 1, OriginalFilename: "dual.bin", Size: 1, StorageKey: strings.Repeat("a", 64),
+		ArtifactID: strings.Repeat("b", 64), ArtifactIdentity: strings.Repeat("c", 48), SHA256: strings.Repeat("d", 64),
+	}
+	authentication := &fakeAuth{
+		installationStatus: func(context.Context) (authn.InstallationStatus, error) {
+			panic("private setup panic")
+		},
+		resolveShare: func(context.Context, string) (authn.Resource, error) { return resource, nil },
+	}
+	uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
+		return newStaticBlob([]byte("x")), nil
+	}}
+	options := validOptions(t, authentication, uploads)
+	options.HTTPAccessFull = true
+	options.HSTSEnabled = false
+	handler, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		path   string
+		status int
+	}{
+		{name: "normal", path: "/", status: http.StatusOK},
+		{name: "error", path: "/not-a-route", status: http.StatusNotFound},
+		{name: "panic", path: "/setup/status", status: http.StatusInternalServerError},
+		{name: "stream", path: "/s/dual-capability", status: http.StatusOK},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := serve(handler, request(http.MethodGet, test.path, nil))
+			if response.Code != test.status || response.Header().Get("Strict-Transport-Security") != "" {
+				t.Fatalf("response = %d HSTS=%q body=%q", response.Code, response.Header().Get("Strict-Transport-Security"), response.Body.String())
+			}
+		})
+	}
+}
+
 func TestBootstrapStrictJSONAndSecret(t *testing.T) {
 	secret := bytes.Repeat([]byte{7}, 32)
 	encoded := base64.RawURLEncoding.EncodeToString(secret)
@@ -757,6 +1759,7 @@ func TestBootstrapStrictJSONAndSecret(t *testing.T) {
 	body := fmt.Sprintf(`{"username":"admin","password":"correct horse","bootstrap_secret":%q}`, encoded)
 	r := request(http.MethodPost, "/bootstrap", strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
+	browser(r)
 	result := serve(handler, r)
 	if result.Code != http.StatusCreated {
 		t.Fatalf("bootstrap = %d %s", result.Code, result.Body.String())
@@ -772,12 +1775,14 @@ func TestBootstrapStrictJSONAndSecret(t *testing.T) {
 	}
 
 	for name, payload := range map[string]string{
-		"unknown field": fmt.Sprintf(`{"username":"admin","password":"password","bootstrap_secret":%q,"extra":true}`, encoded),
-		"padded secret": fmt.Sprintf(`{"username":"admin","password":"password","bootstrap_secret":%q}`, encoded+"="),
-		"short secret":  fmt.Sprintf(`{"username":"admin","password":"password","bootstrap_secret":%q}`, base64.RawURLEncoding.EncodeToString(secret[:31])),
+		"unknown field":    fmt.Sprintf(`{"username":"admin","password":"password","bootstrap_secret":%q,"extra":true}`, encoded),
+		"duplicate secret": fmt.Sprintf(`{"username":"admin","password":"password","bootstrap_secret":%q,"bootstrap_secret":%q}`, encoded, encoded),
+		"padded secret":    fmt.Sprintf(`{"username":"admin","password":"password","bootstrap_secret":%q}`, encoded+"="),
+		"short secret":     fmt.Sprintf(`{"username":"admin","password":"password","bootstrap_secret":%q}`, base64.RawURLEncoding.EncodeToString(secret[:31])),
 	} {
 		r := request(http.MethodPost, "/bootstrap", strings.NewReader(payload))
 		r.Header.Set("Content-Type", "application/json")
+		browser(r)
 		response := serve(handler, r)
 		if response.Code != http.StatusBadRequest {
 			t.Errorf("%s status = %d body %s", name, response.Code, response.Body.String())
@@ -788,8 +1793,44 @@ func TestBootstrapStrictJSONAndSecret(t *testing.T) {
 	}
 }
 
+func TestBootstrapRejectsOriginAndFetchBeforeBodyOrAuth(t *testing.T) {
+	authentication := &fakeAuth{}
+	handler := newHandler(t, authentication, &fakeIntake{})
+	tests := []struct {
+		name   string
+		origin string
+		fetch  string
+	}{
+		{name: "missing origin", fetch: "same-origin"},
+		{name: "wrong dynamic origin", origin: "https://attacker.example", fetch: "same-origin"},
+		{name: "missing fetch", origin: "https://app.example"},
+		{name: "wrong fetch", origin: "https://app.example", fetch: "cross-site"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := &observingReader{data: []byte(`{"username":"admin","password":"private","bootstrap_secret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`)}
+			r := request(http.MethodPost, "/bootstrap", body)
+			r.Header.Set("Content-Type", "application/json")
+			if test.origin != "" {
+				r.Header.Set("Origin", test.origin)
+			}
+			if test.fetch != "" {
+				r.Header.Set("Sec-Fetch-Site", test.fetch)
+			}
+			result := serve(handler, r)
+			assertErrorEnvelope(t, result, http.StatusForbidden, "origin_rejected", "browser request was rejected")
+			if body.read {
+				t.Fatal("bootstrap body was read before browser boundary rejection")
+			}
+		})
+	}
+	if authentication.bootstrapCalls != 0 || authentication.statusCalls != 0 || authentication.denialCalls != 0 || authentication.sessionCalls != 0 {
+		t.Fatalf("auth calls after boundary rejection: bootstrap=%d status=%d denial=%d session=%d", authentication.bootstrapCalls, authentication.statusCalls, authentication.denialCalls, authentication.sessionCalls)
+	}
+}
+
 func TestLoginCookieLifecycleAndCredentialExclusivity(t *testing.T) {
-	now := time.Unix(1_700_000_000, 0).UTC()
+	now := time.Now().UTC()
 	coreCookie := func(value string) http.Cookie {
 		return http.Cookie{Name: authn.SessionCookieName, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Expires: now.Add(time.Hour), MaxAge: 3600}
 	}
@@ -859,7 +1900,7 @@ func TestLoginCookieLifecycleAndCredentialExclusivity(t *testing.T) {
 }
 
 func TestBeginLoginReplacesOnlyOneStaleSessionCookie(t *testing.T) {
-	now := time.Unix(1_700_000_000, 0).UTC()
+	now := time.Now().UTC()
 	newPreAuth := func(value string) authn.SessionCredentials {
 		return authn.SessionCredentials{
 			Cookie:    http.Cookie{Name: authn.SessionCookieName, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Expires: now.Add(time.Hour), MaxAge: 3600},
@@ -1638,6 +2679,7 @@ func TestPanicReturnsGenericJSON(t *testing.T) {
 	handler := newHandler(t, authentication, &fakeIntake{})
 	r := request(http.MethodPost, "/bootstrap", strings.NewReader(fmt.Sprintf(`{"username":"admin","password":"panic-password","bootstrap_secret":%q}`, secret)))
 	r.Header.Set("Content-Type", "application/json")
+	browser(r)
 	result := serve(handler, r)
 	if result.Code != http.StatusInternalServerError || strings.Contains(result.Body.String(), "credential") || strings.Contains(result.Body.String(), "panic-password") {
 		t.Fatalf("panic response = %d %s", result.Code, result.Body.String())
@@ -1656,6 +2698,7 @@ func TestNilPanicReturnsGenericJSON(t *testing.T) {
 	handler := newHandler(t, authentication, &fakeIntake{})
 	r := request(http.MethodPost, "/bootstrap", strings.NewReader(fmt.Sprintf(`{"username":"admin","password":"panic-password","bootstrap_secret":%q}`, secret)))
 	r.Header.Set("Content-Type", "application/json")
+	browser(r)
 	result := serve(handler, r)
 	assertErrorEnvelope(t, result, http.StatusInternalServerError, "internal_error", "request could not be completed")
 	assertSecurityHeaders(t, result)
@@ -2226,6 +3269,222 @@ func TestLocalRateLimiterPoliciesConcurrencyCapacityAndRefill(t *testing.T) {
 	}
 }
 
+func TestRequestRateLimiterPseudonymsBoundsAndFailClosed(t *testing.T) {
+	clock := &rateLimitTestClock{now: time.Unix(1_700_000_000, 0)}
+	limiter, err := newRequestRateLimiter(clock.Now, defaultRateLimitEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := net.ParseIP("192.0.2.1")
+	for index := 0; index < requestRateLimit; index++ {
+		if allowed, retry := limiter.Allow(ip, nil); !allowed || retry != 0 {
+			t.Fatalf("site request %d allowed=%v retry=%v", index+1, allowed, retry)
+		}
+	}
+	if allowed, retry := limiter.Allow(ip, nil); allowed || retry <= 0 {
+		t.Fatalf("site overflow allowed=%v retry=%v", allowed, retry)
+	}
+
+	ipv6Site, err := newRequestRateLimiter(clock.Now, defaultRateLimitEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < requestRateLimit; index++ {
+		client := net.ParseIP(fmt.Sprintf("2001:db8:10:20::%x", index+1))
+		if allowed, retry := ipv6Site.Allow(client, nil); !allowed || retry != 0 {
+			t.Fatalf("same-/64 site request %d allowed=%v retry=%v", index+1, allowed, retry)
+		}
+	}
+	if allowed, retry := ipv6Site.Allow(net.ParseIP("2001:db8:10:20::ffff"), nil); allowed || retry <= 0 {
+		t.Fatalf("same-/64 site overflow allowed=%v retry=%v", allowed, retry)
+	}
+	if allowed, retry := ipv6Site.Allow(net.ParseIP("2001:db8:10:21::1"), nil); !allowed || retry != 0 {
+		t.Fatalf("different-/64 site request allowed=%v retry=%v", allowed, retry)
+	}
+	if len(ipv6Site.site) != 2 {
+		t.Fatalf("site IPv6 /64 entries = %d, want 2", len(ipv6Site.site))
+	}
+
+	key := bytes.Repeat([]byte{0x71}, capabilityPseudonymKeyLength)
+	token := "gfs_v1_never-store-this-raw-capability"
+	pseudonym := capabilityPseudonym(key, token)
+	if pseudonym == capabilityPseudonym(bytes.Repeat([]byte{0x72}, capabilityPseudonymKeyLength), token) || pseudonym == capabilityPseudonym(key, token+"-different") {
+		t.Fatal("capability pseudonym did not bind both the dedicated key and token")
+	}
+	for index := 0; index < requestRateLimit; index++ {
+		client := net.ParseIP(fmt.Sprintf("2001:db8:%x::1", index+1))
+		if allowed, retry := limiter.Allow(client, &pseudonym); !allowed || retry != 0 {
+			t.Fatalf("capability request %d allowed=%v retry=%v", index+1, allowed, retry)
+		}
+	}
+	if allowed, retry := limiter.Allow(net.ParseIP("2001:db8:ffff::1"), &pseudonym); allowed || retry <= 0 {
+		t.Fatalf("capability overflow allowed=%v retry=%v", allowed, retry)
+	}
+	if len(limiter.capabilities) != 1 {
+		t.Fatalf("capability map entries = %d, want one pseudonym", len(limiter.capabilities))
+	}
+
+	shareClients, err := newRequestRateLimiter(clock.Now, defaultRateLimitEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < requestRateLimit; index++ {
+		client := net.ParseIP(fmt.Sprintf("2001:db8:30:40::%x", index+1))
+		capability := capabilityPseudonym(key, fmt.Sprintf("rotating-capability-%d", index))
+		if allowed, retry := shareClients.Allow(client, &capability); !allowed || retry != 0 {
+			t.Fatalf("same-/64 Share request %d allowed=%v retry=%v", index+1, allowed, retry)
+		}
+	}
+	shareClientKey, valid := canonicalIPKey(net.ParseIP("2001:db8:30:40::1"))
+	if !valid {
+		t.Fatal("Share client IPv6 fixture is invalid")
+	}
+	shareClients.mu.Lock()
+	siteBucket := shareClients.site[shareClientKey]
+	siteBucket.tokens = requestRateLimit
+	shareClients.site[shareClientKey] = siteBucket
+	shareClients.mu.Unlock()
+	overflowCapability := capabilityPseudonym(key, "overflow-capability")
+	if allowed, retry := shareClients.Allow(net.ParseIP("2001:db8:30:40::ffff"), &overflowCapability); allowed || retry <= 0 {
+		t.Fatalf("same-/64 Share per-IP overflow allowed=%v retry=%v", allowed, retry)
+	}
+	isolatedCapability := capabilityPseudonym(key, "isolated-capability")
+	if allowed, retry := shareClients.Allow(net.ParseIP("2001:db8:30:41::1"), &isolatedCapability); !allowed || retry != 0 {
+		t.Fatalf("different-/64 Share request allowed=%v retry=%v", allowed, retry)
+	}
+	if len(shareClients.shareClients) != 2 {
+		t.Fatalf("Share client IPv6 /64 entries = %d, want 2", len(shareClients.shareClients))
+	}
+
+	bounded, err := newRequestRateLimiter(clock.Now, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed, _ := bounded.Allow(net.ParseIP("198.51.100.1"), nil); !allowed {
+		t.Fatal("first bounded site request denied")
+	}
+	if allowed, _ := bounded.Allow(net.ParseIP("198.51.100.2"), nil); !allowed {
+		t.Fatal("second bounded site request denied")
+	}
+	if allowed, retry := bounded.Allow(net.ParseIP("198.51.100.3"), nil); allowed || retry <= 0 || len(bounded.site) != 2 {
+		t.Fatalf("bounded overflow allowed=%v retry=%v entries=%d", allowed, retry, len(bounded.site))
+	}
+}
+
+func TestDownloadAdmissionDimensionsAndIdempotentRelease(t *testing.T) {
+	t.Run("per IP", func(t *testing.T) {
+		admission := newDownloadAdmission()
+		ip := net.ParseIP("192.0.2.1")
+		releases := make([]func(), 0, maxDownloadsPerIP)
+		for index := 0; index < maxDownloadsPerIP; index++ {
+			capability := capabilityPseudonym([]byte("dedicated-test-key-material-12345"), fmt.Sprintf("cap-%d", index))
+			release, allowed := admission.TryAcquire(ip, &capability)
+			if !allowed {
+				t.Fatalf("per-IP acquisition %d denied", index+1)
+			}
+			releases = append(releases, release)
+		}
+		if _, allowed := admission.TryAcquire(ip, nil); allowed {
+			t.Fatal("per-IP overflow allowed")
+		}
+		releases[0]()
+		releases[0]()
+		if release, allowed := admission.TryAcquire(ip, nil); !allowed {
+			t.Fatal("idempotently released per-IP permit was not reusable")
+		} else {
+			release()
+		}
+		for _, release := range releases[1:] {
+			release()
+		}
+	})
+
+	t.Run("per IPv6 /64", func(t *testing.T) {
+		admission := newDownloadAdmission()
+		releases := make([]func(), 0, maxDownloadsPerIP)
+		for index := 0; index < maxDownloadsPerIP; index++ {
+			client := net.ParseIP(fmt.Sprintf("2001:db8:50:60::%x", index+1))
+			capability := capabilityPseudonym([]byte("dedicated-test-key-material-12345"), fmt.Sprintf("ipv6-cap-%d", index))
+			release, allowed := admission.TryAcquire(client, &capability)
+			if !allowed {
+				t.Fatalf("same-/64 download acquisition %d denied", index+1)
+			}
+			releases = append(releases, release)
+		}
+		overflowCapability := capabilityPseudonym([]byte("dedicated-test-key-material-12345"), "ipv6-overflow")
+		if _, allowed := admission.TryAcquire(net.ParseIP("2001:db8:50:60::ffff"), &overflowCapability); allowed {
+			t.Fatal("same-/64 download overflow allowed")
+		}
+		isolatedCapability := capabilityPseudonym([]byte("dedicated-test-key-material-12345"), "ipv6-isolated")
+		isolatedRelease, allowed := admission.TryAcquire(net.ParseIP("2001:db8:50:61::1"), &isolatedCapability)
+		if !allowed {
+			t.Fatal("different-/64 download acquisition denied")
+		}
+		if len(admission.clients) != 2 {
+			t.Fatalf("download IPv6 /64 entries = %d, want 2", len(admission.clients))
+		}
+		isolatedRelease()
+		for _, release := range releases {
+			release()
+		}
+	})
+
+	t.Run("per Share", func(t *testing.T) {
+		admission := newDownloadAdmission()
+		capability := capabilityPseudonym([]byte("dedicated-test-key-material-12345"), "shared")
+		var releases []func()
+		for index := 0; index < maxDownloadsPerShare; index++ {
+			release, allowed := admission.TryAcquire(net.ParseIP(fmt.Sprintf("198.51.100.%d", index+1)), &capability)
+			if !allowed {
+				t.Fatalf("per-Share acquisition %d denied", index+1)
+			}
+			releases = append(releases, release)
+		}
+		if _, allowed := admission.TryAcquire(net.ParseIP("198.51.100.100"), &capability); allowed {
+			t.Fatal("per-Share overflow allowed")
+		}
+		for _, release := range releases {
+			release()
+		}
+	})
+
+	t.Run("global", func(t *testing.T) {
+		admission := newDownloadAdmission()
+		releases := make([]func(), 0, maxConcurrentDownloads)
+		for index := 0; index < maxConcurrentDownloads; index++ {
+			ip := net.ParseIP(fmt.Sprintf("2001:db8:%x::1", index+1))
+			release, allowed := admission.TryAcquire(ip, nil)
+			if !allowed {
+				t.Fatalf("global acquisition %d denied", index+1)
+			}
+			releases = append(releases, release)
+		}
+		if _, allowed := admission.TryAcquire(net.ParseIP("2001:db8:ffff::1"), nil); allowed {
+			t.Fatal("global overflow allowed")
+		}
+		for _, release := range releases {
+			release()
+		}
+	})
+}
+
+func TestAggregateBandwidthLimiterHonorsContext(t *testing.T) {
+	limiter := newAggregateBandwidthLimiter()
+	limiter.mu.Lock()
+	limiter.tokens = 0
+	limiter.last = time.Now()
+	limiter.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	started := time.Now()
+	if err := limiter.Wait(ctx, downloadCopyBufferSize); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Wait(canceled) error = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		t.Fatalf("canceled bandwidth wait took %v", elapsed)
+	}
+}
+
 type rateLimitCall struct {
 	ip        net.IP
 	operation RateLimitOperation
@@ -2235,6 +3494,20 @@ type recordingRateLimiter struct {
 	allowed    bool
 	retryAfter time.Duration
 	calls      []rateLimitCall
+}
+
+type operationRateLimiter struct {
+	denied     RateLimitOperation
+	retryAfter time.Duration
+	calls      []RateLimitOperation
+}
+
+func (l *operationRateLimiter) Allow(_ net.IP, operation RateLimitOperation) (bool, time.Duration) {
+	l.calls = append(l.calls, operation)
+	if operation == l.denied {
+		return false, l.retryAfter
+	}
+	return true, 0
 }
 
 func (l *recordingRateLimiter) Allow(ip net.IP, operation RateLimitOperation) (bool, time.Duration) {

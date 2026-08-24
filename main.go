@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -21,15 +20,13 @@ func realMain() int {
 		log.New(os.Stderr, "", 0).Printf("invalid build metadata: %v", err)
 		return 1
 	}
-	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
-		fmt.Fprintln(os.Stdout, buildinfo.String())
-		return 0
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := startup.Run(ctx, os.Args[1:], os.Environ(), startup.SystemDependencies()); err != nil {
+	dependencies := startup.SystemDependencies()
+	dependencies.Version = buildinfo.String()
+	if err := startup.Run(ctx, os.Args[1:], os.Environ(), dependencies); err != nil {
 		log.New(os.Stderr, "", 0).Print(err)
 		return 1
 	}

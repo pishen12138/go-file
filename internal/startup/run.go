@@ -1,10 +1,9 @@
 package startup
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"runtime"
 
@@ -22,22 +21,72 @@ func Run(ctx context.Context, args, environ []string, dependencies Dependencies)
 }
 
 func run(ctx context.Context, args, environ []string, dependencies Dependencies, goos string) error {
-	operatorRestore := len(args) == 2 && args[0] == "operator" && args[1] == "restore-rebind"
-	operatorLegacySeal := len(args) == 3 && args[0] == "operator" && args[1] == "legacy-seal"
-	parseArgs := args
-	if operatorRestore || operatorLegacySeal {
-		parseArgs = nil
+	parsed, err := parseCommand(args)
+	if err != nil {
+		return err
 	}
-	config, err := ParseConfig(parseArgs, environ)
+	switch parsed.kind {
+	case commandHelp:
+		if nilInterface(dependencies.Output) {
+			return startupFailure("validate output", errors.New("output is required"))
+		}
+		if _, err := io.WriteString(dependencies.Output, helpText); err != nil {
+			return startupFailure("write command output", err)
+		}
+		return nil
+	case commandVersion:
+		if dependencies.Version == "" {
+			return startupFailure("validate version", errors.New("version is required"))
+		}
+		return writeLine(dependencies.Output, dependencies.Version)
+	case commandConfigInit:
+		if err := rejectFileConfigEnvironment(environ); err != nil {
+			return err
+		}
+		if dependencies.InitializeConfigFile == nil {
+			return startupFailure("validate dependencies", errors.New("configuration initializer is required"))
+		}
+		if err := dependencies.InitializeConfigFile(parsed.configPath); err != nil {
+			return startupFailure("initialize configuration", err)
+		}
+		return writeLine(dependencies.Output, "PASS configuration initialized")
+	}
+
+	var config Config
+	if parsed.configPath != "" {
+		if err := rejectFileConfigEnvironment(environ); err != nil {
+			return err
+		}
+		if dependencies.LoadConfigFile == nil {
+			return startupFailure("validate dependencies", errors.New("configuration loader is required"))
+		}
+		config, err = dependencies.LoadConfigFile(parsed.configPath)
+	} else {
+		config, err = ParseConfig(nil, environ)
+	}
 	if err != nil {
 		return err
 	}
 	defer config.EraseSecrets()
-	if operatorRestore {
+
+	switch parsed.kind {
+	case commandConfigValidate:
+		return writeConfigSummary(dependencies.Output, config)
+	case commandDoctor:
+		return doctor(ctx, config, dependencies, goos)
+	case commandInstall:
+		return install(ctx, config, dependencies, goos, parsed.adminUsername, parsed.passwordFile)
+	case commandRestoreRebind:
 		return runRestoreRebind(ctx, config, dependencies, goos)
-	}
-	if operatorLegacySeal {
-		return runLegacySeal(ctx, config, dependencies, goos, args[2])
+	case commandLegacySeal:
+		return runLegacySeal(ctx, config, dependencies, goos, parsed.operand, parsed.passwordFile)
+	case commandResourceInspect:
+		return runResourceAuthorityTransition(ctx, config, dependencies, goos, "")
+	case commandResourceTransition:
+		return runResourceAuthorityTransition(ctx, config, dependencies, goos, parsed.operand)
+	case commandServe:
+	default:
+		return invalidConfig("command")
 	}
 
 	runtime, err := build(ctx, config, dependencies, goos)
@@ -52,15 +101,15 @@ func run(ctx context.Context, args, environ []string, dependencies Dependencies,
 	return nil
 }
 
-func runLegacySeal(ctx context.Context, config Config, dependencies Dependencies, goos, username string) error {
+func runResourceAuthorityTransition(ctx context.Context, config Config, dependencies Dependencies, goos, expectedDigest string) error {
 	if ctx == nil {
 		return startupFailure("validate context", errors.New("context is required"))
 	}
 	if err := ctx.Err(); err != nil {
 		return startupFailure("validate context", err)
 	}
-	if nilInterface(dependencies.Random) || nilInterface(dependencies.Input) || dependencies.Clock == nil {
-		return startupFailure("validate dependencies", errors.New("random reader, input, and clock are required"))
+	if dependencies.Clock == nil || expectedDigest == "" && nilInterface(dependencies.Output) {
+		return startupFailure("validate dependencies", errors.New("clock and inspect output are required"))
 	}
 	if dependencies.Clock().IsZero() {
 		return startupFailure("validate dependencies", errors.New("clock must return a non-zero time"))
@@ -74,8 +123,93 @@ func runLegacySeal(ctx context.Context, config Config, dependencies Dependencies
 	if len(config.BootstrapSecret) != 0 {
 		return startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
 	}
-	passwordValue, err := readOperatorPassword(dependencies.Input)
+	db, err := OpenDatabase(ctx, config.DatabaseDialect, config.DatabaseSource, config.MySQLCAFile)
 	if err != nil {
+		return startupFailure("open database", err)
+	}
+	defer db.Close()
+	lease, err := acquireDatabaseLease(ctx, db, config.DatabaseDialect, config.DatabaseSource)
+	if err != nil {
+		return startupFailure("acquire exclusive database lease", err)
+	}
+	defer lease.Close()
+	installed, err := inspectInstallation(ctx, db)
+	if err != nil || !installed {
+		if err == nil {
+			err = ErrUnsafeInstallState
+		}
+		return startupFailure("inspect installation state", err)
+	}
+	maintenance, err := authn.NewMaintenance(authn.MaintenanceOptions{
+		DB: db, Dialect: config.DatabaseDialect, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey,
+		SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		return startupFailure("construct maintenance coordinator", err)
+	}
+	defer maintenance.Close()
+	operation, err := maintenance.ResourceAuthorityTransitionOperation(expectedDigest)
+	if err != nil {
+		return startupFailure("validate Resource authority confirmation", err)
+	}
+	if expectedDigest == "" {
+		digest, err := migrate.InspectResourceAuthorityTransition(ctx, db, config.DatabaseDialect, operation)
+		if err != nil {
+			return startupFailure("inspect Resource authority inventory", err)
+		}
+		if _, err := fmt.Fprintln(dependencies.Output, digest); err != nil {
+			return startupFailure("write Resource authority inventory digest", err)
+		}
+		return nil
+	}
+	if err := migrate.ApplyResourceAuthorityTransition(ctx, db, config.DatabaseDialect, operation); err != nil {
+		return startupFailure("transition Resource authority", err)
+	}
+	if err := ApplyMigrations(ctx, db, config.DatabaseDialect); err != nil {
+		return startupFailure("verify transitioned schema", err)
+	}
+	return nil
+}
+
+func runLegacySeal(ctx context.Context, config Config, dependencies Dependencies, goos, username, passwordFile string) error {
+	if ctx == nil {
+		return startupFailure("validate context", errors.New("context is required"))
+	}
+	if err := ctx.Err(); err != nil {
+		return startupFailure("validate context", err)
+	}
+	if nilInterface(dependencies.Random) || dependencies.Clock == nil {
+		return startupFailure("validate dependencies", errors.New("random reader and clock are required"))
+	}
+	if dependencies.Clock().IsZero() {
+		return startupFailure("validate dependencies", errors.New("clock must return a non-zero time"))
+	}
+	if err := validateConfig(config); err != nil {
+		return startupFailure("validate configuration", err)
+	}
+	if goos != "linux" {
+		return startupFailure("validate platform", ErrUnsupportedPlatform)
+	}
+	if len(config.BootstrapSecret) != 0 {
+		return startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
+	}
+	var passwordValue []byte
+	var err error
+	if passwordFile != "" {
+		if dependencies.ReadProtectedFile == nil {
+			return startupFailure("validate dependencies", errors.New("protected file reader is required"))
+		}
+		passwordValue, err = dependencies.ReadProtectedFile(passwordFile, password.MaxPasswordLength+1)
+	} else if dependencies.ReadHiddenPassword == nil {
+		err = errors.New("hidden password reader is required")
+	} else {
+		passwordValue, err = dependencies.ReadHiddenPassword()
+	}
+	if err == nil && !validInstallPassword(passwordValue) {
+		err = errors.New("password input is invalid")
+	}
+	if err != nil {
+		eraseBytes(passwordValue)
 		return startupFailure("read recovery administrator password", err)
 	}
 	defer eraseBytes(passwordValue)
@@ -125,33 +259,6 @@ func runLegacySeal(ctx context.Context, config Config, dependencies Dependencies
 		return startupFailure("seal legacy authority", err)
 	}
 	return nil
-}
-
-func readOperatorPassword(input io.Reader) ([]byte, error) {
-	if nilInterface(input) {
-		return nil, errors.New("input is required")
-	}
-	reader := bufio.NewReaderSize(input, password.MaxPasswordLength+3)
-	value, err := reader.ReadSlice('\n')
-	if err != nil && err != io.EOF {
-		eraseBytes(value)
-		return nil, errors.New("password input is invalid")
-	}
-	if len(value) > password.MaxPasswordLength+2 {
-		eraseBytes(value)
-		return nil, errors.New("password input is invalid")
-	}
-	if len(value) > 0 && value[len(value)-1] == '\n' {
-		value = value[:len(value)-1]
-		if len(value) > 0 && value[len(value)-1] == '\r' {
-			value = value[:len(value)-1]
-		}
-	}
-	if len(value) == 0 || len(value) > password.MaxPasswordLength || bytes.IndexByte(value, '\r') >= 0 || bytes.IndexByte(value, '\n') >= 0 {
-		eraseBytes(value)
-		return nil, errors.New("password input is invalid")
-	}
-	return value, nil
 }
 
 func runRestoreRebind(ctx context.Context, config Config, dependencies Dependencies, goos string) error {

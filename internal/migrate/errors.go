@@ -6,18 +6,38 @@ import (
 )
 
 var (
-	ErrNilDatabase        = errors.New("migrate: nil database")
-	ErrUnsupportedDialect = errors.New("migrate: unsupported dialect")
-	ErrDirtyMigration     = errors.New("migrate: dirty migration")
-	ErrChecksumMismatch   = errors.New("migrate: checksum mismatch")
-	ErrCatalogMismatch    = errors.New("migrate: catalog mismatch")
-	ErrNewerVersion       = errors.New("migrate: database has a newer migration version")
-	ErrMigrationFailed    = errors.New("migrate: migration failed")
-	ErrLockUnavailable    = errors.New("migrate: migration lock unavailable")
-	ErrLockRelease        = errors.New("migrate: migration lock release failed")
-	ErrDatabaseSettings   = errors.New("migrate: incompatible database settings")
-	ErrSchemaDrift        = errors.New("migrate: live schema differs from catalog")
+	ErrNilDatabase                         = errors.New("migrate: nil database")
+	ErrUnsupportedDialect                  = errors.New("migrate: unsupported dialect")
+	ErrDirtyMigration                      = errors.New("migrate: dirty migration")
+	ErrChecksumMismatch                    = errors.New("migrate: checksum mismatch")
+	ErrCatalogMismatch                     = errors.New("migrate: catalog mismatch")
+	ErrNewerVersion                        = errors.New("migrate: database has a newer migration version")
+	ErrMigrationFailed                     = errors.New("migrate: migration failed")
+	ErrLockUnavailable                     = errors.New("migrate: migration lock unavailable")
+	ErrLockRelease                         = errors.New("migrate: migration lock release failed")
+	ErrDatabaseSettings                    = errors.New("migrate: incompatible database settings")
+	ErrSchemaDrift                         = errors.New("migrate: live schema differs from catalog")
+	ErrResourceAuthorityTransitionRequired = errors.New("migrate: offline Resource authority transition required")
+	ErrResourceAuthorityTransitionComplete = errors.New("migrate: Resource authority transition is already complete")
 )
+
+// ResourceAuthorityTransitionError prevents ordinary migration from assigning
+// authority to Resource metadata that v4 did not authenticate completely.
+type ResourceAuthorityTransitionError struct {
+	Resources int64
+}
+
+func (e *ResourceAuthorityTransitionError) Error() string {
+	return fmt.Sprintf("%v: %d Resource rows require digest-bound operator acceptance", ErrResourceAuthorityTransitionRequired, e.Resources)
+}
+
+func (e *ResourceAuthorityTransitionError) Unwrap() error {
+	return ErrResourceAuthorityTransitionRequired
+}
+
+func (e *ResourceAuthorityTransitionError) Is(target error) bool {
+	return target == ErrResourceAuthorityTransitionRequired || target == ErrSchemaDrift
+}
 
 // SchemaDriftError identifies a structural invariant without exposing row data.
 type SchemaDriftError struct {

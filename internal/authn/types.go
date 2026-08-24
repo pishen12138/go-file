@@ -14,18 +14,35 @@ const (
 	// MaxOutstandingPreAuthSessions is the global limit on live anonymous
 	// pre-authentication sessions. Per-client admission control belongs at the
 	// HTTP boundary, where client identity is available.
-	MaxOutstandingPreAuthSessions   = 1024
-	MaxPendingPasswordVerifications = 4
-	SessionIdleLifetime             = 30 * time.Minute
-	SessionAbsoluteLifetime         = 24 * time.Hour
-	LastUseWriteInterval            = time.Minute
-	SessionCookieName               = "__Host-gfs_session"
-	RoleAdmin                       = "admin"
-	RoleUser                        = "user"
-	UserStatusActive                = "active"
-	UserStatusDisabled              = "disabled"
-	ResourceStatusActive            = "active"
-	ResourceStatusDeleted           = "deleted"
+	MaxOutstandingPreAuthSessions       = 1024
+	MaxPendingPasswordVerifications     = 4
+	SessionIdleLifetime                 = 30 * time.Minute
+	SessionAbsoluteLifetime             = 24 * time.Hour
+	LastUseWriteInterval                = time.Minute
+	SessionCookieName                   = "__Host-gfs_session"
+	InsecureHTTPSessionCookieName       = "gfs_insecure_http_session"
+	RoleAdmin                           = "admin"
+	RoleUser                            = "user"
+	UserStatusActive                    = "active"
+	UserStatusDisabled                  = "disabled"
+	ResourceStatusActive                = "active"
+	ResourceStatusDeleted               = "deleted"
+	HTTPListenerContractVersion         = int64(1)
+	HTTPListenerEnableRiskConfirmation  = "ENABLE_CLEARTEXT_HTTP_EXPOSURE_V1"
+	HTTPListenerDisableRiskConfirmation = "DISABLE_HTTP_AND_CONTINUE_VIA_HTTPS_V1"
+)
+
+type HTTPListenerDesiredState string
+
+const (
+	HTTPListenerEnabled                            HTTPListenerDesiredState = "enabled"
+	HTTPListenerDisabled                           HTTPListenerDesiredState = "disabled"
+	HTTPListenerStateEnabled                                                = HTTPListenerEnabled
+	HTTPListenerStateDisabled                                               = HTTPListenerDisabled
+	HTTPListenerDesiredStateEnabled                                         = HTTPListenerEnabled
+	HTTPListenerDesiredStateDisabled                                        = HTTPListenerDisabled
+	EnableCleartextHTTPExposureRiskConfirmation                             = HTTPListenerEnableRiskConfirmation
+	DisableHTTPAndContinueViaHTTPSRiskConfirmation                          = HTTPListenerDisableRiskConfirmation
 )
 
 func validRole(role string) bool { return role == RoleAdmin || role == RoleUser }
@@ -87,6 +104,7 @@ type Actor struct {
 	credentialMAC []byte
 	source        Source
 	requestID     string
+	browserOrigin string
 	proof         []byte
 }
 
@@ -111,6 +129,34 @@ type InstallState struct {
 	GlobalEpoch int64
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+}
+
+// InstallationStatus is the public, read-only installation state. Setup is
+// available only while installation is incomplete and this process still owns
+// a configured one-time network bootstrap secret.
+type InstallationStatus struct {
+	Installed      bool
+	SetupAvailable bool
+}
+
+// HTTPListenerOperatorConfig identifies the operator-configured cleartext
+// listener without causing authn to bind or otherwise access the network.
+type HTTPListenerOperatorConfig struct {
+	Network string
+	Address string
+}
+
+type OperatorHTTPListenerConfig = HTTPListenerOperatorConfig
+type OperatorHTTPListener = HTTPListenerOperatorConfig
+
+// HTTPListenerState is the authenticated durable authority controlling whether
+// the operator-configured cleartext listener may be exposed.
+type HTTPListenerState struct {
+	ContractVersion int64                    `json:"contract_version"`
+	OperatorBinding string                   `json:"operator_binding"`
+	DesiredState    HTTPListenerDesiredState `json:"desired_state"`
+	StateVersion    int64                    `json:"state_version"`
+	UpdatedAt       time.Time                `json:"updated_at"`
 }
 
 type User struct {
@@ -161,6 +207,12 @@ type Share struct {
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
+type SharePage struct {
+	Shares       []Share `json:"shares"`
+	NextBeforeID int64   `json:"next_before_id,omitempty"`
+	HasMore      bool    `json:"has_more"`
+}
+
 // ShareCredentials contains the only copy of a newly generated share token.
 // Token has the exact form gfs_v1_<43-char-base64url-secret>.
 type ShareCredentials struct {
@@ -184,7 +236,14 @@ type LoginRequest struct {
 	Password      []byte
 	PreAuthCookie string
 	PreAuthCSRF   string
+	Binding       BrowserBinding
 	Audit         AuditMetadata
+}
+
+// BrowserBinding is the verified canonical origin associated with browser
+// credentials. HTTP adapters derive it from RequestAuthority, never raw Host.
+type BrowserBinding struct {
+	Origin string
 }
 
 type SessionPrincipal struct {
@@ -207,6 +266,10 @@ type SessionPrincipal struct {
 // unpadded base64url for 32 random bytes. Neither value is persisted in
 // plaintext.
 type SessionCredentials struct {
+	Credential string
+	ExpiresAt  time.Time
+	// Cookie remains for transport-neutral callers migrating to Credential.
+	// HTTP adapters must choose cookie names and attributes from request scheme.
 	Cookie    http.Cookie
 	CSRFToken string
 	Session   SessionPrincipal
@@ -289,6 +352,23 @@ type SetUserStatusRequest struct {
 	Status string
 	Audit  AuditMetadata
 }
+
+type SetHTTPListenerControlRequest struct {
+	DesiredState     HTTPListenerDesiredState
+	ExpectedVersion  int64
+	CurrentPassword  []byte
+	RiskConfirmation string
+	Audit            AuditMetadata
+}
+
+type SetHTTPListenerControlResult struct {
+	State              HTTPListenerState
+	SessionCredentials SessionCredentials
+}
+
+// Concise aliases keep the authority contract readable at non-HTTP call sites.
+type HTTPListenerControlRequest = SetHTTPListenerControlRequest
+type HTTPListenerControlResult = SetHTTPListenerControlResult
 
 type AuthenticationDenialRequest struct {
 	Method AuthMethod

@@ -161,16 +161,81 @@ func TestAssetsAreSelfContainedAndAvoidInlineCode(t *testing.T) {
 	if strings.Contains(javascript, "innerHTML") {
 		t.Error("JavaScript uses innerHTML")
 	}
-	if strings.Contains(javascript, "localStorage") {
-		t.Error("JavaScript uses localStorage")
+	for _, forbidden := range []string{"localStorage", "sessionStorage", "console.", "/bootstrap?", "location.search", "location.hash"} {
+		if strings.Contains(javascript, forbidden) {
+			t.Errorf("JavaScript contains forbidden setup-token sink %q", forbidden)
+		}
 	}
 
 	for _, required := range []string{
-		"/auth/session", "/auth/login/begin", "/auth/login", "/auth/logout", "/intakes",
-		"/resources?", "/resources/", "/shares/", "__Host-gfs_csrf", "FormData",
+		"/setup/status", "/bootstrap", "bootstrap_secret", "/auth/session", "/auth/login/begin", "/auth/login", "/auth/logout", "/intakes",
+		"/resources?", "/resources/", "/shares/", "/admin/listeners/http", "__Host-gfs_csrf", "gfs_insecure_http_csrf", "location.protocol", "FormData",
+		"ENABLE_CLEARTEXT_HTTP_EXPOSURE_V1", "DISABLE_HTTP_AND_CONTINUE_VIA_HTTPS_V1", "contract_version", "desired_state", "expected_version", "current_password", "risk_confirmation",
 	} {
 		if !strings.Contains(javascript, required) {
 			t.Errorf("JavaScript does not contain required API integration %q", required)
+		}
+	}
+
+	for _, id := range []string{
+		"setup-loading", "setup-view", "setup-form", "setup-username", "setup-password",
+		"setup-password-confirm", "setup-token", "setup-button", "setup-status", "login-view",
+	} {
+		if !strings.Contains(html, `id="`+id+`"`) {
+			t.Errorf("HTML is missing setup DOM element %q", id)
+		}
+	}
+	setupToken := regexp.MustCompile(`(?i)<input\b[^>]*\bid="setup-token"[^>]*>`).FindString(html)
+	if setupToken == "" || !regexp.MustCompile(`(?i)\btype="password"`).MatchString(setupToken) {
+		t.Fatalf("setup token is not a password input: %q", setupToken)
+	}
+	if regexp.MustCompile(`(?i)\b(?:href|action)="[^"]*(?:setup-token|bootstrap_secret)`).MatchString(html) {
+		t.Error("HTML places setup token material in a URL")
+	}
+
+	for _, id := range []string{
+		"http-listener-panel", "http-listener-form", "http-listener-desired", "http-listener-effective",
+		"http-listener-version", "http-listener-updated", "http-listener-password", "http-listener-confirmation",
+		"http-listener-phrase", "http-listener-button", "http-listener-status",
+	} {
+		if !strings.Contains(html, `id="`+id+`"`) {
+			t.Errorf("HTML is missing HTTP listener DOM element %q", id)
+		}
+	}
+	listenerPanel := regexp.MustCompile(`(?i)<section\b[^>]*\bid="http-listener-panel"[^>]*>`).FindString(html)
+	if listenerPanel == "" || !regexp.MustCompile(`(?i)\bhidden\b`).MatchString(listenerPanel) {
+		t.Fatalf("HTTP listener panel is not hidden by default: %q", listenerPanel)
+	}
+	listenerPassword := regexp.MustCompile(`(?i)<input\b[^>]*\bid="http-listener-password"[^>]*>`).FindString(html)
+	if listenerPassword == "" || !regexp.MustCompile(`(?i)\btype="password"`).MatchString(listenerPassword) || !regexp.MustCompile(`(?i)\bautocomplete="current-password"`).MatchString(listenerPassword) {
+		t.Fatalf("listener reauthentication is not a current-password input: %q", listenerPassword)
+	}
+}
+
+func TestHTTPListenerUIIsHTTPSAdminGatedAndDoesNotPersistSecrets(t *testing.T) {
+	javascript := string(appJS)
+	for _, required := range []string{
+		`state.accountRole !== "admin"`, `location.protocol !== "https:"`,
+		`method: "PUT"`, `current_password: elements.httpListenerPassword.value`,
+		`clearHTTPListenerFields()`, `state.httpListener = null`, `elements.httpListenerForm.hidden = true`,
+		`error.code === "authentication_failed"`, `responseErrorCode(payload)`,
+		`updated.desiredState === updated.effectiveState`,
+	} {
+		if !strings.Contains(javascript, required) {
+			t.Errorf("listener UI is missing security contract %q", required)
+		}
+	}
+	if count := strings.Count(javascript, `api("/admin/listeners/http"`); count != 2 {
+		t.Errorf("listener API call sites = %d, want one GET and one PUT", count)
+	}
+	for _, forbidden := range []string{
+		`URLSearchParams(elements.httpListenerPassword`,
+		`document.cookie =`,
+		`localStorage`,
+		`sessionStorage`,
+	} {
+		if strings.Contains(javascript, forbidden) {
+			t.Errorf("listener UI contains forbidden secret sink %q", forbidden)
 		}
 	}
 }

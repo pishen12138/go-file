@@ -20,6 +20,7 @@ const (
 	defaultMaxUpload             = int64(1 << 30)
 	maximumDSNSecretFileBytes    = int64(64 << 10)
 	maximumEncodedSecretFileSize = int64(44)
+	insecureHTTPAcknowledgement  = "I ACCEPT INSECURE HTTP"
 )
 
 var acceptedEnvironmentNames = map[string]bool{
@@ -29,12 +30,17 @@ var acceptedEnvironmentNames = map[string]bool{
 	"GFP_MYSQL_DSN_FILE":                   true,
 	"GFP_MYSQL_CA_FILE":                    true,
 	"GFP_INTAKE_ROOT":                      true,
-	"GFP_ORIGIN":                           true,
 	"GFP_LISTEN_ADDR":                      true,
-	"GFP_TLS_MODE":                         true,
+	"GFP_HTTP_LISTEN_ADDR":                 true,
+	"GFP_HTTPS_LISTEN_ADDR":                true,
+	"GFP_TRANSPORT_MODE":                   true,
 	"GFP_TLS_CERT_FILE":                    true,
 	"GFP_TLS_KEY_FILE":                     true,
 	"GFP_TRUSTED_PROXY_CIDRS":              true,
+	"GFP_HOST_POLICY":                      true,
+	"GFP_ALLOWED_HOSTS":                    true,
+	"GFP_HTTP_ACCESS":                      true,
+	"GFP_INSECURE_HTTP_ACKNOWLEDGEMENT":    true,
 	"GFP_SESSION_HMAC_KEY":                 true,
 	"GFP_SESSION_HMAC_KEY_FILE":            true,
 	"GFP_TOKEN_HMAC_KEY":                   true,
@@ -82,13 +88,9 @@ func ParseConfig(args, environ []string) (config Config, err error) {
 	}
 
 	config.Network = "tcp"
-	config.Address = defaultListenAddress
-	if address, present := values["GFP_LISTEN_ADDR"]; present {
-		if !validListenAddress(address) {
-			return config, invalidConfig("listen address")
-		}
-		config.Address = address
-	}
+	listenAddress, listenPresent := values["GFP_LISTEN_ADDR"]
+	httpAddress, httpAddressPresent := values["GFP_HTTP_LISTEN_ADDR"]
+	httpsAddress, httpsAddressPresent := values["GFP_HTTPS_LISTEN_ADDR"]
 
 	dialect, present := values["GFP_DATABASE_DIALECT"]
 	if !present {
@@ -131,43 +133,99 @@ func ParseConfig(args, environ []string) (config Config, err error) {
 	}
 	config.IntakeRoot = intakeRoot
 
-	originValue, present := values["GFP_ORIGIN"]
+	hostMode, present := values["GFP_HOST_POLICY"]
 	if !present {
-		return config, invalidConfig("origin")
+		return config, invalidConfig("host policy")
 	}
-	origin, originErr := httpsecurity.NewOriginValidator(originValue)
-	if originErr != nil || origin.ExpectedOrigin() != originValue {
-		return config, invalidConfig("origin")
+	allowedValue, allowedPresent := values["GFP_ALLOWED_HOSTS"]
+	switch httpsecurity.HostPolicyMode(hostMode) {
+	case httpsecurity.HostPolicyAny:
+		if allowedPresent {
+			return config, invalidConfig("host policy")
+		}
+		config.HostPolicy = httpsecurity.HostPolicyAny
+	case httpsecurity.HostPolicyAllowlist:
+		allowed, valid := parseAllowedHosts(allowedValue, allowedPresent)
+		if !valid {
+			return config, invalidConfig("allowed hosts")
+		}
+		config.HostPolicy = httpsecurity.HostPolicyAllowlist
+		config.AllowedHosts = allowed
+	default:
+		return config, invalidConfig("host policy")
 	}
-	config.ExpectedOrigin = originValue
 
-	tlsMode, present := values["GFP_TLS_MODE"]
+	transportMode, present := values["GFP_TRANSPORT_MODE"]
 	if !present {
-		return config, invalidConfig("TLS mode")
+		return config, invalidConfig("transport mode")
 	}
 	certFile, certPresent := values["GFP_TLS_CERT_FILE"]
 	keyFile, keyPresent := values["GFP_TLS_KEY_FILE"]
 	proxyValue, proxyPresent := values["GFP_TRUSTED_PROXY_CIDRS"]
-	switch tlsMode {
-	case string(DirectMode):
-		if !certPresent || !keyPresent || proxyPresent || !filepath.IsAbs(certFile) || !filepath.IsAbs(keyFile) {
-			return config, invalidConfig("direct TLS")
+	switch Mode(transportMode) {
+	case DirectHTTPMode:
+		if certPresent || keyPresent || proxyPresent || httpAddressPresent || httpsAddressPresent {
+			return config, invalidConfig("direct HTTP")
 		}
-		config.Mode = DirectMode
+		config.Mode = DirectHTTPMode
+	case DirectHTTPSMode:
+		if !certPresent || !keyPresent || proxyPresent || httpAddressPresent || httpsAddressPresent || !filepath.IsAbs(certFile) || !filepath.IsAbs(keyFile) {
+			return config, invalidConfig("direct HTTPS")
+		}
+		config.Mode = DirectHTTPSMode
 		config.TLSCertFile = certFile
 		config.TLSKeyFile = keyFile
-	case string(ProxyMode):
-		if certPresent || keyPresent || !proxyPresent {
-			return config, invalidConfig("proxy TLS")
+	case DirectDualMode:
+		if listenPresent || !httpAddressPresent || !httpsAddressPresent || !certPresent || !keyPresent || proxyPresent || !validDualListenAddresses(httpAddress, httpsAddress) || !filepath.IsAbs(certFile) || !filepath.IsAbs(keyFile) {
+			return config, invalidConfig("direct dual")
+		}
+		config.Mode = DirectDualMode
+		config.HTTPAddress = httpAddress
+		config.HTTPSAddress = httpsAddress
+		config.TLSCertFile = certFile
+		config.TLSKeyFile = keyFile
+	case TrustedProxyMode:
+		if certPresent || keyPresent || !proxyPresent || httpAddressPresent || httpsAddressPresent {
+			return config, invalidConfig("trusted proxy")
 		}
 		proxyCIDRs, valid := parseProxyCIDRs(proxyValue)
 		if !valid {
 			return config, invalidConfig("trusted proxy CIDRs")
 		}
-		config.Mode = ProxyMode
+		config.Mode = TrustedProxyMode
 		config.TrustedProxyCIDRs = proxyCIDRs
 	default:
-		return config, invalidConfig("TLS mode")
+		return config, invalidConfig("transport mode")
+	}
+	if config.Mode != DirectDualMode {
+		if !listenPresent {
+			listenAddress = defaultListenAddress
+		}
+		if !validListenAddress(listenAddress) {
+			return config, invalidConfig("listen address")
+		}
+		config.Address = listenAddress
+	}
+
+	httpAccess, accessPresent := values["GFP_HTTP_ACCESS"]
+	acknowledgement, acknowledgementPresent := values["GFP_INSECURE_HTTP_ACKNOWLEDGEMENT"]
+	if !accessPresent {
+		return config, invalidConfig("HTTP access")
+	}
+	switch HTTPAccess(httpAccess) {
+	case HTTPAccessDisabled:
+		if acknowledgementPresent || config.Mode == DirectHTTPMode || config.Mode == DirectDualMode {
+			return config, invalidConfig("HTTP access")
+		}
+		config.HTTPAccess = HTTPAccessDisabled
+	case HTTPAccessFull:
+		if !acknowledgementPresent || acknowledgement != insecureHTTPAcknowledgement || config.Mode == DirectHTTPSMode {
+			return config, invalidConfig("HTTP access acknowledgement")
+		}
+		config.HTTPAccess = HTTPAccessFull
+		config.InsecureHTTPAcknowledged = true
+	default:
+		return config, invalidConfig("HTTP access")
 	}
 
 	config.MaxUploadBytes = defaultMaxUpload
@@ -338,6 +396,28 @@ func validListenAddress(address string) bool {
 	return true
 }
 
+func validDualListenAddresses(httpAddress, httpsAddress string) bool {
+	if !canonicalListenAddress(httpAddress) || !canonicalListenAddress(httpsAddress) || httpAddress == httpsAddress {
+		return false
+	}
+	_, httpPort, _ := net.SplitHostPort(httpAddress)
+	_, httpsPort, _ := net.SplitHostPort(httpsAddress)
+	return httpPort != httpsPort
+}
+
+func canonicalListenAddress(address string) bool {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host == "" || port == "" {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.String() != host {
+		return false
+	}
+	portNumber, err := strconv.Atoi(port)
+	return err == nil && portNumber >= 1 && portNumber <= 65535 && strconv.Itoa(portNumber) == port && net.JoinHostPort(host, port) == address
+}
+
 func parseProxyCIDRs(value string) ([]string, bool) {
 	if value == "" || strings.ContainsAny(value, " \t\r\n\v\f") {
 		return nil, false
@@ -347,6 +427,17 @@ func parseProxyCIDRs(value string) ([]string, bool) {
 		return nil, false
 	}
 	return append([]string(nil), cidrs...), true
+}
+
+func parseAllowedHosts(value string, present bool) ([]string, bool) {
+	if !present || value == "" || strings.ContainsAny(value, " \t\r\n\v\f") {
+		return nil, false
+	}
+	allowed := strings.Split(value, ",")
+	if _, err := httpsecurity.NewHostPolicy(httpsecurity.HostPolicyAllowlist, allowed); err != nil {
+		return nil, false
+	}
+	return append([]string(nil), allowed...), true
 }
 
 func validProxyCIDRs(cidrs []string) bool {

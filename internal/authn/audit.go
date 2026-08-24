@@ -32,83 +32,88 @@ const (
 )
 
 var auditReasonCodes = map[string]bool{
-	"active_content":                       true,
-	"api_token_created":                    true,
-	"api_token_revoked":                    true,
-	"audit_integrity_probe":                true,
-	"authenticated_session_created":        true,
-	"capacity_limit":                       true,
-	"concurrency_limit":                    true,
-	"credentials_revoked":                  true,
-	"credentials_rejected":                 true,
-	"credential_rejected":                  true,
-	"credential_expired":                   true,
-	"current_session_revoked":              true,
-	"expected_size_required":               true,
-	"file_too_large":                       true,
-	"global_session_epoch_incremented":     true,
-	"initial_administrator_created":        true,
-	"invalid_request":                      true,
-	"insufficient_scope":                   true,
-	"interrupted_upload_rolled_back":       true,
-	"password_verified":                    true,
-	"password_changed_credentials_revoked": true,
-	"password_verifier_rehashed":           true,
-	"password_reset_required":              true,
-	"parser_limit":                         true,
-	"payload_io":                           true,
-	"placement_failure":                    true,
-	"preauth_consumed":                     true,
-	"preauth_created":                      true,
-	"preauth_deleted":                      true,
-	"preauth_expired":                      true,
-	"preauth_rejected":                     true,
-	"query_shape_probe":                    true,
-	"request_failed":                       true,
-	"resource_created":                     true,
-	"resource_adopted":                     true,
-	"resource_deleted":                     true,
-	"resource_projection_authenticated":    true,
-	"restored_artifact_rebound":            true,
-	"restored_artifact_rebind_prepared":    true,
-	"restored_credentials_invalidated":     true,
-	"restored_operation_started":           true,
-	"legacy_share_disabled":                true,
-	"legacy_authority_sealed":              true,
-	"legacy_user_authority_sealed":         true,
-	"share_created":                        true,
-	"share_expired":                        true,
-	"share_revoked":                        true,
-	"store_failure":                        true,
-	"session_credential_rotated":           true,
-	"session_credential_reissued":          true,
-	"session_lifetime_policy_tightened":    true,
-	"session_use_recorded":                 true,
-	"token_use_recorded":                   true,
-	"size_mismatch":                        true,
-	"scope_rejected":                       true,
-	"type_mismatch":                        true,
-	"unauthenticated":                      true,
-	"unsafe_storage":                       true,
-	"upload_committed":                     true,
-	"upload_failed":                        true,
-	"upload_rejected":                      true,
-	"upload_reservation_created":           true,
-	"user_disabled":                        true,
-	"administrator_demoted":                true,
-	"administrator_reset_password":         true,
-	"ambiguous_credentials":                true,
-	"authentication_method_rejected":       true,
-	"bootstrap_already_complete":           true,
-	"bootstrap_request_rejected":           true,
-	"bootstrap_secret_rejected":            true,
-	"credentials_missing":                  true,
-	"csrf_rejected":                        true,
-	"origin_rejected":                      true,
-	"ordinary_user_created":                true,
-	"user_enabled":                         true,
-	"user_promoted":                        true,
-	"verification_failure":                 true,
+	"active_content":                                    true,
+	"api_token_created":                                 true,
+	"api_token_revoked":                                 true,
+	"audit_integrity_probe":                             true,
+	"authenticated_session_created":                     true,
+	"capacity_limit":                                    true,
+	"concurrency_limit":                                 true,
+	"credentials_revoked":                               true,
+	"credentials_rejected":                              true,
+	"credential_rejected":                               true,
+	"credential_expired":                                true,
+	"current_session_revoked":                           true,
+	"expected_size_required":                            true,
+	"file_too_large":                                    true,
+	"global_session_epoch_incremented":                  true,
+	"initial_administrator_created":                     true,
+	"invalid_request":                                   true,
+	"insufficient_scope":                                true,
+	"interrupted_upload_rolled_back":                    true,
+	"password_verified":                                 true,
+	"password_changed_credentials_revoked":              true,
+	"password_verifier_rehashed":                        true,
+	"password_reset_required":                           true,
+	"parser_limit":                                      true,
+	"payload_io":                                        true,
+	"placement_failure":                                 true,
+	"preauth_consumed":                                  true,
+	"preauth_created":                                   true,
+	"preauth_deleted":                                   true,
+	"preauth_expired":                                   true,
+	"preauth_rejected":                                  true,
+	"query_shape_probe":                                 true,
+	"request_failed":                                    true,
+	"resource_created":                                  true,
+	"resource_adopted":                                  true,
+	"resource_deleted":                                  true,
+	"resource_projection_authenticated":                 true,
+	"operator_accepted_legacy_unauthenticated_metadata": true,
+	"restored_artifact_rebound":                         true,
+	"restored_artifact_rebind_prepared":                 true,
+	"restored_credentials_invalidated":                  true,
+	"restored_operation_started":                        true,
+	"legacy_share_disabled":                             true,
+	"legacy_authority_sealed":                           true,
+	"legacy_user_authority_sealed":                      true,
+	"operator_http_listener_bound":                      true,
+	"cleartext_http_enabled":                            true,
+	"cleartext_http_disabled":                           true,
+	"restored_http_listener_disabled":                   true,
+	"share_created":                                     true,
+	"share_expired":                                     true,
+	"share_revoked":                                     true,
+	"store_failure":                                     true,
+	"session_credential_rotated":                        true,
+	"session_credential_reissued":                       true,
+	"session_lifetime_policy_tightened":                 true,
+	"session_use_recorded":                              true,
+	"token_use_recorded":                                true,
+	"size_mismatch":                                     true,
+	"scope_rejected":                                    true,
+	"type_mismatch":                                     true,
+	"unauthenticated":                                   true,
+	"unsafe_storage":                                    true,
+	"upload_committed":                                  true,
+	"upload_failed":                                     true,
+	"upload_rejected":                                   true,
+	"upload_reservation_created":                        true,
+	"user_disabled":                                     true,
+	"administrator_demoted":                             true,
+	"administrator_reset_password":                      true,
+	"ambiguous_credentials":                             true,
+	"authentication_method_rejected":                    true,
+	"bootstrap_already_complete":                        true,
+	"bootstrap_request_rejected":                        true,
+	"bootstrap_secret_rejected":                         true,
+	"credentials_missing":                               true,
+	"csrf_rejected":                                     true,
+	"origin_rejected":                                   true,
+	"ordinary_user_created":                             true,
+	"user_enabled":                                      true,
+	"user_promoted":                                     true,
+	"verification_failure":                              true,
 }
 
 type storedAuditEvent struct {
@@ -629,12 +634,15 @@ func validateAuditSchema(record auditRecord) error {
 
 	case "resource.create":
 		binding, bindingOK := auditStringField(event.After, "binding")
+		bindingVersion, versionOK := auditIntegerField(event.After, "binding_version")
 		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
 		size, sizeOK := auditIntegerField(event.After, "size")
 		sha256, shaOK := auditStringField(event.After, "sha256")
 		_, targetOK := auditPositiveDecimal(event.TargetID)
+		fieldsOK := auditExactFields(event.After, "binding", "owner_id", "size", "sha256") ||
+			auditExactFields(event.After, "binding", "binding_version", "owner_id", "size", "sha256") && versionOK && bindingVersion == resourceBindingVersion
 		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "resource_created" &&
-			auditResourceActor(record) && *record.ActorUserID == ownerID && targetOK && auditExactFields(event.Before) && auditExactFields(event.After, "binding", "owner_id", "size", "sha256") &&
+			auditResourceActor(record) && *record.ActorUserID == ownerID && targetOK && auditExactFields(event.Before) && fieldsOK &&
 			bindingOK && validLowerHex(binding, 64) && ownerOK && ownerID > 0 && sizeOK && size >= 0 && shaOK && validLowerHex(sha256, 64)
 
 	case "resource.adopt":
@@ -654,12 +662,36 @@ func validateAuditSchema(record auditRecord) error {
 			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceSystem && targetOK &&
 			auditExactFields(event.Before) && auditExactFields(event.After, "binding") && bindingOK && validLowerHex(binding, 64)
 
+	case "resource.authority_transition":
+		binding, bindingOK := auditStringField(event.After, "binding")
+		bindingVersion, versionOK := auditIntegerField(event.After, "binding_version")
+		inventoryDigest, digestOK := auditStringField(event.After, "inventory_digest")
+		metadataDisposition, dispositionOK := auditStringField(event.After, "metadata_disposition")
+		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
+		status, statusOK := auditStringField(event.After, "status")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "operator_accepted_legacy_unauthenticated_metadata" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI && targetOK &&
+			auditExactFields(event.Before, "binding_version") && event.Before["binding_version"] == nil &&
+			auditExactFields(event.After, "binding", "binding_version", "inventory_digest", "metadata_disposition", "owner_id", "status") &&
+			bindingOK && validLowerHex(binding, 64) && versionOK && bindingVersion == resourceBindingVersion && digestOK && validLowerHex(inventoryDigest, 64) &&
+			dispositionOK && metadataDisposition == "original_filename_and_content_type_accepted_by_operator" && ownerOK && ownerID > 0 &&
+			statusOK && (status == ResourceStatusActive || status == ResourceStatusDeleted)
+
 	case "resource.delete":
+		beforeBinding, beforeBindingOK := auditStringField(event.Before, "binding")
+		beforeVersion, beforeVersionOK := auditIntegerField(event.Before, "binding_version")
 		beforeStatus, beforeOK := auditStringField(event.Before, "status")
+		afterBinding, afterBindingOK := auditStringField(event.After, "binding")
+		afterVersion, afterVersionOK := auditIntegerField(event.After, "binding_version")
 		afterStatus, afterOK := auditStringField(event.After, "status")
 		_, targetOK := auditPositiveDecimal(event.TargetID)
+		fieldsOK := auditExactFields(event.Before, "status") && auditExactFields(event.After, "status") ||
+			auditExactFields(event.Before, "binding", "binding_version", "status") && auditExactFields(event.After, "binding", "binding_version", "status") &&
+				beforeBindingOK && validLowerHex(beforeBinding, 64) && afterBindingOK && validLowerHex(afterBinding, 64) &&
+				beforeVersionOK && beforeVersion == resourceBindingVersion && afterVersionOK && afterVersion == resourceBindingVersion
 		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "resource_deleted" &&
-			auditResourceActor(record) && targetOK && auditExactFields(event.Before, "status") && auditExactFields(event.After, "status") &&
+			auditResourceActor(record) && targetOK && fieldsOK &&
 			beforeOK && beforeStatus == ResourceStatusActive && afterOK && afterStatus == ResourceStatusDeleted
 
 	case "share.create":
@@ -688,7 +720,7 @@ func validateAuditSchema(record auditRecord) error {
 			beforeResourceOK && beforeResourceID > 0 && afterResourceOK && afterResourceID == beforeResourceID &&
 			beforeRevokedOK && beforeRevokedAt == nil && afterRevokedOK && afterRevokedAt > 0
 
-	case "share.restore_revoke":
+	case "share.restore_revoke", "share.authority_transition_revoke":
 		beforeBinding, beforeBindingOK := auditStringField(event.Before, "binding")
 		beforeResourceID, beforeResourceOK := auditIntegerField(event.Before, "resource_id")
 		beforeRevokedAt, beforeRevokedOK := auditNullableIntegerField(event.Before, "revoked_at")
@@ -696,12 +728,29 @@ func validateAuditSchema(record auditRecord) error {
 		afterResourceID, afterResourceOK := auditIntegerField(event.After, "resource_id")
 		afterRevokedAt, afterRevokedOK := auditIntegerField(event.After, "revoked_at")
 		_, targetOK := auditPositiveDecimal(event.TargetID)
+		metadataOK := event.Action == "share.restore_revoke" && record.Metadata.RequestID == "operator-restore-rebind" ||
+			event.Action == "share.authority_transition_revoke" && record.Metadata.RequestID == resourceAuthorityRequestID
 		valid = event.TargetType == "share" && event.Result == "success" && event.Reason == "share_revoked" &&
 			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI && targetOK &&
+			metadataOK &&
 			auditExactFields(event.Before, "binding", "resource_id", "revoked_at") && auditExactFields(event.After, "binding", "resource_id", "revoked_at") &&
 			beforeBindingOK && validLowerHex(beforeBinding, 64) && afterBindingOK && validLowerHex(afterBinding, 64) &&
 			beforeResourceOK && beforeResourceID > 0 && afterResourceOK && afterResourceID == beforeResourceID &&
 			beforeRevokedOK && beforeRevokedAt == nil && afterRevokedOK && afterRevokedAt > 0
+
+	case "share.authority_transition":
+		binding, bindingOK := auditStringField(event.After, "binding")
+		disposition, dispositionOK := auditStringField(event.After, "credential_disposition")
+		resourceID, resourceOK := auditIntegerField(event.After, "resource_id")
+		revokedAt, revokedOK := auditNullableIntegerField(event.After, "revoked_at")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		dispositionOK = dispositionOK && auditReasonIn(disposition, "already_revoked", "expired", "revoked_by_transition")
+		revocationOK := disposition == "expired" && revokedAt == nil || disposition != "expired" && revokedAt != nil && *revokedAt > 0
+		valid = event.TargetType == "share" && event.Result == "success" && event.Reason == "operator_accepted_legacy_unauthenticated_metadata" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI && record.Metadata.RequestID == resourceAuthorityRequestID && targetOK &&
+			auditExactFields(event.Before, "binding_version") && event.Before["binding_version"] == nil &&
+			auditExactFields(event.After, "binding", "credential_disposition", "resource_id", "revoked_at") &&
+			bindingOK && validLowerHex(binding, 64) && dispositionOK && revocationOK && resourceOK && resourceID > 0 && revokedOK
 
 	case "share.expire":
 		beforeBinding, beforeBindingOK := auditStringField(event.Before, "binding")
@@ -826,6 +875,32 @@ func validateAuditSchema(record auditRecord) error {
 		valid = event.TargetType == "install" && event.TargetID == "1" && event.Result == "success" && event.Reason == "restored_operation_started" &&
 			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI &&
 			auditExactFields(event.Before) && auditExactFields(event.After)
+
+	case "listener.http.bind":
+		after, _, afterOK := readHTTPListenerAuditState(event.After, false)
+		valid = event.TargetType == "http_listener" && event.TargetID == "1" && event.Result == "success" && event.Reason == "operator_http_listener_bound" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceSystem && record.Metadata.RequestID == httpListenerBindRequestID &&
+			auditExactFields(event.Before) && afterOK && after.DesiredState == HTTPListenerDisabled && after.StateVersion == 1
+
+	case "listener.http.enable", "listener.http.disable":
+		before, _, beforeOK := readHTTPListenerAuditState(event.Before, false)
+		after, risk, afterOK := readHTTPListenerAuditState(event.After, true)
+		desired, acknowledgement, reason := HTTPListenerEnabled, HTTPListenerEnableRiskConfirmation, "cleartext_http_enabled"
+		if event.Action == "listener.http.disable" {
+			desired, acknowledgement, reason = HTTPListenerDisabled, HTTPListenerDisableRiskConfirmation, "cleartext_http_disabled"
+		}
+		valid = event.TargetType == "http_listener" && event.TargetID == "1" && event.Result == "success" && event.Reason == reason &&
+			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && record.Metadata.Source == SourceWeb && beforeOK && afterOK &&
+			before.ContractVersion == after.ContractVersion && before.OperatorBinding == after.OperatorBinding && before.DesiredState != desired && after.DesiredState == desired &&
+			after.StateVersion == before.StateVersion+1 && after.UpdatedAt >= before.UpdatedAt && risk == acknowledgement
+
+	case "listener.http.restore_disable":
+		before, _, beforeOK := readHTTPListenerAuditState(event.Before, false)
+		after, _, afterOK := readHTTPListenerAuditState(event.After, false)
+		valid = event.TargetType == "http_listener" && event.TargetID == "1" && event.Result == "success" && event.Reason == "restored_http_listener_disabled" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI && record.Metadata.RequestID == "operator-restore-rebind" &&
+			beforeOK && afterOK && before.ContractVersion == after.ContractVersion && before.OperatorBinding == after.OperatorBinding &&
+			before.DesiredState == HTTPListenerEnabled && after.DesiredState == HTTPListenerDisabled && after.StateVersion == before.StateVersion+1 && after.UpdatedAt >= before.UpdatedAt
 
 	case "operator.legacy_seal":
 		beforeEpoch, beforeOK := auditIntegerField(event.Before, "global_epoch")
@@ -1246,15 +1321,21 @@ func (m *Manager) verifyAuditChain(ctx context.Context, allowPendingRestore bool
 // before trusting any durable principal state.
 func (m *Manager) verifyAuditChainTx(ctx context.Context, tx *sql.Tx, allowPendingRestore bool) (int64, error) {
 	var installed sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT installed_at FROM m1_install_state WHERE id = 1`).Scan(&installed); err != nil && err != sql.ErrNoRows {
+	installStatePresent := true
+	if err := tx.QueryRowContext(ctx, `SELECT installed_at FROM m1_install_state WHERE id = 1`).Scan(&installed); err == sql.ErrNoRows {
+		installStatePresent = false
+	} else if err != nil {
 		return 0, ErrAuditIntegrity
 	}
 	var headID int64
 	var headHash, anchor []byte
 	err := tx.QueryRowContext(ctx, `SELECT last_event_id, last_event_hash, anchor_hmac FROM m1_audit_head WHERE id = 1`).Scan(&headID, &headHash, &anchor)
-	if err == sql.ErrNoRows && !installed.Valid {
+	if err == sql.ErrNoRows && !installStatePresent {
 		var events int64
 		if countErr := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events`).Scan(&events); countErr == nil && events == 0 {
+			if listenerErr := m.verifyHTTPListenerControlProjectionTx(ctx, tx); listenerErr != nil {
+				return 0, fmt.Errorf("%w: HTTP listener control projection", listenerErr)
+			}
 			return 0, nil
 		}
 	}
@@ -1269,6 +1350,9 @@ func (m *Manager) verifyAuditChainTx(ctx context.Context, tx *sql.Tx, allowPendi
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events`).Scan(&events); err != nil || events != 0 {
 			return 0, ErrAuditIntegrity
 		}
+		if err := m.verifyHTTPListenerControlProjectionTx(ctx, tx); err != nil {
+			return 0, fmt.Errorf("%w: HTTP listener control projection", err)
+		}
 		return 0, nil
 	}
 	if err := m.verifyAuditEventsTx(ctx, tx, headID, headHash, allowPendingRestore, true); err != nil {
@@ -1277,6 +1361,9 @@ func (m *Manager) verifyAuditChainTx(ctx context.Context, tx *sql.Tx, allowPendi
 	var bootstrapEvents, invalidPreinstall int64
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE action = 'install.bootstrap'`).Scan(&bootstrapEvents); err != nil {
 		return 0, ErrAuditIntegrity
+	}
+	if err := m.verifyHTTPListenerControlProjectionTx(ctx, tx); err != nil {
+		return 0, fmt.Errorf("%w: HTTP listener control projection", err)
 	}
 	if installed.Valid {
 		if bootstrapEvents != 1 {
@@ -1409,7 +1496,7 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 				return ErrAuditIntegrity
 			}
 			operatorRestorePending = true
-		case "upload.restore_rebind.prepare", "upload.restore_rebind", "share.restore_revoke":
+		case "upload.restore_rebind.prepare", "upload.restore_rebind", "share.restore_revoke", "listener.http.restore_disable":
 			if !operatorRestorePending {
 				_ = rows.Close()
 				return ErrAuditIntegrity
@@ -1577,22 +1664,27 @@ func (m *Manager) verifyAuditEventRow(scanner auditEventScanner) (int64, []byte,
 }
 
 func (m *Manager) verifyStoredAuditEventRow(scanner auditEventScanner) (int64, []byte, []byte, auditRecord, error) {
+	eventID, _, storedPrevious, storedHash, record, err := m.verifyStoredAuditEventRowAt(scanner)
+	return eventID, storedPrevious, storedHash, record, err
+}
+
+func (m *Manager) verifyStoredAuditEventRowAt(scanner auditEventScanner) (int64, int64, []byte, []byte, auditRecord, error) {
 	var eventID, occurred int64
 	var actor sql.NullInt64
 	var authMethod, targetType, action, result, requestID, source string
 	var targetID, reason, beforeJSON, afterJSON sql.NullString
 	var storedPrevious, storedHash []byte
 	if err := scanner.Scan(&eventID, &occurred, &actor, &authMethod, &targetType, &targetID, &action, &result, &reason, &requestID, &source, &beforeJSON, &afterJSON, &storedPrevious, &storedHash); err == sql.ErrNoRows {
-		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
+		return 0, 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	} else if err != nil {
-		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
+		return 0, 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	}
 	if len(storedPrevious) != 32 || len(storedHash) != 32 || !targetID.Valid || !reason.Valid || !beforeJSON.Valid || !afterJSON.Valid {
-		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
+		return 0, 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	}
 	var before, after map[string]interface{}
 	if decodeCanonicalObject(beforeJSON.String, &before) != nil || decodeCanonicalObject(afterJSON.String, &after) != nil {
-		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
+		return 0, 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	}
 	var actorID *int64
 	if actor.Valid {
@@ -1602,9 +1694,9 @@ func (m *Manager) verifyStoredAuditEventRow(scanner auditEventScanner) (int64, [
 	record := auditRecord{ActorUserID: actorID, AuthMethod: AuthMethod(authMethod), Metadata: AuditMetadata{RequestID: requestID, Source: Source(source)}, Event: auditEvent{TargetType: targetType, TargetID: targetID.String, Action: action, Result: result, Reason: reason.String, Before: before, After: after}}
 	_, canonicalBefore, canonicalAfter, canonical, err := canonicalHistoricalAuditEvent(eventID, fromMicros(occurred), record)
 	if err != nil || !bytes.Equal(canonicalBefore, []byte(beforeJSON.String)) || !bytes.Equal(canonicalAfter, []byte(afterJSON.String)) || subtle.ConstantTimeCompare(keyedHMAC(m.keys.Audit, "audit-event", storedPrevious, canonical), storedHash) != 1 {
-		return 0, nil, nil, auditRecord{}, ErrAuditIntegrity
+		return 0, 0, nil, nil, auditRecord{}, ErrAuditIntegrity
 	}
-	return eventID, storedPrevious, storedHash, record, nil
+	return eventID, occurred, storedPrevious, storedHash, record, nil
 }
 
 func restoreAuditPair(prepared auditRecord, preparedID int64, committed auditRecord) bool {

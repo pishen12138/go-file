@@ -1,10 +1,7 @@
 package httpsecurity
 
 import (
-	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 )
 
@@ -51,6 +48,27 @@ func (v *OriginValidator) Validate(r *http.Request) error {
 	return nil
 }
 
+// ValidateRequestOrigin binds every state-changing browser request to the
+// already verified authority for that request.
+func ValidateRequestOrigin(r *http.Request, authority RequestAuthority) error {
+	if !IsStateChangingMethod(r.Method) {
+		return nil
+	}
+	origin, present, err := singleStrictHeader(r.Header, "Origin")
+	if err != nil || !present || origin != authority.Origin {
+		return ErrOrigin
+	}
+	canonical, err := CanonicalOrigin(origin)
+	if err != nil || canonical != origin {
+		return ErrOrigin
+	}
+	fetchSite, present, err := singleStrictHeader(r.Header, "Sec-Fetch-Site")
+	if err != nil || !present || fetchSite != "same-origin" {
+		return ErrFetchSite
+	}
+	return nil
+}
+
 // Middleware rejects invalid state-changing browser requests with 403.
 func (v *OriginValidator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,43 +91,11 @@ func IsStateChangingMethod(method string) bool {
 }
 
 func canonicalHTTPSOrigin(raw string) (string, error) {
-	if raw == "" || strings.TrimSpace(raw) != raw || strings.Contains(raw, "\\") || containsControl(raw) {
+	canonical, err := CanonicalOrigin(raw)
+	if err != nil || !strings.HasPrefix(canonical, "https://") {
 		return "", ErrInvalidExpectedOrigin
 	}
-	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil || u.Opaque != "" {
-		return "", ErrInvalidExpectedOrigin
-	}
-	if u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", ErrInvalidExpectedOrigin
-	}
-	hostname := strings.ToLower(u.Hostname())
-	if hostname == "" || strings.HasSuffix(hostname, ".") || !isASCII(hostname) {
-		return "", ErrInvalidExpectedOrigin
-	}
-	port := u.Port()
-	if strings.HasSuffix(u.Host, ":") || (port != "" && port != "443" && !validPort(port)) {
-		return "", ErrInvalidExpectedOrigin
-	}
-	if ip := net.ParseIP(hostname); ip != nil {
-		hostname = ip.String()
-	}
-	host := hostname
-	if strings.Contains(hostname, ":") {
-		host = "[" + hostname + "]"
-	}
-	if port != "" && port != "443" {
-		host = net.JoinHostPort(hostname, port)
-	}
-	return "https://" + host, nil
-}
-
-func validPort(port string) bool {
-	var value int
-	if _, err := fmt.Sscanf(port, "%d", &value); err != nil {
-		return false
-	}
-	return value >= 1 && value <= 65535 && fmt.Sprintf("%d", value) == port
+	return canonical, nil
 }
 
 func isASCII(value string) bool {

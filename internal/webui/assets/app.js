@@ -1,10 +1,21 @@
 (function () {
   "use strict";
 
-  const csrfCookieName = "__Host-gfs_csrf";
+  const csrfCookieName = location.protocol === "http:" ? "gfs_insecure_http_csrf" : "__Host-gfs_csrf";
   const pageSize = 20;
+  const enableHTTPConfirmation = "ENABLE_CLEARTEXT_HTTP_EXPOSURE_V1";
+  const disableHTTPConfirmation = "DISABLE_HTTP_AND_CONTINUE_VIA_HTTPS_V1";
 
   const elements = {
+    setupLoading: document.getElementById("setup-loading"),
+    setupView: document.getElementById("setup-view"),
+    setupForm: document.getElementById("setup-form"),
+    setupButton: document.getElementById("setup-button"),
+    setupStatus: document.getElementById("setup-status"),
+    setupUsername: document.getElementById("setup-username"),
+    setupPassword: document.getElementById("setup-password"),
+    setupPasswordConfirm: document.getElementById("setup-password-confirm"),
+    setupToken: document.getElementById("setup-token"),
     loginView: document.getElementById("login-view"),
     loginForm: document.getElementById("login-form"),
     loginButton: document.getElementById("login-button"),
@@ -37,7 +48,22 @@
     copyShareButton: document.getElementById("copy-share-button"),
     shareList: document.getElementById("share-list"),
     shareListStatus: document.getElementById("share-list-status"),
-    refreshSharesButton: document.getElementById("refresh-shares-button")
+    refreshSharesButton: document.getElementById("refresh-shares-button"),
+    loadMoreSharesButton: document.getElementById("load-more-shares-button"),
+    insecureTransportWarning: document.getElementById("insecure-transport-warning"),
+    httpListenerPanel: document.getElementById("http-listener-panel"),
+    httpListenerBadge: document.getElementById("http-listener-badge"),
+    httpListenerDesired: document.getElementById("http-listener-desired"),
+    httpListenerEffective: document.getElementById("http-listener-effective"),
+    httpListenerVersion: document.getElementById("http-listener-version"),
+    httpListenerUpdated: document.getElementById("http-listener-updated"),
+    httpListenerForm: document.getElementById("http-listener-form"),
+    httpListenerRisk: document.getElementById("http-listener-risk"),
+    httpListenerPassword: document.getElementById("http-listener-password"),
+    httpListenerPhrase: document.getElementById("http-listener-phrase"),
+    httpListenerConfirmation: document.getElementById("http-listener-confirmation"),
+    httpListenerButton: document.getElementById("http-listener-button"),
+    httpListenerStatus: document.getElementById("http-listener-status")
   };
 
   const state = {
@@ -47,15 +73,35 @@
     hasMore: false,
     selectedFile: null,
     selectedResource: null,
-    oneTimeURL: ""
+    oneTimeURL: "",
+    shares: [],
+    shareBeforeID: "",
+    sharesHaveMore: false,
+    accountRole: "",
+    httpListener: null
   };
 
+  if (location.protocol === "http:") {
+    elements.insecureTransportWarning.hidden = false;
+  }
+
   class APIError extends Error {
-    constructor(status, message) {
+    constructor(status, code, message) {
       super(message);
       this.name = "APIError";
       this.status = status;
+      this.code = code;
     }
+  }
+
+  function responseErrorCode(payload) {
+    if (payload && payload.error && typeof payload.error.code === "string") {
+      return payload.error.code;
+    }
+    if (payload && typeof payload.code === "string") {
+      return payload.code;
+    }
+    return "";
   }
 
   function setStatus(node, message, tone) {
@@ -134,7 +180,7 @@
       }
     }
     if (!response.ok) {
-      throw new APIError(response.status, responseErrorMessage(payload, response.status));
+      throw new APIError(response.status, responseErrorCode(payload), responseErrorMessage(payload, response.status));
     }
     return payload;
   }
@@ -159,8 +205,36 @@
       return { username: "Account" };
     }
     return {
-      username: textValue(user.username || user.display_name || user.name, "Account")
+      username: textValue(user.username || user.display_name || user.name, "Account"),
+      role: textValue(user.role, "")
     };
+  }
+
+  function clearHTTPListenerFields() {
+    elements.httpListenerPassword.value = "";
+    elements.httpListenerConfirmation.value = "";
+  }
+
+  function hideHTTPListenerControl() {
+    state.httpListener = null;
+    elements.httpListenerPanel.hidden = true;
+    elements.httpListenerForm.hidden = false;
+    elements.httpListenerForm.setAttribute("aria-busy", "false");
+    clearHTTPListenerFields();
+    setStatus(elements.httpListenerStatus, "");
+  }
+
+  function disableHTTPListenerControl() {
+    state.httpListener = null;
+    elements.httpListenerPanel.hidden = false;
+    elements.httpListenerForm.hidden = true;
+    elements.httpListenerBadge.textContent = "Unavailable";
+    delete elements.httpListenerBadge.dataset.state;
+    elements.httpListenerDesired.textContent = "Unknown";
+    elements.httpListenerEffective.textContent = "Unknown";
+    elements.httpListenerVersion.textContent = "Unknown";
+    elements.httpListenerUpdated.textContent = "Unknown";
+    clearHTTPListenerFields();
   }
 
   function closeShareDialog() {
@@ -171,6 +245,9 @@
     }
     clearTransientShare();
     state.selectedResource = null;
+    state.shares = [];
+    state.shareBeforeID = "";
+    state.sharesHaveMore = false;
   }
 
   function clearTransientShare() {
@@ -180,33 +257,56 @@
     setStatus(elements.shareCreateStatus, "");
   }
 
-  function showLogin(message) {
+  function clearSetupFields() {
+    elements.setupUsername.value = "";
+    elements.setupPassword.value = "";
+    elements.setupPasswordConfirm.value = "";
+    elements.setupToken.value = "";
+  }
+
+  function showSetup() {
+    state.authenticated = false;
+    elements.setupLoading.hidden = true;
+    elements.loginView.hidden = true;
+    elements.appView.hidden = true;
+    elements.setupView.hidden = false;
+    setStatus(elements.setupStatus, "Enter the administrator details and one-time setup token.");
+  }
+
+  function showLogin(message, tone) {
     state.authenticated = false;
     state.resources = [];
     state.beforeID = "";
     state.hasMore = false;
     state.selectedFile = null;
+    state.accountRole = "";
+    elements.setupLoading.hidden = true;
+    elements.setupView.hidden = true;
     elements.appView.hidden = true;
     elements.loginView.hidden = false;
     elements.password.value = "";
     elements.resourceList.replaceChildren();
     resetSelectedFile();
+    hideHTTPListenerControl();
     if (elements.shareDialog.open) {
       closeShareDialog();
     }
-    setStatus(elements.loginStatus, message || "Sign in to continue.", message ? "error" : "");
+    setStatus(elements.loginStatus, message || "Sign in to continue.", tone || (message ? "error" : ""));
   }
 
   function showApp(user) {
     state.authenticated = true;
+    state.accountRole = user.role;
     elements.accountName.textContent = user.username;
+    elements.setupLoading.hidden = true;
+    elements.setupView.hidden = true;
     elements.loginView.hidden = true;
     elements.appView.hidden = false;
     setStatus(elements.loginStatus, "");
   }
 
   function reportError(error, node) {
-    if (error instanceof APIError && error.status === 401 && state.authenticated) {
+    if (error instanceof APIError && error.status === 401 && error.code === "authentication_failed" && state.authenticated) {
       showLogin("Your session ended. Sign in again.");
       return;
     }
@@ -248,6 +348,80 @@
       hour: "2-digit",
       minute: "2-digit"
     });
+  }
+
+  function normalizeHTTPListener(raw) {
+    if (!raw || raw.contract_version !== 1 || raw.controllable !== true ||
+        (raw.desired_state !== "enabled" && raw.desired_state !== "disabled") ||
+        (raw.effective_state !== "enabled" && raw.effective_state !== "disabled") ||
+        typeof raw.state_version !== "string" || !/^[1-9][0-9]*$/.test(raw.state_version) ||
+        typeof raw.updated_at !== "string" || Number.isNaN(new Date(raw.updated_at).getTime())) {
+      throw new Error("The listener control response was invalid.");
+    }
+    return {
+      contractVersion: raw.contract_version,
+      desiredState: raw.desired_state,
+      effectiveState: raw.effective_state,
+      stateVersion: raw.state_version,
+      updatedAt: raw.updated_at
+    };
+  }
+
+  function renderHTTPListenerControl(listener) {
+    state.httpListener = listener;
+    elements.httpListenerPanel.hidden = false;
+    elements.httpListenerDesired.textContent = listener.desiredState;
+    elements.httpListenerEffective.textContent = listener.effectiveState;
+    elements.httpListenerVersion.textContent = listener.stateVersion;
+    elements.httpListenerUpdated.textContent = formatTime(listener.updatedAt, "Unknown");
+    elements.httpListenerBadge.textContent = listener.effectiveState === "enabled" ? "HTTP exposed" : "HTTP closed";
+    elements.httpListenerBadge.dataset.state = listener.effectiveState;
+
+    const converged = listener.desiredState === listener.effectiveState;
+    elements.httpListenerForm.hidden = !converged;
+    if (!converged) {
+      elements.httpListenerRisk.textContent = "Durable and runtime states differ. Restart the application to reconcile before changing exposure again.";
+      setStatus(elements.httpListenerStatus, "Listener state requires an application restart.", "error");
+      clearHTTPListenerFields();
+      return;
+    }
+
+    const enabling = listener.desiredState === "disabled";
+    const phrase = enabling ? enableHTTPConfirmation : disableHTTPConfirmation;
+    elements.httpListenerPhrase.textContent = phrase;
+    elements.httpListenerConfirmation.value = "";
+    elements.httpListenerButton.textContent = enabling ? "Enable cleartext HTTP" : "Disable HTTP listener";
+    elements.httpListenerButton.className = "button " + (enabling ? "button-danger" : "button-secondary") + " button-wide";
+    elements.httpListenerRisk.textContent = enabling
+      ? "Enabling HTTP exposes credentials, sessions, and files to network observers. This control cannot change the configured address or port."
+      : "Disabling HTTP drains the cleartext listener. Continue administration through this HTTPS page.";
+  }
+
+  async function loadHTTPListenerControl(options) {
+    const input = options || {};
+    if (!state.authenticated || state.accountRole !== "admin" || location.protocol !== "https:") {
+      hideHTTPListenerControl();
+      return;
+    }
+    if (!input.quiet) {
+      setStatus(elements.httpListenerStatus, "Checking HTTP exposure...");
+    }
+    try {
+      const payload = await api("/admin/listeners/http");
+      renderHTTPListenerControl(normalizeHTTPListener(payload));
+      if (!input.preserveStatus) {
+        setStatus(elements.httpListenerStatus, "Listener control is available only through HTTPS.");
+      }
+    } catch (error) {
+      if (error instanceof APIError && (error.status === 403 || error.status === 404)) {
+        hideHTTPListenerControl();
+        return;
+      }
+      disableHTTPListenerControl();
+      if (!input.preserveStatus) {
+        reportError(error, elements.httpListenerStatus);
+      }
+    }
   }
 
   function makeElement(tag, className, text) {
@@ -315,6 +489,9 @@
     }
     if (next !== undefined && next !== null && String(next) !== "") {
       return { beforeID: String(next), hasMore: hasMore !== false };
+    }
+    if (hasMore === false) {
+      return { beforeID: "", hasMore: false };
     }
     if ((hasMore === true || resources.length === pageSize) && resources.length) {
       return { beforeID: resources[resources.length - 1].id, hasMore: true };
@@ -461,14 +638,14 @@
     };
   }
 
-  function renderShares(shares) {
+  function renderShares() {
     const fragment = document.createDocumentFragment();
-    if (!shares.length) {
+    if (!state.shares.length) {
       const emptyItem = makeElement("li");
       emptyItem.appendChild(makeElement("p", "empty-state", "No shares have been issued for this resource."));
       fragment.appendChild(emptyItem);
     } else {
-      for (const share of shares) {
+      for (const share of state.shares) {
         const item = makeElement("li", "share-row");
         item.appendChild(makeElement("strong", "", "Share #" + share.id));
         const timeline = makeElement("span", "", "Created " + formatTime(share.createdAt, "at an unknown time") + " / Expires " + formatTime(share.expiresAt, "never"));
@@ -487,27 +664,45 @@
       }
     }
     elements.shareList.replaceChildren(fragment);
+    elements.loadMoreSharesButton.hidden = !state.sharesHaveMore;
   }
 
-  async function loadShares() {
+  async function loadShares(reset) {
     const resource = state.selectedResource;
     if (!resource) {
       return;
     }
-    elements.refreshSharesButton.disabled = true;
-    setStatus(elements.shareListStatus, "Loading shares...");
+    const button = reset ? elements.refreshSharesButton : elements.loadMoreSharesButton;
+    button.disabled = true;
+    setStatus(elements.shareListStatus, reset ? "Loading shares..." : "Loading older shares...");
     try {
-      const payload = await api("/resources/" + encodeURIComponent(resource.id) + "/shares");
+      const params = new URLSearchParams();
+      if (!reset && state.shareBeforeID) {
+        params.set("before_id", state.shareBeforeID);
+      }
+      params.set("limit", String(pageSize));
+      const payload = await api("/resources/" + encodeURIComponent(resource.id) + "/shares?" + params.toString());
       if (!state.selectedResource || state.selectedResource.id !== resource.id) {
         return;
       }
       const shares = shareCollection(payload).map(normalizeShare).filter(Boolean);
-      renderShares(shares);
-      setStatus(elements.shareListStatus, shares.length + (shares.length === 1 ? " issued share" : " issued shares"));
+      if (reset) {
+        state.shares = shares;
+      } else {
+        const existing = new Set(state.shares.map(function (share) { return share.id; }));
+        state.shares = state.shares.concat(shares.filter(function (share) {
+          return !existing.has(share.id);
+        }));
+      }
+      const pagination = nextPageState(payload, shares);
+      state.shareBeforeID = pagination.beforeID;
+      state.sharesHaveMore = pagination.hasMore;
+      renderShares();
+      setStatus(elements.shareListStatus, state.shares.length + (state.shares.length === 1 ? " issued share" : " issued shares"));
     } catch (error) {
       reportError(error, elements.shareListStatus);
     } finally {
-      elements.refreshSharesButton.disabled = false;
+      button.disabled = false;
     }
   }
 
@@ -525,13 +720,16 @@
     elements.shareExpiry.value = "";
     elements.shareExpiry.min = localDateTimeMinimum();
     elements.shareList.replaceChildren();
+    state.shares = [];
+    state.shareBeforeID = "";
+    state.sharesHaveMore = false;
     setStatus(elements.shareListStatus, "");
     if (typeof elements.shareDialog.showModal === "function") {
       elements.shareDialog.showModal();
     } else {
       elements.shareDialog.setAttribute("open", "");
     }
-    loadShares();
+    loadShares(true);
   }
 
   function oneTimeURL(payload) {
@@ -551,7 +749,7 @@
     try {
       await api("/shares/" + encodeURIComponent(share.id), { method: "DELETE" });
       setStatus(elements.shareListStatus, "Share revoked.", "success");
-      await loadShares();
+      await loadShares(true);
     } catch (error) {
       reportError(error, elements.shareListStatus);
       button.disabled = false;
@@ -576,6 +774,49 @@
     }
   }
 
+  elements.setupForm.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    if (elements.setupPassword.value !== elements.setupPasswordConfirm.value) {
+      setStatus(elements.setupStatus, "Passwords do not match.", "error");
+      elements.setupPasswordConfirm.focus();
+      return;
+    }
+    if (!/^[A-Za-z0-9_-]{43}$/.test(elements.setupToken.value)) {
+      setStatus(elements.setupStatus, "The setup token must be 43 unpadded base64url characters.", "error");
+      elements.setupToken.focus();
+      return;
+    }
+    elements.setupButton.disabled = true;
+    elements.setupButton.textContent = "Creating administrator...";
+    setStatus(elements.setupStatus, "Initializing administrator access...");
+    try {
+      await api("/bootstrap", {
+        method: "POST",
+        csrf: false,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: elements.setupUsername.value,
+          password: elements.setupPassword.value,
+          bootstrap_secret: elements.setupToken.value
+        })
+      });
+      clearSetupFields();
+      showLogin("Setup complete. Sign in with the administrator account.", "success");
+      elements.username.focus();
+    } catch (error) {
+      if (error instanceof APIError && error.status === 409) {
+        clearSetupFields();
+        showLogin("Setup is already complete. Sign in to continue.");
+        elements.username.focus();
+      } else {
+        reportError(error, elements.setupStatus);
+      }
+    } finally {
+      elements.setupButton.disabled = false;
+      elements.setupButton.textContent = "Create administrator";
+    }
+  });
+
   elements.loginForm.addEventListener("submit", async function (event) {
     event.preventDefault();
     elements.loginButton.disabled = true;
@@ -593,7 +834,7 @@
       });
       elements.password.value = "";
       showApp(extractUser(payload));
-      await loadResources(true);
+      await Promise.all([loadResources(true), loadHTTPListenerControl()]);
     } catch (error) {
       elements.password.value = "";
       reportError(error, elements.loginStatus);
@@ -681,13 +922,74 @@
     loadResources(false);
   });
 
+  elements.httpListenerForm.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    const listener = state.httpListener;
+    if (!listener || listener.desiredState !== listener.effectiveState) {
+      elements.httpListenerPassword.value = "";
+      setStatus(elements.httpListenerStatus, "Refresh or restart before changing HTTP exposure.", "error");
+      return;
+    }
+    const desiredState = listener.desiredState === "disabled" ? "enabled" : "disabled";
+    const riskConfirmation = desiredState === "enabled" ? enableHTTPConfirmation : disableHTTPConfirmation;
+    if (elements.httpListenerConfirmation.value !== riskConfirmation) {
+      elements.httpListenerPassword.value = "";
+      setStatus(elements.httpListenerStatus, "Type the complete risk confirmation exactly as shown.", "error");
+      elements.httpListenerConfirmation.focus();
+      return;
+    }
+    if (!elements.httpListenerPassword.value) {
+      setStatus(elements.httpListenerStatus, "Enter your current administrator password.", "error");
+      elements.httpListenerPassword.focus();
+      return;
+    }
+
+    elements.httpListenerButton.disabled = true;
+    elements.httpListenerForm.setAttribute("aria-busy", "true");
+    setStatus(elements.httpListenerStatus, desiredState === "enabled" ? "Preparing cleartext HTTP exposure..." : "Draining the HTTP listener...");
+    try {
+      const payload = await api("/admin/listeners/http", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contract_version: listener.contractVersion,
+          desired_state: desiredState,
+          expected_version: listener.stateVersion,
+          current_password: elements.httpListenerPassword.value,
+          risk_confirmation: riskConfirmation
+        })
+      });
+      clearHTTPListenerFields();
+      const updated = normalizeHTTPListener(payload);
+      renderHTTPListenerControl(updated);
+      if (updated.desiredState === updated.effectiveState) {
+        setStatus(elements.httpListenerStatus, desiredState === "enabled" ? "Cleartext HTTP is enabled." : "HTTP is disabled. Continue through HTTPS.", "success");
+      }
+    } catch (error) {
+      clearHTTPListenerFields();
+      reportError(error, elements.httpListenerStatus);
+      if (state.authenticated) {
+        await loadHTTPListenerControl({ quiet: true, preserveStatus: true });
+      }
+    } finally {
+      elements.httpListenerButton.disabled = false;
+      elements.httpListenerForm.setAttribute("aria-busy", "false");
+    }
+  });
+
   elements.closeShareButton.addEventListener("click", closeShareDialog);
   elements.shareDialog.addEventListener("close", function () {
     clearTransientShare();
     state.selectedResource = null;
   });
 
-  elements.refreshSharesButton.addEventListener("click", loadShares);
+  elements.refreshSharesButton.addEventListener("click", function () {
+    loadShares(true);
+  });
+
+  elements.loadMoreSharesButton.addEventListener("click", function () {
+    loadShares(false);
+  });
 
   elements.shareForm.addEventListener("submit", async function (event) {
     event.preventDefault();
@@ -724,7 +1026,7 @@
       } else {
         setStatus(elements.shareCreateStatus, "Share created, but no one-time URL was returned.", "error");
       }
-      await loadShares();
+      await loadShares(true);
     } catch (error) {
       reportError(error, elements.shareCreateStatus);
     } finally {
@@ -753,14 +1055,24 @@
 
   async function initialize() {
     try {
+      const setup = await api("/setup/status");
+      if (setup && setup.installed === false && setup.setup_available === true) {
+        showSetup();
+        elements.setupUsername.focus();
+        return;
+      }
+      if (!setup || setup.installed !== true) {
+        showLogin("Web setup is unavailable. Ask the operator to enable the one-time setup token.");
+        return;
+      }
       const payload = await api("/auth/session");
       showApp(extractUser(payload));
-      await loadResources(true);
+      await Promise.all([loadResources(true), loadHTTPListenerControl()]);
     } catch (error) {
       if (error instanceof APIError && error.status === 401) {
         showLogin("");
       } else {
-        showLogin("Session check failed. You can still try to sign in.");
+        showLogin("Installation or session status could not be verified.");
       }
     }
   }

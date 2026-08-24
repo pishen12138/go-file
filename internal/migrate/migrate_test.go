@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -15,11 +16,11 @@ import (
 
 func TestCatalogIsDetachedAndChecksumsAreDialectSpecific(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 4 {
-		t.Fatalf("catalog length = %d, want 4", len(catalog))
+	if len(catalog) != 6 {
+		t.Fatalf("catalog length = %d, want 6", len(catalog))
 	}
-	if catalog[0].Version() != 1 || catalog[0].Name() == "" || catalog[1].Version() != 2 || catalog[1].Name() == "" || catalog[2].Version() != 3 || catalog[2].Name() != "m1_upload_intake_artifact_expected" || catalog[3].Version() != 4 || catalog[3].Name() != "m2_resources_and_shares" {
-		t.Fatalf("unexpected migration descriptors: %d/%q, %d/%q, %d/%q, %d/%q", catalog[0].Version(), catalog[0].Name(), catalog[1].Version(), catalog[1].Name(), catalog[2].Version(), catalog[2].Name(), catalog[3].Version(), catalog[3].Name())
+	if catalog[0].Version() != 1 || catalog[0].Name() == "" || catalog[1].Version() != 2 || catalog[1].Name() == "" || catalog[2].Version() != 3 || catalog[2].Name() != "m1_upload_intake_artifact_expected" || catalog[3].Version() != 4 || catalog[3].Name() != "m2_resources_and_shares" || catalog[4].Version() != 5 || catalog[4].Name() != "m2_resource_projection_binding_versions" || catalog[5].Version() != 6 || catalog[5].Name() != "m1_http_listener_control" {
+		t.Fatalf("unexpected migration descriptors: %+v", catalog)
 	}
 
 	sqliteStatements, err := catalog[0].Statements(SQLite)
@@ -111,6 +112,374 @@ func TestMigrationV4ChecksumsRemainImmutable(t *testing.T) {
 		if checksum != expected {
 			t.Fatalf("migration v4 %s checksum = %s, want %s", dialect, checksum, expected)
 		}
+	}
+}
+
+func TestMigrationV5RejectsExistingResourcesWithoutMutation(t *testing.T) {
+	db := openSQLite(t)
+	applySQLiteCatalogPrefix(t, db, 4)
+	user, err := db.Exec(`INSERT INTO m1_users (username, password_hash, reset_required, role, status, auth_version, created_at, updated_at) VALUES ('legacy-resource-owner', X'01', 0, 'user', 'active', 1, 1, 1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userID, _ := user.LastInsertId()
+	intakeRow, err := db.Exec(`INSERT INTO m1_upload_intakes (lookup_id, user_id, original_filename, storage_key, artifact_id, content_type, expected_size, received_size, content_sha256, status, created_at, updated_at, artifact_expected, artifact_identity) VALUES (X'01', ?, 'legacy.bin', ?, ?, 'application/octet-stream', 1, 1, ?, 'staged', 1, 1, 1, ?)`, userID, strings.Repeat("a", 64), strings.Repeat("b", 64), bytes.Repeat([]byte{0x11}, 32), strings.Repeat("c", 48))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resourceID, _ := intakeRow.LastInsertId()
+	if _, err := db.Exec(`INSERT INTO m2_resources (id, owner_id, status, deleted_at, created_at, updated_at) VALUES (?, ?, 'active', NULL, 1, 1)`, resourceID, userID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Apply(context.Background(), db, SQLite); !errors.Is(err, ErrSchemaDrift) {
+		t.Fatalf("Apply(v5 with existing Resource) error = %v, want ErrSchemaDrift", err)
+	}
+	var migrations int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
+		t.Fatal(err)
+	}
+	if migrations != 4 || tableExists(t, db, "m2_resource_projection_versions") {
+		t.Fatalf("rejected v5 changed schema: migrations=%d marker_table=%t", migrations, tableExists(t, db, "m2_resource_projection_versions"))
+	}
+	if err := VerifyCatalogPrefixSchema(context.Background(), db, SQLite, 4); err != nil {
+		t.Fatalf("VerifyCatalogPrefixSchema(v4) error = %v", err)
+	}
+}
+
+func TestSQLiteResourceAuthorityPostconditionsRollbackIncompleteCallback(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		writeMarker bool
+		writeAudit  bool
+	}{
+		{name: "missing audit", writeMarker: true},
+		{name: "missing marker", writeAudit: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := openSQLite(t)
+			resourceID := insertSQLiteResourceTransitionFixture(t, db)
+			digest := strings.Repeat("a", 64)
+			incomplete := func(ctx context.Context, tx *sql.Tx, seal bool) (string, error) {
+				if seal && test.writeMarker {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO m2_resource_projection_versions (resource_id, binding_version) VALUES (?, 1)`, resourceID); err != nil {
+						return "", err
+					}
+				}
+				if seal && test.writeAudit {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO m1_audit_events (occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash) VALUES (1, NULL, 'system', 'resource', ?, 'resource.authority_transition', 'success', 'test', 'test', 'cli', '{}', '{}', ?, ?)`,
+						fmt.Sprint(resourceID), bytes.Repeat([]byte{0x22}, 32), bytes.Repeat([]byte{0x33}, 32)); err != nil {
+						return "", err
+					}
+				}
+				return digest, nil
+			}
+			if err := ApplyResourceAuthorityTransition(context.Background(), db, SQLite, incomplete); !errors.Is(err, ErrSchemaDrift) {
+				t.Fatalf("ApplyResourceAuthorityTransition(incomplete callback) error = %v, want ErrSchemaDrift", err)
+			}
+			var migrations int64
+			if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
+				t.Fatal(err)
+			}
+			if migrations != 4 || tableExists(t, db, "m2_resource_projection_versions") {
+				t.Fatalf("failed postcondition changed ledger/schema = %d/%t", migrations, tableExists(t, db, "m2_resource_projection_versions"))
+			}
+			if err := VerifyCatalogPrefixSchema(context.Background(), db, SQLite, 4); err != nil {
+				t.Fatalf("VerifyCatalogPrefixSchema(after callback rollback) error = %v", err)
+			}
+		})
+	}
+}
+
+func TestSQLiteResourceAuthorityTransitionSerializesConcurrentCalls(t *testing.T) {
+	db := openSQLiteWithConnections(t, 4)
+	resourceID := insertSQLiteResourceTransitionFixture(t, db)
+	operation := sqliteResourceTransitionTestOperation(resourceID)
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wait sync.WaitGroup
+	for index := 0; index < 2; index++ {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			results <- ApplyResourceAuthorityTransition(context.Background(), db, SQLite, operation)
+		}()
+	}
+	close(start)
+	wait.Wait()
+	close(results)
+	successes, complete := 0, 0
+	for err := range results {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrResourceAuthorityTransitionComplete):
+			complete++
+		default:
+			t.Fatalf("concurrent ApplyResourceAuthorityTransition() error = %v", err)
+		}
+	}
+	if successes != 1 || complete != 1 {
+		t.Fatalf("concurrent transition results success=%d complete=%d", successes, complete)
+	}
+	if err := VerifyCatalogPrefixSchema(context.Background(), db, SQLite, 5); err != nil {
+		t.Fatalf("VerifyCatalogPrefixSchema(v5) error = %v", err)
+	}
+	if err := verifyResourceAuthorityPostconditions(context.Background(), db, SQLite); err != nil {
+		t.Fatalf("verifyResourceAuthorityPostconditions() error = %v", err)
+	}
+}
+
+func insertSQLiteResourceTransitionFixture(t *testing.T, db *sql.DB) int64 {
+	t.Helper()
+	applySQLiteCatalogPrefix(t, db, 4)
+	user, err := db.Exec(`INSERT INTO m1_users (username, password_hash, reset_required, role, status, auth_version, created_at, updated_at) VALUES ('transition-owner', X'01', 0, 'admin', 'active', 1, 1, 1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userID, err := user.LastInsertId()
+	if err != nil || userID <= 0 {
+		t.Fatalf("transition owner ID = %d, %v", userID, err)
+	}
+	intakeRow, err := db.Exec(`INSERT INTO m1_upload_intakes (lookup_id, user_id, original_filename, storage_key, artifact_id, content_type, expected_size, received_size, content_sha256, status, created_at, updated_at, artifact_expected, artifact_identity) VALUES (?, ?, 'transition.bin', ?, ?, 'application/octet-stream', 1, 1, ?, 'staged', 1, 1, 1, ?)`,
+		bytes.Repeat([]byte{0x10}, 16), userID, strings.Repeat("a", 64), strings.Repeat("b", 64), bytes.Repeat([]byte{0x11}, 32), strings.Repeat("c", 48))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resourceID, err := intakeRow.LastInsertId()
+	if err != nil || resourceID <= 0 {
+		t.Fatalf("transition Resource ID = %d, %v", resourceID, err)
+	}
+	if _, err := db.Exec(`INSERT INTO m2_resources (id, owner_id, status, deleted_at, created_at, updated_at) VALUES (?, ?, 'active', NULL, 1, 1)`, resourceID, userID); err != nil {
+		t.Fatal(err)
+	}
+	return resourceID
+}
+
+func sqliteResourceTransitionTestOperation(resourceID int64) ResourceAuthorityOperation {
+	return func(ctx context.Context, tx *sql.Tx, seal bool) (string, error) {
+		digest := strings.Repeat("a", 64)
+		if !seal {
+			return digest, nil
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO m2_resource_projection_versions (resource_id, binding_version) VALUES (?, 1)`, resourceID); err != nil {
+			return "", err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO m1_audit_events (occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash) VALUES (1, NULL, 'system', 'resource', ?, 'resource.authority_transition', 'success', 'test', 'test', 'cli', '{}', '{}', ?, ?)`,
+			fmt.Sprint(resourceID), bytes.Repeat([]byte{0x22}, 32), bytes.Repeat([]byte{0x33}, 32))
+		return digest, err
+	}
+}
+
+func TestMigrationV5ContainsSeparateDialectDDL(t *testing.T) {
+	migration := Catalog()[4]
+	for _, test := range []struct {
+		name     string
+		dialect  Dialect
+		resource string
+		version  string
+	}{
+		{name: "sqlite", dialect: SQLite, resource: "resource_id INTEGER NOT NULL PRIMARY KEY", version: "binding_version INTEGER NOT NULL CHECK (binding_version = 1)"},
+		{name: "mysql", dialect: MySQL, resource: "resource_id BIGINT NOT NULL PRIMARY KEY", version: "binding_version BIGINT NOT NULL"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			statements, err := migration.Statements(test.dialect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ddl := createTableStatement(t, statements, "m2_resource_projection_versions")
+			for _, required := range []string{test.resource, test.version, "REFERENCES m2_resources(id) ON DELETE CASCADE"} {
+				if !strings.Contains(ddl, required) {
+					t.Errorf("v5 %s DDL does not contain %q:\n%s", test.dialect, required, ddl)
+				}
+			}
+		})
+	}
+}
+
+func TestMigrationV6ContainsHTTPListenerControlContract(t *testing.T) {
+	migration := Catalog()[5]
+	for _, test := range []struct {
+		name     string
+		dialect  Dialect
+		required []string
+	}{
+		{
+			name:    "sqlite",
+			dialect: SQLite,
+			required: []string{
+				"id INTEGER NOT NULL PRIMARY KEY CHECK (typeof(id) = 'integer' AND id = 1)",
+				"contract_version INTEGER NOT NULL CHECK (typeof(contract_version) = 'integer' AND contract_version = 1)",
+				"operator_binding BLOB NOT NULL CHECK (typeof(operator_binding) = 'blob' AND length(operator_binding) = 32)",
+				"desired_state TEXT NOT NULL COLLATE BINARY CHECK (typeof(desired_state) = 'text' AND desired_state IN ('enabled', 'disabled'))",
+				"state_version INTEGER NOT NULL CHECK (typeof(state_version) = 'integer' AND state_version > 0)",
+				"projection_binding BLOB NOT NULL CHECK (typeof(projection_binding) = 'blob' AND length(projection_binding) = 32)",
+				"updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer' AND updated_at > 0)",
+			},
+		},
+		{
+			name:    "mysql",
+			dialect: MySQL,
+			required: []string{
+				"id ENUM('1') CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY DEFAULT '1'",
+				"contract_version ENUM('1') CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '1'",
+				"operator_binding VARBINARY(32) NOT NULL",
+				"desired_state ENUM('enabled', 'disabled') CHARACTER SET ascii COLLATE ascii_bin NOT NULL",
+				"state_version BIGINT NOT NULL",
+				"projection_binding VARBINARY(32) NOT NULL",
+				"updated_at BIGINT NOT NULL",
+				"CONSTRAINT m1_http_listener_control_operator_binding_ck CHECK (OCTET_LENGTH(operator_binding) = 32)",
+				"CONSTRAINT m1_http_listener_control_state_version_ck CHECK (state_version > 0)",
+				"CONSTRAINT m1_http_listener_control_projection_binding_ck CHECK (OCTET_LENGTH(projection_binding) = 32)",
+				"CONSTRAINT m1_http_listener_control_updated_at_ck CHECK (updated_at > 0)",
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			statements, err := migration.Statements(test.dialect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ddl := createTableStatement(t, statements, "m1_http_listener_control")
+			for _, required := range test.required {
+				if !strings.Contains(ddl, required) {
+					t.Errorf("v6 %s DDL does not contain %q:\n%s", test.dialect, required, ddl)
+				}
+			}
+			if strings.Contains(strings.ToUpper(ddl), "FOREIGN KEY") {
+				t.Fatalf("v6 %s DDL contains a foreign key:\n%s", test.dialect, ddl)
+			}
+		})
+	}
+}
+
+func TestMigrationV6PreservesCompletedResourceAuthorityTransition(t *testing.T) {
+	db := openSQLite(t)
+	if err := Apply(context.Background(), db, SQLite); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	err := ApplyResourceAuthorityTransition(context.Background(), db, SQLite, func(context.Context, *sql.Tx, bool) (string, error) {
+		called = true
+		return "", nil
+	})
+	if !errors.Is(err, ErrResourceAuthorityTransitionComplete) {
+		t.Fatalf("ApplyResourceAuthorityTransition(v6) error = %v; want ErrResourceAuthorityTransitionComplete", err)
+	}
+	if called {
+		t.Fatal("completed v6 transition invoked the authority operation")
+	}
+}
+
+func TestSQLiteHTTPListenerControlChecksRejectInvalidRows(t *testing.T) {
+	valid := []interface{}{int64(1), int64(1), bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}
+	for _, test := range []struct {
+		name  string
+		index int
+		value interface{}
+	}{
+		{name: "id", index: 0, value: int64(2)},
+		{name: "contract version", index: 1, value: int64(2)},
+		{name: "operator binding type", index: 2, value: strings.Repeat("a", 32)},
+		{name: "operator binding length", index: 2, value: bytes.Repeat([]byte{0x11}, 31)},
+		{name: "desired state", index: 3, value: "pending"},
+		{name: "state version", index: 4, value: int64(0)},
+		{name: "projection binding type", index: 5, value: strings.Repeat("b", 32)},
+		{name: "projection binding length", index: 5, value: bytes.Repeat([]byte{0x22}, 31)},
+		{name: "updated at", index: 6, value: int64(0)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := openSQLite(t)
+			applySQLiteCatalogPrefix(t, db, 6)
+			values := append([]interface{}(nil), valid...)
+			values[test.index] = test.value
+			if _, err := db.Exec(`INSERT INTO m1_http_listener_control (id, contract_version, operator_binding, desired_state, state_version, projection_binding, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, values...); err == nil {
+				t.Fatal("v6 SQLite DDL accepted a row outside the listener control contract")
+			}
+		})
+	}
+}
+
+func TestSQLiteHTTPListenerControlDDLAndDomainTamperFailClosed(t *testing.T) {
+	t.Run("DDL", func(t *testing.T) {
+		db := openSQLite(t)
+		applySQLiteCatalogPrefix(t, db, 6)
+		rebuildSQLiteTable(t, db, "m1_http_listener_control", `CREATE TABLE m1_http_listener_control (
+    id INTEGER NOT NULL PRIMARY KEY,
+    contract_version INTEGER NOT NULL,
+    operator_binding BLOB NOT NULL,
+    desired_state TEXT NOT NULL COLLATE BINARY,
+    state_version INTEGER NOT NULL,
+    projection_binding BLOB NOT NULL,
+    updated_at INTEGER NOT NULL
+)`)
+		if err := VerifyCatalogPrefixSchema(context.Background(), db, SQLite, 6); !errors.Is(err, ErrSchemaDrift) {
+			t.Fatalf("VerifyCatalogPrefixSchema(weakened v6 DDL) error = %v; want ErrSchemaDrift", err)
+		}
+	})
+
+	for _, test := range []struct {
+		name   string
+		values []interface{}
+	}{
+		{name: "fixed id", values: []interface{}{int64(2), int64(1), bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "fixed contract version", values: []interface{}{int64(1), int64(2), bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "operator binding", values: []interface{}{int64(1), int64(1), bytes.Repeat([]byte{0x11}, 31), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "desired state", values: []interface{}{int64(1), int64(1), bytes.Repeat([]byte{0x11}, 32), "pending", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "state version", values: []interface{}{int64(1), int64(1), bytes.Repeat([]byte{0x11}, 32), "disabled", int64(0), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "projection binding", values: []interface{}{int64(1), int64(1), bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 31), int64(1)}},
+		{name: "updated at", values: []interface{}{int64(1), int64(1), bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(0)}},
+	} {
+		t.Run("domain "+test.name, func(t *testing.T) {
+			db := openSQLite(t)
+			applySQLiteCatalogPrefix(t, db, 6)
+			if _, err := db.Exec(`PRAGMA ignore_check_constraints = ON`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO m1_http_listener_control (id, contract_version, operator_binding, desired_state, state_version, projection_binding, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, test.values...); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`PRAGMA ignore_check_constraints = OFF`); err != nil {
+				t.Fatal(err)
+			}
+			if err := VerifyCatalogPrefixSchema(context.Background(), db, SQLite, 6); !errors.Is(err, ErrSchemaDrift) {
+				t.Fatalf("VerifyCatalogPrefixSchema(v6 domain tamper) error = %v; want ErrSchemaDrift", err)
+			}
+		})
+	}
+}
+
+func TestMySQL57HTTPListenerControlDomainRejectsTamperWithoutChecks(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		values []interface{}
+	}{
+		{name: "valid", values: []interface{}{"1", "1", bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "fixed id", values: []interface{}{"2", "1", bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "fixed contract version", values: []interface{}{"1", "2", bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "operator binding", values: []interface{}{"1", "1", bytes.Repeat([]byte{0x11}, 31), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "desired state", values: []interface{}{"1", "1", bytes.Repeat([]byte{0x11}, 32), "pending", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "state version", values: []interface{}{"1", "1", bytes.Repeat([]byte{0x11}, 32), "disabled", int64(0), bytes.Repeat([]byte{0x22}, 32), int64(1)}},
+		{name: "projection binding", values: []interface{}{"1", "1", bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 31), int64(1)}},
+		{name: "updated at", values: []interface{}{"1", "1", bytes.Repeat([]byte{0x11}, 32), "enabled", int64(1), bytes.Repeat([]byte{0x22}, 32), int64(0)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := openSQLite(t)
+			if _, err := db.Exec(`CREATE TABLE m1_http_listener_control (id TEXT, contract_version TEXT, operator_binding BLOB, desired_state TEXT, state_version INTEGER, projection_binding BLOB, updated_at INTEGER)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO m1_http_listener_control VALUES (?, ?, ?, ?, ?, ?, ?)`, test.values...); err != nil {
+				t.Fatal(err)
+			}
+			err := verifyHTTPListenerControlDomain(context.Background(), db, MySQL)
+			if test.name == "valid" && err != nil {
+				t.Fatalf("MySQL 5.7 domain query rejected valid row: %v", err)
+			}
+			if test.name != "valid" && !errors.Is(err, ErrSchemaDrift) {
+				t.Fatalf("MySQL 5.7 domain query error = %v; want ErrSchemaDrift", err)
+			}
+		})
 	}
 }
 
@@ -248,8 +617,8 @@ func TestSQLiteResourceMigrationAndConstraints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 1 || plan[0].Version != 4 || plan[0].Name != "m2_resources_and_shares" {
-		t.Fatalf("upgrade plan = %+v, want only version 4", plan)
+	if len(plan) != 3 || plan[0].Version != 4 || plan[0].Name != "m2_resources_and_shares" || plan[1].Version != 5 || plan[2].Version != 6 {
+		t.Fatalf("upgrade plan = %+v, want versions 4 through 6", plan)
 	}
 	if err := Apply(ctx, db, SQLite); err != nil {
 		t.Fatal(err)
@@ -276,6 +645,12 @@ func TestSQLiteResourceMigrationAndConstraints(t *testing.T) {
 	}
 	if _, err := db.Exec(`INSERT INTO m2_resources (id, owner_id, status, deleted_at, created_at, updated_at) VALUES (?, ?, 'active', NULL, 2, 2)`, intakeID, userID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO m2_resource_projection_versions (resource_id, binding_version) VALUES (?, 1)`, intakeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE m2_resource_projection_versions SET binding_version = 2 WHERE resource_id = ?`, intakeID); err == nil {
+		t.Fatal("schema accepted unsupported Resource projection binding version")
 	}
 	if _, err := db.Exec(`UPDATE m2_resources SET status = 'deleted' WHERE id = ?`, intakeID); err == nil {
 		t.Fatal("schema accepted deleted resource without deleted_at")
@@ -413,8 +788,8 @@ func TestSQLiteTokenExpiryMigrationRevokesIndefiniteTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 3 || plan[0].Version != 2 || plan[1].Version != 3 || plan[2].Version != 4 {
-		t.Fatalf("upgrade plan = %+v, want versions 2, 3, and 4", plan)
+	if len(plan) != 5 || plan[0].Version != 2 || plan[1].Version != 3 || plan[2].Version != 4 || plan[3].Version != 5 || plan[4].Version != 6 {
+		t.Fatalf("upgrade plan = %+v, want versions 2 through 6", plan)
 	}
 	if err := Apply(ctx, db, SQLite); err != nil {
 		t.Fatal(err)
@@ -500,8 +875,8 @@ func TestSQLiteArtifactExpectationMigrationBackfillsActiveRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan) != 2 || plan[0].Version != 3 || plan[1].Version != 4 {
-		t.Fatalf("upgrade plan = %+v, want versions 3 and 4", plan)
+	if len(plan) != 4 || plan[0].Version != 3 || plan[1].Version != 4 || plan[2].Version != 5 || plan[3].Version != 6 {
+		t.Fatalf("upgrade plan = %+v, want versions 3 through 6", plan)
 	}
 	if err := Apply(ctx, db, SQLite); err != nil {
 		t.Fatal(err)
@@ -1588,6 +1963,7 @@ func assertCatalogTables(t *testing.T, db *sql.DB) {
 	t.Helper()
 	for _, table := range []string{
 		"m1_install_state",
+		"m1_http_listener_control",
 		"m1_users",
 		"m1_sessions",
 		"m1_api_tokens",
@@ -1596,6 +1972,7 @@ func assertCatalogTables(t *testing.T, db *sql.DB) {
 		"m1_upload_intakes",
 		"m1_quota_reservations",
 		"m2_resources",
+		"m2_resource_projection_versions",
 		"m2_resource_shares",
 	} {
 		if !tableExists(t, db, table) {

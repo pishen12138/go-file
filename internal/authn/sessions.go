@@ -24,11 +24,15 @@ type parsedCredential struct {
 
 // BeginLogin creates an anonymous, server-side pre-authentication session.
 // Login accepts no direct password exchange without this cookie and CSRF token.
-func (m *Manager) BeginLogin(ctx context.Context, metadata AuditMetadata) (SessionCredentials, error) {
+func (m *Manager) BeginLogin(ctx context.Context, metadata AuditMetadata, bindings ...BrowserBinding) (SessionCredentials, error) {
 	if err := validateContext(ctx); err != nil {
 		return SessionCredentials{}, err
 	}
 	if _, err := m.normalizeAuditMetadata(ctx, metadata); err != nil {
+		return SessionCredentials{}, err
+	}
+	origin, err := normalizeBrowserBinding(bindings)
+	if err != nil {
 		return SessionCredentials{}, err
 	}
 	m.mutationMu.Lock()
@@ -94,8 +98,8 @@ func (m *Manager) BeginLogin(ctx context.Context, metadata AuditMetadata) (Sessi
 	if err != nil || id <= 0 {
 		return SessionCredentials{}, ErrInternal
 	}
-	secretMAC := m.preAuthSessionHMAC(id, state.GlobalEpoch, now.UnixMicro(), expires.UnixMicro(), lookup, secret)
-	csrfMAC := m.preAuthCSRFHMAC(id, state.GlobalEpoch, now.UnixMicro(), expires.UnixMicro(), lookup, secretMAC, csrf)
+	secretMAC := m.preAuthSessionHMAC(id, state.GlobalEpoch, now.UnixMicro(), expires.UnixMicro(), lookup, secret, origin)
+	csrfMAC := m.preAuthCSRFHMAC(id, state.GlobalEpoch, now.UnixMicro(), expires.UnixMicro(), lookup, secretMAC, csrf, origin)
 	update, err := tx.ExecContext(ctx, `UPDATE m1_sessions SET secret_hmac = ?, csrf_hmac = ? WHERE id = ? AND secret_hmac = ? AND csrf_hmac = ?`, secretMAC, csrfMAC, id, placeholder, placeholder)
 	if err != nil {
 		return SessionCredentials{}, ErrInternal
@@ -107,14 +111,18 @@ func (m *Manager) BeginLogin(ctx context.Context, metadata AuditMetadata) (Sessi
 		return SessionCredentials{}, err
 	}
 	cookie := sessionCookie(raw, now, expires)
-	return SessionCredentials{Cookie: cookie, CSRFToken: base64.RawURLEncoding.EncodeToString(csrf), Session: SessionPrincipal{SessionID: id, CreatedAt: now, LastSeenAt: now, IdleExpiresAt: expires, AbsoluteExpiresAt: expires}}, nil
+	return SessionCredentials{Credential: raw, ExpiresAt: expires, Cookie: cookie, CSRFToken: base64.RawURLEncoding.EncodeToString(csrf), Session: SessionPrincipal{SessionID: id, CreatedAt: now, LastSeenAt: now, IdleExpiresAt: expires, AbsoluteExpiresAt: expires}}, nil
 }
 
-func (m *Manager) VerifyPreAuthCSRF(ctx context.Context, rawSession, csrfToken string) error {
+func (m *Manager) VerifyPreAuthCSRF(ctx context.Context, rawSession, csrfToken string, bindings ...BrowserBinding) error {
 	if err := validateContext(ctx); err != nil {
 		return err
 	}
 	parsed, csrf, err := parseSessionAndCSRF(rawSession, csrfToken)
+	if err != nil {
+		return ErrCSRF
+	}
+	origin, err := normalizeBrowserBinding(bindings)
 	if err != nil {
 		return ErrCSRF
 	}
@@ -143,7 +151,7 @@ func (m *Manager) VerifyPreAuthCSRF(ctx context.Context, rawSession, csrfToken s
 	err = tx.QueryRowContext(ctx, query, parsed.lookup).
 		Scan(&id, &userID, &secretMAC, &csrfMAC, &created, &lastSeen, &idle, &absolute, &revoked, &authVersion, &epoch, &currentEpoch)
 	if err != nil || userID.Valid || revoked.Valid || authVersion != 0 || epoch != currentEpoch || created != lastSeen || idle != absolute ||
-		!m.validPreAuthHMACs(id, epoch, created, absolute, parsed.lookup, parsed.secret, csrf, secretMAC, csrfMAC) {
+		!m.validPreAuthHMACs(id, epoch, created, absolute, parsed.lookup, parsed.secret, csrf, secretMAC, csrfMAC, origin) {
 		return ErrCSRF
 	}
 	now := m.now()
@@ -168,9 +176,16 @@ func (m *Manager) Login(ctx context.Context, request LoginRequest) (SessionCrede
 	if err != nil {
 		return SessionCredentials{}, err
 	}
+	origin, err := normalizeBrowserBinding([]BrowserBinding{request.Binding})
+	if request.Binding.Origin == "" {
+		origin, err = normalizeBrowserBinding(nil)
+	}
+	if err != nil {
+		return SessionCredentials{}, err
+	}
 	parsed, csrf, preAuthErr := parseSessionAndCSRF(request.PreAuthCookie, request.PreAuthCSRF)
 	inputValid := validateUsername(request.Username) == nil && validatePasswordInput(request.Password) == nil
-	if preAuthErr != nil || !m.validPreAuth(ctx, parsed, csrf) {
+	if preAuthErr != nil || !m.validPreAuth(ctx, parsed, csrf, origin) {
 		m.emitAuthenticationDenial(AuthenticationDenialRequest{Method: AuthMethodPassword, Reason: "preauth_rejected", Audit: metadata})
 		return SessionCredentials{}, ErrCSRF
 	}
@@ -245,7 +260,7 @@ func (m *Manager) Login(ctx context.Context, request LoginRequest) (SessionCrede
 	if _, err := m.verifyAuditChainTx(ctx, tx, false); err != nil {
 		return SessionCredentials{}, err
 	}
-	_, validPreAuth, consumeErr := m.consumePreAuthTx(ctx, tx, parsed, csrf, preAuthErr, now, metadata)
+	_, validPreAuth, consumeErr := m.consumePreAuthTx(ctx, tx, parsed, csrf, preAuthErr, now, metadata, origin)
 	if consumeErr != nil {
 		return SessionCredentials{}, consumeErr
 	}
@@ -302,7 +317,7 @@ func (m *Manager) Login(ctx context.Context, request LoginRequest) (SessionCrede
 			return SessionCredentials{}, err
 		}
 	}
-	credentials, err := m.insertAuthenticatedSessionTx(ctx, tx, now, now, now.Add(m.sessionAbsolute), user, raw, lookup, secret, newCSRF)
+	credentials, err := m.insertAuthenticatedSessionTx(ctx, tx, now, now, now.Add(m.sessionAbsolute), user, raw, lookup, secret, newCSRF, origin)
 	if err != nil {
 		return SessionCredentials{}, err
 	}
@@ -318,25 +333,25 @@ func (m *Manager) Login(ctx context.Context, request LoginRequest) (SessionCrede
 	if err := commit(tx); err != nil {
 		return SessionCredentials{}, err
 	}
-	credentials.Session.Actor = m.newActor(actorSession, credentials.Session.SessionID, user.ID, lookup, keyedHMAC(m.keys.Sessions, "session-secret", lookup, secret), metadata)
+	credentials.Session.Actor = m.newActor(actorSession, credentials.Session.SessionID, user.ID, lookup, m.sessionSecretHMAC(origin, lookup, secret), metadata, origin)
 	return credentials, nil
 }
 
-func (m *Manager) validPreAuth(ctx context.Context, parsed parsedCredential, csrf []byte) bool {
+func (m *Manager) validPreAuth(ctx context.Context, parsed parsedCredential, csrf []byte, origin string) bool {
 	var id, created, lastSeen, idle, absolute, authVersion, epoch, currentEpoch int64
 	var secretMAC, csrfMAC []byte
 	var userID, revoked sql.NullInt64
 	err := m.db.QueryRowContext(ctx, `SELECT s.id, s.user_id, s.secret_hmac, s.csrf_hmac, s.created_at, s.last_seen_at, s.idle_expires_at, s.absolute_expires_at, s.revoked_at, s.auth_version, s.global_epoch, i.global_epoch FROM m1_sessions s JOIN m1_install_state i ON i.id = 1 WHERE s.lookup_id = ?`, parsed.lookup).
 		Scan(&id, &userID, &secretMAC, &csrfMAC, &created, &lastSeen, &idle, &absolute, &revoked, &authVersion, &epoch, &currentEpoch)
 	if err != nil || userID.Valid || revoked.Valid || authVersion != 0 || epoch != currentEpoch || created != lastSeen || idle != absolute || len(secretMAC) != 32 || len(csrfMAC) != 32 ||
-		!m.validPreAuthHMACs(id, epoch, created, absolute, parsed.lookup, parsed.secret, csrf, secretMAC, csrfMAC) {
+		!m.validPreAuthHMACs(id, epoch, created, absolute, parsed.lookup, parsed.secret, csrf, secretMAC, csrfMAC, origin) {
 		return false
 	}
 	now := m.now()
 	return !clockRewound(now, fromMicros(created), fromMicros(lastSeen))
 }
 
-func (m *Manager) consumePreAuthTx(ctx context.Context, tx *sql.Tx, parsed parsedCredential, csrf []byte, parseErr error, now time.Time, metadata AuditMetadata) (int64, bool, error) {
+func (m *Manager) consumePreAuthTx(ctx context.Context, tx *sql.Tx, parsed parsedCredential, csrf []byte, parseErr error, now time.Time, metadata AuditMetadata, origin string) (int64, bool, error) {
 	if parseErr != nil {
 		return 0, false, nil
 	}
@@ -351,7 +366,7 @@ func (m *Manager) consumePreAuthTx(ctx context.Context, tx *sql.Tx, parsed parse
 		return 0, false, nil
 	}
 	invalid := created != lastSeen || idle != absolute ||
-		!m.validPreAuthHMACs(id, epoch, created, absolute, parsed.lookup, parsed.secret, csrf, secretMAC, csrfMAC) ||
+		!m.validPreAuthHMACs(id, epoch, created, absolute, parsed.lookup, parsed.secret, csrf, secretMAC, csrfMAC, origin) ||
 		clockRewound(now, fromMicros(created), fromMicros(lastSeen))
 	expired := expiredWithSkew(now, fromMicros(idle)) || expiredWithSkew(now, fromMicros(absolute))
 	if invalid || expired {
@@ -376,20 +391,20 @@ func (m *Manager) consumePreAuthTx(ctx context.Context, tx *sql.Tx, parsed parse
 	return id, true, nil
 }
 
-func (m *Manager) preAuthSessionHMAC(id, epoch, created, expires int64, lookup, secret []byte) []byte {
-	return keyedHMAC(m.keys.Sessions, "preauth-session-secret-v2", encodeInt64(id), encodeInt64(epoch), encodeInt64(created), encodeInt64(expires), lookup, secret)
+func (m *Manager) preAuthSessionHMAC(id, epoch, created, expires int64, lookup, secret []byte, origin string) []byte {
+	return keyedHMAC(m.keys.Sessions, "preauth-session-secret-v3", encodeInt64(id), encodeInt64(epoch), encodeInt64(created), encodeInt64(expires), lookup, secret, []byte(origin))
 }
 
-func (m *Manager) preAuthCSRFHMAC(id, epoch, created, expires int64, lookup, secretMAC, csrf []byte) []byte {
-	return keyedHMAC(m.keys.CSRF, "preauth-session-csrf-v2", encodeInt64(id), encodeInt64(epoch), encodeInt64(created), encodeInt64(expires), lookup, secretMAC, csrf)
+func (m *Manager) preAuthCSRFHMAC(id, epoch, created, expires int64, lookup, secretMAC, csrf []byte, origin string) []byte {
+	return keyedHMAC(m.keys.CSRF, "preauth-session-csrf-v3", encodeInt64(id), encodeInt64(epoch), encodeInt64(created), encodeInt64(expires), lookup, secretMAC, csrf, []byte(origin))
 }
 
-func (m *Manager) validPreAuthHMACs(id, epoch, created, expires int64, lookup, secret, csrf, storedSecret, storedCSRF []byte) bool {
+func (m *Manager) validPreAuthHMACs(id, epoch, created, expires int64, lookup, secret, csrf, storedSecret, storedCSRF []byte, origin string) bool {
 	if id <= 0 {
 		return false
 	}
-	expectedSecret := m.preAuthSessionHMAC(id, epoch, created, expires, lookup, secret)
-	expectedCSRF := m.preAuthCSRFHMAC(id, epoch, created, expires, lookup, expectedSecret, csrf)
+	expectedSecret := m.preAuthSessionHMAC(id, epoch, created, expires, lookup, secret, origin)
+	expectedCSRF := m.preAuthCSRFHMAC(id, epoch, created, expires, lookup, expectedSecret, csrf, origin)
 	return subtle.ConstantTimeCompare(expectedSecret, storedSecret) == 1 && subtle.ConstantTimeCompare(expectedCSRF, storedCSRF) == 1
 }
 
@@ -410,7 +425,7 @@ func (m *Manager) newSessionMaterial() (string, []byte, []byte, []byte, error) {
 	return raw, lookup, secret, csrf, nil
 }
 
-func (m *Manager) insertAuthenticatedSessionTx(ctx context.Context, tx *sql.Tx, now, created, absolute time.Time, user User, raw string, lookup, secret, csrf []byte) (SessionCredentials, error) {
+func (m *Manager) insertAuthenticatedSessionTx(ctx context.Context, tx *sql.Tx, now, created, absolute time.Time, user User, raw string, lookup, secret, csrf []byte, origin string) (SessionCredentials, error) {
 	state, err := m.installState(ctx, tx)
 	if err != nil || state.InstalledAt == nil {
 		return SessionCredentials{}, ErrNotInstalled
@@ -426,7 +441,7 @@ func (m *Manager) insertAuthenticatedSessionTx(ctx context.Context, tx *sql.Tx, 
 		idle = absolute
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO m1_sessions (lookup_id, secret_hmac, csrf_hmac, user_id, idle_expires_at, absolute_expires_at, last_seen_at, revoked_at, auth_version, global_epoch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
-		lookup, keyedHMAC(m.keys.Sessions, "session-secret", lookup, secret), keyedHMAC(m.keys.CSRF, "session-csrf", lookup, csrf), user.ID,
+		lookup, m.sessionSecretHMAC(origin, lookup, secret), m.sessionCSRFHMAC(origin, lookup, csrf), user.ID,
 		idle.UnixMicro(), absolute.UnixMicro(), now.UnixMicro(), user.AuthVersion, state.GlobalEpoch, created.UnixMicro())
 	if err != nil {
 		return SessionCredentials{}, ErrInternal
@@ -436,7 +451,15 @@ func (m *Manager) insertAuthenticatedSessionTx(ctx context.Context, tx *sql.Tx, 
 		return SessionCredentials{}, ErrInternal
 	}
 	principal := SessionPrincipal{SessionID: id, UserID: user.ID, Username: user.Username, Role: user.Role, AuthVersion: user.AuthVersion, GlobalEpoch: state.GlobalEpoch, LastSeenAt: now, IdleExpiresAt: idle, AbsoluteExpiresAt: absolute, CreatedAt: created}
-	return SessionCredentials{Cookie: sessionCookie(raw, now, absolute), CSRFToken: base64.RawURLEncoding.EncodeToString(csrf), Session: principal}, nil
+	return SessionCredentials{Credential: raw, ExpiresAt: absolute, Cookie: sessionCookie(raw, now, absolute), CSRFToken: base64.RawURLEncoding.EncodeToString(csrf), Session: principal}, nil
+}
+
+func (m *Manager) sessionSecretHMAC(origin string, lookup, secret []byte) []byte {
+	return keyedHMAC(m.keys.Sessions, "session-secret-v2", lookup, secret, []byte(origin))
+}
+
+func (m *Manager) sessionCSRFHMAC(origin string, lookup, csrf []byte) []byte {
+	return keyedHMAC(m.keys.CSRF, "session-csrf-v2", lookup, csrf, []byte(origin))
 }
 
 func sessionCookie(raw string, now, absolute time.Time) http.Cookie {
@@ -483,13 +506,17 @@ func parseCredential(raw, prefix string) (parsedCredential, error) {
 	return parsedCredential{lookup: lookup, secret: secret}, nil
 }
 
-func (m *Manager) AuthenticateSession(ctx context.Context, raw string, metadata AuditMetadata) (principal SessionPrincipal, resultErr error) {
+func (m *Manager) AuthenticateSession(ctx context.Context, raw string, metadata AuditMetadata, bindings ...BrowserBinding) (principal SessionPrincipal, resultErr error) {
 	if err := validateContext(ctx); err != nil {
 		return SessionPrincipal{}, err
 	}
 	metadata, err := m.normalizeAuditMetadata(ctx, metadata)
 	if err != nil {
 		return SessionPrincipal{}, err
+	}
+	origin, err := normalizeBrowserBinding(bindings)
+	if err != nil {
+		return SessionPrincipal{}, ErrUnauthenticated
 	}
 	defer func() {
 		if errors.Is(resultErr, ErrUnauthenticated) {
@@ -503,12 +530,12 @@ func (m *Manager) AuthenticateSession(ctx context.Context, raw string, metadata 
 		return SessionPrincipal{}, ErrUnauthenticated
 	}
 	var candidateMAC []byte
-	dummyMAC := keyedHMAC(m.keys.Sessions, "session-candidate-dummy", parsed.lookup, parsed.secret)
+	dummyMAC := keyedHMAC(m.keys.Sessions, "session-candidate-dummy-v2", parsed.lookup, parsed.secret, []byte(origin))
 	candidateErr := m.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT secret_hmac FROM m1_sessions WHERE lookup_id = ? AND user_id IS NOT NULL), ?)`, parsed.lookup, dummyMAC).Scan(&candidateMAC)
 	if candidateErr != nil {
 		return SessionPrincipal{}, ErrInternal
 	}
-	if len(candidateMAC) != 32 || subtle.ConstantTimeCompare(keyedHMAC(m.keys.Sessions, "session-secret", parsed.lookup, parsed.secret), candidateMAC) != 1 {
+	if len(candidateMAC) != 32 || subtle.ConstantTimeCompare(m.sessionSecretHMAC(origin, parsed.lookup, parsed.secret), candidateMAC) != 1 {
 		return SessionPrincipal{}, ErrUnauthenticated
 	}
 	tx, err := m.db.BeginTx(ctx, nil)
@@ -527,7 +554,7 @@ func (m *Manager) AuthenticateSession(ctx context.Context, raw string, metadata 
 	var status string
 	var reset, currentAuth, currentEpoch int64
 	principal, storedMAC, revoked, status, reset, currentAuth, currentEpoch, err = m.readSession(ctx, tx, parsed.lookup)
-	if err != nil || subtle.ConstantTimeCompare(keyedHMAC(m.keys.Sessions, "session-secret", parsed.lookup, parsed.secret), storedMAC) != 1 {
+	if err != nil || subtle.ConstantTimeCompare(m.sessionSecretHMAC(origin, parsed.lookup, parsed.secret), storedMAC) != 1 {
 		return SessionPrincipal{}, ErrAuditIntegrity
 	}
 	now := m.now()
@@ -580,7 +607,7 @@ func (m *Manager) AuthenticateSession(ctx context.Context, raw string, metadata 
 	if err := commit(tx); err != nil {
 		return SessionPrincipal{}, err
 	}
-	principal.Actor = m.newActor(actorSession, principal.SessionID, principal.UserID, parsed.lookup, storedMAC, metadata)
+	principal.Actor = m.newActor(actorSession, principal.SessionID, principal.UserID, parsed.lookup, storedMAC, metadata, origin)
 	return principal, nil
 }
 
@@ -601,11 +628,15 @@ func (m *Manager) readSession(ctx context.Context, query rowQueryer, lookup []by
 	return principal, storedMAC, revoked, status, reset, currentAuth, currentEpoch, nil
 }
 
-func (m *Manager) VerifyCSRF(ctx context.Context, actor Actor, csrfToken string) error {
+func (m *Manager) VerifyCSRF(ctx context.Context, actor Actor, csrfToken string, bindings ...BrowserBinding) error {
 	if err := validateContext(ctx); err != nil {
 		return err
 	}
 	if !m.actorProofValid(actor) || actor.kind != actorSession {
+		return ErrCSRF
+	}
+	origin, err := normalizeBrowserBinding(bindings)
+	if err != nil || actor.browserOrigin != origin {
 		return ErrCSRF
 	}
 	csrf, err := base64.RawURLEncoding.Strict().DecodeString(csrfToken)
@@ -624,7 +655,7 @@ func (m *Manager) VerifyCSRF(ctx context.Context, actor Actor, csrfToken string)
 	}
 	var stored []byte
 	var revoked sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT csrf_hmac, revoked_at FROM m1_sessions WHERE id = ? AND lookup_id = ?`, actor.credentialID, actor.lookup).Scan(&stored, &revoked); err != nil || revoked.Valid || subtle.ConstantTimeCompare(keyedHMAC(m.keys.CSRF, "session-csrf", actor.lookup, csrf), stored) != 1 {
+	if err := tx.QueryRowContext(ctx, `SELECT csrf_hmac, revoked_at FROM m1_sessions WHERE id = ? AND lookup_id = ?`, actor.credentialID, actor.lookup).Scan(&stored, &revoked); err != nil || revoked.Valid || subtle.ConstantTimeCompare(m.sessionCSRFHMAC(origin, actor.lookup, csrf), stored) != 1 {
 		return ErrCSRF
 	}
 	return nil
@@ -671,7 +702,7 @@ func (m *Manager) RotateSession(ctx context.Context, actor Actor, metadata Audit
 		return SessionCredentials{}, ErrUnauthenticated
 	}
 	user := User{ID: validated.UserID, Username: validated.Username, Role: validated.Role, Status: UserStatusActive, AuthVersion: validated.AuthVersion}
-	credentials, err := m.insertAuthenticatedSessionTx(ctx, tx, now, fromMicros(created), fromMicros(absolute), user, raw, lookup, secret, csrf)
+	credentials, err := m.insertAuthenticatedSessionTx(ctx, tx, now, fromMicros(created), fromMicros(absolute), user, raw, lookup, secret, csrf, actor.browserOrigin)
 	if err != nil {
 		return SessionCredentials{}, err
 	}
@@ -685,7 +716,7 @@ func (m *Manager) RotateSession(ctx context.Context, actor Actor, metadata Audit
 	if err := commit(tx); err != nil {
 		return SessionCredentials{}, err
 	}
-	credentials.Session.Actor = m.newActor(actorSession, credentials.Session.SessionID, user.ID, lookup, keyedHMAC(m.keys.Sessions, "session-secret", lookup, secret), metadata)
+	credentials.Session.Actor = m.newActor(actorSession, credentials.Session.SessionID, user.ID, lookup, m.sessionSecretHMAC(actor.browserOrigin, lookup, secret), metadata, actor.browserOrigin)
 	return credentials, nil
 }
 

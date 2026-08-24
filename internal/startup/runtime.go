@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,34 +29,49 @@ import (
 	"golang.org/x/net/http2"
 )
 
-// Mode identifies the network security boundary in front of the HTTP server.
+// Mode identifies the listener transport selected for this deployment.
 type Mode string
 
 const (
-	DirectMode Mode = "direct"
-	ProxyMode  Mode = "proxy"
+	DirectHTTPMode   Mode = "direct-http"
+	DirectHTTPSMode  Mode = "direct-https"
+	DirectDualMode   Mode = "direct-dual"
+	TrustedProxyMode Mode = "trusted-proxy"
 
-	// ModeDirect and ModeProxy are aliases with noun-first naming.
-	ModeDirect = DirectMode
-	ModeProxy  = ProxyMode
+	// Internal aliases retain source compatibility; configuration accepts only
+	// the explicit values above.
+	DirectMode = DirectHTTPSMode
+	ProxyMode  = TrustedProxyMode
+)
+
+type HTTPAccess string
+
+const (
+	HTTPAccessDisabled HTTPAccess = "disabled"
+	HTTPAccessFull     HTTPAccess = "full"
 )
 
 // Config is validated again by Build because startup must not rely on callers
 // preserving security invariants after parsing configuration.
 type Config struct {
-	Mode        Mode
-	Network     string
-	Address     string
-	TLSCertFile string
-	TLSKeyFile  string
+	Mode         Mode
+	Network      string
+	Address      string
+	HTTPAddress  string
+	HTTPSAddress string
+	TLSCertFile  string
+	TLSKeyFile   string
 
 	DatabaseDialect migrate.Dialect
 	DatabaseSource  string
 	MySQLCAFile     string
 	IntakeRoot      string
 
-	ExpectedOrigin    string
-	TrustedProxyCIDRs []string
+	HostPolicy               httpsecurity.HostPolicyMode
+	AllowedHosts             []string
+	TrustedProxyCIDRs        []string
+	HTTPAccess               HTTPAccess
+	InsecureHTTPAcknowledged bool
 
 	Keys            authn.KeySet
 	ShareHMACKey    []byte
@@ -69,24 +85,40 @@ type Config struct {
 // serialized by Build before it is shared with independently concurrent
 // consumers.
 type Dependencies struct {
-	Random      io.Reader
-	Input       io.Reader
-	Clock       func() time.Time
-	Listen      func(network, address string) (net.Listener, error)
-	LoadKeyPair func(certFile, keyFile string) (tls.Certificate, error)
-	Warn        func(string)
+	Random            io.Reader
+	Output            io.Writer
+	Version           string
+	Clock             func() time.Time
+	Listen            func(network, address string) (net.Listener, error)
+	SecureLoadKeyPair func(certFile, keyFile string) (tls.Certificate, error)
+	Warn              func(string)
+
+	LoadConfigFile       func(string) (Config, error)
+	InitializeConfigFile func(string) error
+	ReadProtectedFile    func(string, int64) ([]byte, error)
+	ReadInstallConsole   func() (string, []byte, error)
+	ReadHiddenPassword   func() ([]byte, error)
+	AcquireDoctorLease   func(context.Context, Config) (io.Closer, error)
+	OpenDoctorDatabase   func(context.Context, Config) (*sql.DB, error)
 }
 
 // SystemDependencies returns production implementations of all capabilities.
 func SystemDependencies() Dependencies {
 	warningLogger := log.New(os.Stderr, "", 0)
 	return Dependencies{
-		Random:      rand.Reader,
-		Input:       os.Stdin,
-		Clock:       time.Now,
-		Listen:      net.Listen,
-		LoadKeyPair: tls.LoadX509KeyPair,
-		Warn:        func(message string) { warningLogger.Print(message) },
+		Random:               rand.Reader,
+		Output:               os.Stdout,
+		Clock:                time.Now,
+		Listen:               net.Listen,
+		SecureLoadKeyPair:    secureLoadKeyPair,
+		Warn:                 func(message string) { warningLogger.Print(message) },
+		LoadConfigFile:       LoadConfigFile,
+		InitializeConfigFile: InitializeConfigFile,
+		ReadProtectedFile:    readSecretFile,
+		ReadInstallConsole:   readInstallConsole,
+		ReadHiddenPassword:   func() ([]byte, error) { return readHiddenPassword(os.Stdin) },
+		AcquireDoctorLease:   acquireDoctorDatabaseLease,
+		OpenDoctorDatabase:   openDoctorDatabase,
 	}
 }
 
@@ -132,7 +164,8 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	if err := ctx.Err(); err != nil {
 		return nil, startupFailure("validate context", err)
 	}
-	if nilInterface(dependencies.Random) || dependencies.Clock == nil || dependencies.Listen == nil || dependencies.LoadKeyPair == nil {
+	if nilInterface(dependencies.Random) || dependencies.Clock == nil || dependencies.Listen == nil ||
+		(config.Mode == DirectHTTPSMode || config.Mode == DirectDualMode) && dependencies.SecureLoadKeyPair == nil {
 		return nil, startupFailure("validate dependencies", errors.New("all dependencies are required"))
 	}
 	if dependencies.Clock().IsZero() {
@@ -146,8 +179,8 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	}
 
 	var tlsConfig *tls.Config
-	if config.Mode == DirectMode {
-		certificate, err := dependencies.LoadKeyPair(config.TLSCertFile, config.TLSKeyFile)
+	if config.Mode == DirectHTTPSMode || config.Mode == DirectDualMode {
+		certificate, err := dependencies.SecureLoadKeyPair(config.TLSCertFile, config.TLSKeyFile)
 		if err != nil {
 			return nil, startupFailure("load TLS key pair", err)
 		}
@@ -266,6 +299,7 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		AuthenticationDenialSink: denialSink,
 		SessionIdle:              config.SessionIdle,
 		SessionAbsolute:          config.SessionAbsolute,
+		OperatorHTTPListener:     operatorHTTPListenerConfig(config),
 	})
 	eraseBytes(bootstrapSecret)
 	if err != nil {
@@ -281,6 +315,14 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		if _, err := manager.EnsureInstallState(ctx); err != nil {
 			return nil, startupFailure("ensure installation state", err)
 		}
+	}
+	httpDesiredState := authn.HTTPListenerDisabled
+	if config.Mode == DirectDualMode && installed {
+		state, err := manager.EnsureHTTPListenerControl(ctx)
+		if err != nil {
+			return nil, startupFailure("ensure HTTP listener control", err)
+		}
+		httpDesiredState = state.DesiredState
 	}
 
 	intakeService, err := intake.New(
@@ -306,12 +348,12 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	if err := manager.ReconcileResources(ctx); err != nil {
 		return nil, startupFailure("reconcile committed resources", err)
 	}
-	origin, err := httpsecurity.NewOriginValidator(config.ExpectedOrigin)
+	hostPolicy, err := httpsecurity.NewHostPolicy(config.HostPolicy, config.AllowedHosts)
 	if err != nil {
-		return nil, startupFailure("construct origin policy", err)
+		return nil, startupFailure("construct host policy", err)
 	}
 	proxyCIDRs := config.TrustedProxyCIDRs
-	if config.Mode == DirectMode {
+	if config.Mode != TrustedProxyMode {
 		proxyCIDRs = nil
 	}
 	proxyEvaluator, err := httpsecurity.NewTrustedProxyEvaluator(proxyCIDRs)
@@ -326,18 +368,27 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		}
 		return intakeService.CheckReady(checkContext)
 	}
-	handler, err := secureapp.New(secureapp.Options{
+	var httpListener *dynamicHTTPListener
+	if config.Mode == DirectDualMode {
+		httpListener = newDynamicHTTPListener(config.Network, config.HTTPAddress, dependencies.Listen)
+	}
+	applicationOptions := secureapp.Options{
 		Auth:                  manager,
 		Intake:                intakeService,
-		OriginValidator:       origin,
+		HostPolicy:            hostPolicy,
 		TrustedProxyEvaluator: proxyEvaluator,
-		RequireTrustedProxy:   config.Mode == ProxyMode,
+		RequireTrustedProxy:   config.Mode == TrustedProxyMode,
 		Clock:                 dependencies.Clock,
 		RequestIDRandom:       sharedRandom,
 		MaxUploadBytes:        config.MaxUploadBytes,
-		PublicOrigin:          config.ExpectedOrigin,
+		HTTPAccessFull:        config.HTTPAccess == HTTPAccessFull,
+		HSTSEnabled:           hstsEnabled(config),
 		Ready:                 ready,
-	})
+	}
+	if httpListener != nil {
+		applicationOptions.HTTPListenerControl = httpListener
+	}
+	handler, err := secureapp.New(applicationOptions)
 	if err != nil {
 		return nil, startupFailure("construct secure application", err)
 	}
@@ -346,56 +397,131 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	}
 
 	requests := newRequestTracker(handler)
-	server := newHTTPServer(config.Address, requests)
-	server.TLSConfig = tlsConfig
-	if config.Mode == DirectMode {
+	if httpListener != nil {
+		httpListener.setServerFactory(func() *http.Server {
+			return newHTTPServer(config.HTTPAddress, requests)
+		})
+	}
+	serverFor := func(address string, serveTLS bool) (*http.Server, error) {
+		server := newHTTPServer(address, requests)
+		if !serveTLS {
+			return server, nil
+		}
+		server.TLSConfig = tlsConfig.Clone()
 		if err := http2.ConfigureServer(server, &http2.Server{
 			MaxConcurrentStreams: maximumConnections,
 			NewWriteScheduler: func() http2.WriteScheduler {
 				return http2.NewPriorityWriteScheduler(nil)
 			},
 		}); err != nil {
-			return nil, startupFailure("configure HTTP/2", err)
+			return nil, err
+		}
+		return server, nil
+	}
+	type endpointSpec struct {
+		address  string
+		serveTLS bool
+	}
+	specs := []endpointSpec{{address: config.Address, serveTLS: config.Mode == DirectHTTPSMode}}
+	if config.Mode == DirectDualMode {
+		specs = []endpointSpec{{address: config.HTTPSAddress, serveTLS: true}}
+	}
+	endpoints := make([]runtimeServer, len(specs))
+	for index, spec := range specs {
+		server, serverErr := serverFor(spec.address, spec.serveTLS)
+		if serverErr != nil {
+			return nil, startupFailure("configure HTTP/2", serverErr)
+		}
+		endpoints[index] = runtimeServer{server: server, serveTLS: spec.serveTLS}
+	}
+	for index, spec := range specs {
+		listener, listenErr := dependencies.Listen(config.Network, spec.address)
+		if listenErr != nil {
+			if listener != nil {
+				_ = listener.Close()
+			}
+			for prior := 0; prior < index; prior++ {
+				_ = endpoints[prior].listener.Close()
+			}
+			return nil, startupFailure("listen", listenErr)
+		}
+		if nilInterface(listener) {
+			for prior := 0; prior < index; prior++ {
+				_ = endpoints[prior].listener.Close()
+			}
+			return nil, startupFailure("listen", errors.New("listener is required"))
+		}
+		endpoints[index].listener = newOnceListener(listener)
+		if err := ctx.Err(); err != nil {
+			for bound := 0; bound <= index; bound++ {
+				_ = endpoints[bound].listener.Close()
+			}
+			return nil, startupFailure("validate context", err)
 		}
 	}
-	listener, err := dependencies.Listen(config.Network, config.Address)
-	if err != nil {
-		if listener != nil {
-			_ = listener.Close()
+	if httpListener != nil && httpDesiredState == authn.HTTPListenerEnabled {
+		transition, prepareErr := httpListener.Prepare(ctx, authn.HTTPListenerEnabled)
+		if prepareErr != nil {
+			for index := range endpoints {
+				_ = endpoints[index].listener.Close()
+			}
+			return nil, startupFailure("listen", prepareErr)
 		}
-		return nil, startupFailure("listen", err)
-	}
-	if nilInterface(listener) {
-		return nil, startupFailure("listen", errors.New("listener is required"))
-	}
-	if err := ctx.Err(); err != nil {
-		_ = listener.Close()
-		return nil, startupFailure("validate context", err)
+		if commitErr := transition.Commit(); commitErr != nil {
+			transition.Abort()
+			for index := range endpoints {
+				_ = endpoints[index].listener.Close()
+			}
+			return nil, startupFailure("prepare HTTP listener", commitErr)
+		}
 	}
 
+	server := endpoints[0].server
+	var httpServer, httpsServer *http.Server
+	for _, endpoint := range endpoints {
+		if endpoint.serveTLS {
+			httpsServer = endpoint.server
+		} else {
+			httpServer = endpoint.server
+		}
+	}
+	if config.Mode == DirectDualMode {
+		server = httpsServer
+	}
 	closeDB = false
 	closeDatabaseLease = false
 	closeIntake = false
 	closeManager = false
 	return &Runtime{
 		Server:        server,
-		listener:      newOnceListener(listener),
+		HTTPServer:    httpServer,
+		HTTPSServer:   httpsServer,
+		endpoints:     endpoints,
+		listener:      endpoints[0].listener,
 		db:            db,
 		databaseLease: databaseLease,
 		intake:        intakeService,
 		authority:     manager,
 		requests:      requests,
-		direct:        config.Mode == DirectMode,
+		httpListener:  httpListener,
+		serveTLS:      endpoints[0].serveTLS,
 		drainTimeout:  requestDrainTimeout,
 	}, nil
 }
 
+func operatorHTTPListenerConfig(config Config) *authn.OperatorHTTPListenerConfig {
+	if config.Mode != DirectDualMode {
+		return nil
+	}
+	return &authn.OperatorHTTPListenerConfig{Network: config.Network, Address: config.HTTPAddress}
+}
+
 func validateConfig(config Config) error {
-	if config.Mode != DirectMode && config.Mode != ProxyMode {
+	if config.Mode != DirectHTTPMode && config.Mode != DirectHTTPSMode && config.Mode != DirectDualMode && config.Mode != TrustedProxyMode {
 		return fmt.Errorf("%w: mode", ErrInvalidStartupConfig)
 	}
-	if config.Network != "tcp" || config.Address == "" || config.DatabaseSource == "" || config.IntakeRoot == "" || config.ExpectedOrigin == "" {
-		return fmt.Errorf("%w: required network, address, database, intake, or origin field", ErrInvalidStartupConfig)
+	if config.Network != "tcp" || config.DatabaseSource == "" || config.IntakeRoot == "" {
+		return fmt.Errorf("%w: required network, address, database, or intake field", ErrInvalidStartupConfig)
 	}
 	if config.DatabaseDialect != migrate.SQLite && config.DatabaseDialect != migrate.MySQL {
 		return fmt.Errorf("%w: database dialect", ErrInvalidStartupConfig)
@@ -427,14 +553,34 @@ func validateConfig(config Config) error {
 	} else if config.MySQLCAFile != "" {
 		return fmt.Errorf("%w: SQLite with MySQL CA file", ErrInvalidStartupConfig)
 	}
-	if config.Mode == DirectMode {
-		if config.TLSCertFile == "" || config.TLSKeyFile == "" || len(config.TrustedProxyCIDRs) != 0 {
-			return fmt.Errorf("%w: direct transport", ErrInvalidStartupConfig)
+	if _, err := httpsecurity.NewHostPolicy(config.HostPolicy, config.AllowedHosts); err != nil {
+		return fmt.Errorf("%w: host policy", ErrInvalidStartupConfig)
+	}
+	switch config.Mode {
+	case DirectHTTPMode:
+		if config.Address == "" || config.HTTPAddress != "" || config.HTTPSAddress != "" || config.TLSCertFile != "" || config.TLSKeyFile != "" || len(config.TrustedProxyCIDRs) != 0 || config.HTTPAccess != HTTPAccessFull || !config.InsecureHTTPAcknowledged {
+			return fmt.Errorf("%w: direct HTTP transport", ErrInvalidStartupConfig)
 		}
-	} else if config.TLSCertFile != "" || config.TLSKeyFile != "" || !validProxyCIDRs(config.TrustedProxyCIDRs) {
-		return fmt.Errorf("%w: proxy transport", ErrInvalidStartupConfig)
+	case DirectHTTPSMode:
+		if config.Address == "" || config.HTTPAddress != "" || config.HTTPSAddress != "" || !filepath.IsAbs(config.TLSCertFile) || !filepath.IsAbs(config.TLSKeyFile) || len(config.TrustedProxyCIDRs) != 0 || config.HTTPAccess != HTTPAccessDisabled || config.InsecureHTTPAcknowledged {
+			return fmt.Errorf("%w: direct HTTPS transport", ErrInvalidStartupConfig)
+		}
+	case DirectDualMode:
+		if config.Address != "" || !validDualListenAddresses(config.HTTPAddress, config.HTTPSAddress) || !filepath.IsAbs(config.TLSCertFile) || !filepath.IsAbs(config.TLSKeyFile) || len(config.TrustedProxyCIDRs) != 0 || config.HTTPAccess != HTTPAccessFull || !config.InsecureHTTPAcknowledged {
+			return fmt.Errorf("%w: direct dual transport", ErrInvalidStartupConfig)
+		}
+	case TrustedProxyMode:
+		validAccess := config.HTTPAccess == HTTPAccessDisabled || config.HTTPAccess == HTTPAccessFull
+		acknowledgementMatches := config.InsecureHTTPAcknowledged == (config.HTTPAccess == HTTPAccessFull)
+		if config.Address == "" || config.HTTPAddress != "" || config.HTTPSAddress != "" || config.TLSCertFile != "" || config.TLSKeyFile != "" || !validProxyCIDRs(config.TrustedProxyCIDRs) || !validAccess || !acknowledgementMatches {
+			return fmt.Errorf("%w: trusted proxy transport", ErrInvalidStartupConfig)
+		}
 	}
 	return nil
+}
+
+func hstsEnabled(config Config) bool {
+	return config.Mode == DirectHTTPSMode || config.Mode == TrustedProxyMode && config.HTTPAccess == HTTPAccessDisabled
 }
 
 func inspectInstallation(ctx context.Context, db *sql.DB) (bool, error) {

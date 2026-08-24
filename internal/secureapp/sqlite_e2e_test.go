@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,6 +68,72 @@ type integrationUpload struct {
 	ContentType      string `json:"content_type"`
 	Size             int64  `json:"size"`
 	SHA256           string `json:"sha256"`
+}
+
+type blockingIntegrationRecorder struct {
+	header  http.Header
+	status  int
+	body    bytes.Buffer
+	started chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func TestSQLiteConcurrentWebBootstrapHasOneWinner(t *testing.T) {
+	stack := newSQLiteIntegrationStack(t)
+	encodedSecret := base64.RawURLEncoding.EncodeToString(stack.bootstrapSecret)
+	const callers = 4
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, callers)
+	var wait sync.WaitGroup
+	for index := 0; index < callers; index++ {
+		wait.Add(1)
+		go func(index int) {
+			defer wait.Done()
+			<-start
+			request := integrationJSONRequest(t, http.MethodPost, "/bootstrap", struct {
+				Username        string `json:"username"`
+				Password        string `json:"password"`
+				BootstrapSecret string `json:"bootstrap_secret"`
+			}{Username: fmt.Sprintf("admin-%d", index), Password: sqliteIntegrationPassword, BootstrapSecret: encodedSecret})
+			addIntegrationBrowserHeaders(request)
+			results <- serve(stack.handler, request)
+		}(index)
+	}
+	close(start)
+	wait.Wait()
+	close(results)
+	winners := 0
+	for result := range results {
+		switch result.Code {
+		case http.StatusCreated:
+			winners++
+		case http.StatusConflict:
+		default:
+			t.Fatalf("concurrent bootstrap status = %d body=%s", result.Code, result.Body.String())
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("concurrent bootstrap winners = %d, want 1", winners)
+	}
+	status := serve(stack.handler, integrationRequest(http.MethodGet, "/setup/status", nil))
+	if status.Code != http.StatusOK || status.Body.String() != "{\"installed\":true,\"setup_available\":false}\n" {
+		t.Fatalf("post-concurrency setup status = %d %q", status.Code, status.Body.String())
+	}
+}
+
+func (w *blockingIntegrationRecorder) Header() http.Header { return w.header }
+
+func (w *blockingIntegrationRecorder) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+
+func (w *blockingIntegrationRecorder) Write(value []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	<-w.release
+	return w.body.Write(value)
 }
 
 func TestSQLiteEndToEndSecureApplication(t *testing.T) {
@@ -356,7 +423,75 @@ func TestSQLiteHTTPAuditAppendFailureRollsBack(t *testing.T) {
 	}
 }
 
+func TestSQLiteDirectDualCookiesAndSessionsAreSchemeBound(t *testing.T) {
+	const httpOrigin = "http://app.example"
+	stack := newSQLiteIntegrationStackWithTransport(t, true, false)
+	bootstrapSQLiteIntegration(t, stack)
+
+	httpBegin := integrationRequestForOrigin(http.MethodPost, "/auth/login/begin", nil, httpOrigin)
+	addIntegrationBrowserHeadersForOrigin(httpBegin, httpOrigin)
+	httpBeginResult := serve(stack.handler, httpBegin)
+	requireIntegrationStatus(t, "HTTP begin login", httpBeginResult, http.StatusCreated)
+	if httpBeginResult.Header().Get("X-GFP-Insecure-Transport") != "true" || httpBeginResult.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatalf("HTTP begin transport headers = %v", httpBeginResult.Header())
+	}
+	httpPreAuth, httpPreAuthCSRF, httpPreAuthToken := integrationCookiesForScheme(t, httpBeginResult, false)
+
+	crossSchemeLogin := integrationJSONRequestForOrigin(t, http.MethodPost, "/auth/login", struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}{Username: sqliteIntegrationUser, Password: sqliteIntegrationPassword}, sqliteIntegrationOrigin)
+	addIntegrationBrowserHeadersForOrigin(crossSchemeLogin, sqliteIntegrationOrigin)
+	crossSchemeLogin.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: httpPreAuth.Value})
+	crossSchemeLogin.AddCookie(&http.Cookie{Name: csrfCookieName, Value: httpPreAuthCSRF.Value})
+	crossSchemeLogin.Header.Set("X-CSRF-Token", httpPreAuthToken)
+	requireIntegrationStatus(t, "HTTP preauth rebound to HTTPS names", serve(stack.handler, crossSchemeLogin), http.StatusForbidden)
+
+	httpLogin := integrationJSONRequestForOrigin(t, http.MethodPost, "/auth/login", struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}{Username: sqliteIntegrationUser, Password: sqliteIntegrationPassword}, httpOrigin)
+	addIntegrationBrowserHeadersForOrigin(httpLogin, httpOrigin)
+	httpLogin.AddCookie(&httpPreAuth)
+	httpLogin.AddCookie(&httpPreAuthCSRF)
+	httpLogin.Header.Set("X-CSRF-Token", httpPreAuthToken)
+	httpLoginResult := serve(stack.handler, httpLogin)
+	requireIntegrationStatus(t, "HTTP password login", httpLoginResult, http.StatusOK)
+	httpSession, httpSessionCSRF, _ := integrationCookiesForScheme(t, httpLoginResult, false)
+
+	ignoredOnHTTPS := integrationRequest(http.MethodGet, "/auth/session", nil)
+	ignoredOnHTTPS.AddCookie(&httpSession)
+	ignoredOnHTTPS.AddCookie(&httpSessionCSRF)
+	requireIntegrationStatus(t, "HTTP cookie name on HTTPS", serve(stack.handler, ignoredOnHTTPS), http.StatusUnauthorized)
+	httpStatus := integrationRequestForOrigin(http.MethodGet, "/auth/session", nil, httpOrigin)
+	httpStatus.AddCookie(&httpSession)
+	httpStatus.AddCookie(&httpSessionCSRF)
+	requireIntegrationStatus(t, "HTTP session works on HTTP", serve(stack.handler, httpStatus), http.StatusOK)
+	reboundOnHTTPS := integrationRequest(http.MethodGet, "/auth/session", nil)
+	reboundOnHTTPS.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: httpSession.Value})
+	reboundOnHTTPS.AddCookie(&http.Cookie{Name: csrfCookieName, Value: httpSessionCSRF.Value})
+	requireIntegrationStatus(t, "HTTP session rebound to HTTPS name", serve(stack.handler, reboundOnHTTPS), http.StatusUnauthorized)
+
+	httpsSession := loginSQLiteIntegration(t, stack)
+	ignoredOnHTTP := integrationRequestForOrigin(http.MethodGet, "/auth/session", nil, httpOrigin)
+	ignoredOnHTTP.AddCookie(&httpsSession.cookie)
+	ignoredOnHTTP.AddCookie(&http.Cookie{Name: csrfCookieName, Value: httpsSession.csrf})
+	requireIntegrationStatus(t, "HTTPS cookie name on HTTP", serve(stack.handler, ignoredOnHTTP), http.StatusUnauthorized)
+	httpsStatus := integrationRequest(http.MethodGet, "/auth/session", nil)
+	httpsStatus.AddCookie(&httpsSession.cookie)
+	httpsStatus.AddCookie(&http.Cookie{Name: csrfCookieName, Value: httpsSession.csrf})
+	requireIntegrationStatus(t, "HTTPS session works on HTTPS", serve(stack.handler, httpsStatus), http.StatusOK)
+	reboundOnHTTP := integrationRequestForOrigin(http.MethodGet, "/auth/session", nil, httpOrigin)
+	reboundOnHTTP.AddCookie(&http.Cookie{Name: authn.InsecureHTTPSessionCookieName, Value: httpsSession.cookie.Value})
+	reboundOnHTTP.AddCookie(&http.Cookie{Name: insecureCSRFCookieName, Value: httpsSession.csrf})
+	requireIntegrationStatus(t, "HTTPS session rebound to HTTP name", serve(stack.handler, reboundOnHTTP), http.StatusUnauthorized)
+}
+
 func newSQLiteIntegrationStack(t *testing.T) sqliteIntegrationStack {
+	return newSQLiteIntegrationStackWithTransport(t, false, true)
+}
+
+func newSQLiteIntegrationStackWithTransport(t *testing.T, httpAccessFull, hstsEnabled bool) sqliteIntegrationStack {
 	t.Helper()
 	name := strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())
 	dsn := fmt.Sprintf("file:secureapp-%s?mode=memory&cache=shared&_foreign_keys=on&_busy_timeout=10000", name)
@@ -419,18 +554,18 @@ func newSQLiteIntegrationStack(t *testing.T) sqliteIntegrationStack {
 		t.Fatalf("intake.New() error = %v", err)
 	}
 	t.Cleanup(func() { _ = intakeService.Close() })
-	origin, err := httpsecurity.NewOriginValidator(sqliteIntegrationOrigin)
+	policy, err := httpsecurity.NewHostPolicy(httpsecurity.HostPolicyAllowlist, []string{"app.example"})
 	if err != nil {
-		t.Fatalf("NewOriginValidator() error = %v", err)
+		t.Fatalf("NewHostPolicy() error = %v", err)
 	}
 	proxy, err := httpsecurity.NewTrustedProxyEvaluator(nil)
 	if err != nil {
 		t.Fatalf("NewTrustedProxyEvaluator() error = %v", err)
 	}
 	handler, err := New(Options{
-		Auth: manager, Intake: intakeService, OriginValidator: origin,
+		Auth: manager, Intake: intakeService, HostPolicy: policy,
 		TrustedProxyEvaluator: proxy, RequestIDRandom: rand.New(rand.NewSource(303)),
-		MaxUploadBytes: sqliteIntegrationMaxFile, PublicOrigin: sqliteIntegrationOrigin,
+		MaxUploadBytes: sqliteIntegrationMaxFile, Clock: clock, HTTPAccessFull: httpAccessFull, HSTSEnabled: hstsEnabled,
 		Ready: intakeService.CheckReady,
 	})
 	if err != nil {
@@ -497,15 +632,28 @@ func sqliteIntegrationCeilFraction(value, divisor uint64) uint64 {
 
 func bootstrapSQLiteIntegration(t *testing.T, stack sqliteIntegrationStack) {
 	t.Helper()
+	status := serve(stack.handler, integrationRequest(http.MethodGet, "/setup/status", nil))
+	requireIntegrationStatus(t, "preinstall setup status", status, http.StatusOK)
+	if status.Body.String() != "{\"installed\":false,\"setup_available\":true}\n" {
+		t.Fatalf("preinstall setup status = %q", status.Body.String())
+	}
 	encodedSecret := base64.RawURLEncoding.EncodeToString(stack.bootstrapSecret)
 	if len(encodedSecret) != 43 || strings.Contains(encodedSecret, "=") {
 		t.Fatal("bootstrap fixture did not produce canonical unpadded base64url")
 	}
+	wrong := integrationJSONRequest(t, http.MethodPost, "/bootstrap", struct {
+		Username        string `json:"username"`
+		Password        string `json:"password"`
+		BootstrapSecret string `json:"bootstrap_secret"`
+	}{Username: sqliteIntegrationUser, Password: sqliteIntegrationPassword, BootstrapSecret: base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x56}, 32))})
+	addIntegrationBrowserHeaders(wrong)
+	requireIntegrationStatus(t, "wrong network bootstrap token", serve(stack.handler, wrong), http.StatusForbidden)
 	bootstrap := integrationJSONRequest(t, http.MethodPost, "/bootstrap", struct {
 		Username        string `json:"username"`
 		Password        string `json:"password"`
 		BootstrapSecret string `json:"bootstrap_secret"`
 	}{Username: sqliteIntegrationUser, Password: sqliteIntegrationPassword, BootstrapSecret: encodedSecret})
+	addIntegrationBrowserHeaders(bootstrap)
 	result := serve(stack.handler, bootstrap)
 	requireIntegrationStatus(t, "network bootstrap", result, http.StatusCreated)
 	var response struct {
@@ -518,6 +666,18 @@ func bootstrapSQLiteIntegration(t *testing.T, stack sqliteIntegrationStack) {
 	if response.User.Username != sqliteIntegrationUser || response.User.Role != "admin" {
 		t.Fatalf("network bootstrap user = %q role = %q", response.User.Username, response.User.Role)
 	}
+	status = serve(stack.handler, integrationRequest(http.MethodGet, "/setup/status", nil))
+	requireIntegrationStatus(t, "installed setup status", status, http.StatusOK)
+	if status.Body.String() != "{\"installed\":true,\"setup_available\":false}\n" {
+		t.Fatalf("installed setup status = %q", status.Body.String())
+	}
+	repeated := integrationJSONRequest(t, http.MethodPost, "/bootstrap", struct {
+		Username        string `json:"username"`
+		Password        string `json:"password"`
+		BootstrapSecret string `json:"bootstrap_secret"`
+	}{Username: "second-admin", Password: sqliteIntegrationPassword, BootstrapSecret: encodedSecret})
+	addIntegrationBrowserHeaders(repeated)
+	requireIntegrationStatus(t, "repeated network bootstrap token", serve(stack.handler, repeated), http.StatusConflict)
 }
 
 func loginSQLiteIntegration(t *testing.T, stack sqliteIntegrationStack) integrationBrowserSession {
@@ -624,19 +784,29 @@ func verifySQLiteResourceShareLifecycle(t *testing.T, stack sqliteIntegrationSta
 		t.Fatalf("created share = %#v", created)
 	}
 
-	shares := integrationRequest(http.MethodGet, fmt.Sprintf("/resources/%d/shares", upload.ResourceID), nil)
+	shares := integrationRequest(http.MethodGet, fmt.Sprintf("/resources/%d/shares?limit=20", upload.ResourceID), nil)
 	shares.AddCookie(&owner.cookie)
 	sharesResult := serve(stack.handler, shares)
 	requireIntegrationStatus(t, "share list", sharesResult, http.StatusOK)
 	if strings.Contains(sharesResult.Body.String(), shareToken) || strings.Contains(sharesResult.Body.String(), "\"token\"") {
 		t.Fatal("share list exposed a raw share token")
 	}
+	var sharePage authn.SharePage
+	decodeIntegrationResponse(t, sharesResult, &sharePage)
+	if len(sharePage.Shares) != 1 || sharePage.Shares[0].ID != created.Share.ID || sharePage.HasMore || sharePage.NextBeforeID != 0 {
+		t.Fatalf("share page = %+v", sharePage)
+	}
 
 	shared := integrationRequest(http.MethodGet, "/s/"+url.PathEscape(shareToken), nil)
 	shared.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "ignored-invalid-cookie"})
-	sharedResult := serve(stack.handler, shared)
-	requireIntegrationStatus(t, "anonymous shared download", sharedResult, http.StatusOK)
-	assertIntegrationDownload(t, sharedResult, upload.OriginalFilename, payload)
+	releaseDownload := make(chan struct{})
+	sharedResult := &blockingIntegrationRecorder{header: make(http.Header), started: make(chan struct{}), release: releaseDownload}
+	sharedDone := make(chan struct{})
+	go func() {
+		stack.handler.ServeHTTP(sharedResult, shared)
+		close(sharedDone)
+	}()
+	waitForTestSignal(t, sharedResult.started, "anonymous shared download did not begin streaming")
 
 	revoke := integrationRequest(http.MethodDelete, fmt.Sprintf("/shares/%d", created.Share.ID), nil)
 	addIntegrationBrowserHeaders(revoke)
@@ -645,6 +815,11 @@ func verifySQLiteResourceShareLifecycle(t *testing.T, stack sqliteIntegrationSta
 	addIntegrationCSRFCookie(revoke, owner.csrf)
 	requireIntegrationStatus(t, "share revoke", serve(stack.handler, revoke), http.StatusNoContent)
 	requireIntegrationStatus(t, "revoked anonymous share", serve(stack.handler, integrationRequest(http.MethodGet, "/s/"+url.PathEscape(shareToken), nil)), http.StatusNotFound)
+	close(releaseDownload)
+	waitForTestSignal(t, sharedDone, "authorized Share download did not finish after revocation")
+	if sharedResult.status != http.StatusOK || !bytes.Equal(sharedResult.body.Bytes(), payload) || sharedResult.header.Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("in-flight revoked Share download = %d body_match=%v headers=%v", sharedResult.status, bytes.Equal(sharedResult.body.Bytes(), payload), sharedResult.header)
+	}
 
 	remove := integrationRequest(http.MethodDelete, fmt.Sprintf("/resources/%d", upload.ResourceID), nil)
 	addIntegrationBrowserHeaders(remove)
@@ -873,7 +1048,7 @@ func verifyRejectedSQLiteTokenUpload(t *testing.T, stack sqliteIntegrationStack,
 
 func verifyCrossManagerActorRejection(t *testing.T, stack sqliteIntegrationStack, session integrationBrowserSession) {
 	t.Helper()
-	principal, err := stack.manager.AuthenticateSession(context.Background(), session.cookie.Value, authn.AuditMetadata{RequestID: "secureapp-cross-manager", Source: authn.SourceWeb})
+	principal, err := stack.manager.AuthenticateSession(context.Background(), session.cookie.Value, authn.AuditMetadata{RequestID: "secureapp-cross-manager", Source: authn.SourceWeb}, authn.BrowserBinding{Origin: sqliteIntegrationOrigin})
 	if err != nil {
 		t.Fatalf("authenticate actor for cross-manager test: %v", err)
 	}
@@ -963,6 +1138,17 @@ func integrationJSONRequest(t *testing.T, method, path string, payload interface
 	return r
 }
 
+func integrationJSONRequestForOrigin(t *testing.T, method, path string, payload interface{}, origin string) *http.Request {
+	t.Helper()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal integration request: %v", err)
+	}
+	r := integrationRequestForOrigin(method, path, bytes.NewReader(body), origin)
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
 func integrationRequest(method, path string, body io.Reader) *http.Request {
 	if body == nil {
 		return request(method, path, nil)
@@ -970,8 +1156,18 @@ func integrationRequest(method, path string, body io.Reader) *http.Request {
 	return request(method, path, body)
 }
 
+func integrationRequestForOrigin(method, path string, body io.Reader, origin string) *http.Request {
+	r := httptest.NewRequest(method, origin+path, body)
+	r.RemoteAddr = "192.0.2.10:1234"
+	return r
+}
+
 func addIntegrationBrowserHeaders(r *http.Request) {
-	r.Header.Set("Origin", sqliteIntegrationOrigin)
+	addIntegrationBrowserHeadersForOrigin(r, sqliteIntegrationOrigin)
+}
+
+func addIntegrationBrowserHeadersForOrigin(r *http.Request, origin string) {
+	r.Header.Set("Origin", origin)
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 }
 
@@ -1008,6 +1204,30 @@ func integrationSessionCookie(t *testing.T, result *httptest.ResponseRecorder) h
 		t.Fatalf("CSRF cookie attributes invalid: %#v", csrf)
 	}
 	return cookie
+}
+
+func integrationCookiesForScheme(t *testing.T, result *httptest.ResponseRecorder, secure bool) (http.Cookie, http.Cookie, string) {
+	t.Helper()
+	cookies := result.Result().Cookies()
+	if len(cookies) != 2 {
+		t.Fatalf("session response Set-Cookie count = %d, want 2", len(cookies))
+	}
+	sessionName, csrfName := authn.InsecureHTTPSessionCookieName, insecureCSRFCookieName
+	if secure {
+		sessionName, csrfName = authn.SessionCookieName, csrfCookieName
+	}
+	session, csrf := *cookies[0], *cookies[1]
+	if session.Name != sessionName || csrf.Name != csrfName || session.Value == "" || csrf.Value == "" || session.Secure != secure || csrf.Secure != secure || !session.HttpOnly || csrf.HttpOnly || session.Path != "/" || csrf.Path != "/" || session.Domain != "" || csrf.Domain != "" || session.SameSite != http.SameSiteStrictMode || csrf.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("scheme session cookies invalid: %#v %#v", session, csrf)
+	}
+	var response struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	decodeIntegrationResponse(t, result, &response)
+	if response.CSRFToken == "" || response.CSRFToken != csrf.Value {
+		t.Fatalf("response CSRF token does not match cookie")
+	}
+	return session, csrf, response.CSRFToken
 }
 
 func assertDeletedIntegrationCookie(t *testing.T, result *httptest.ResponseRecorder) {

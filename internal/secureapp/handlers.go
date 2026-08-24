@@ -76,6 +76,24 @@ type resetRequiredInput struct {
 	ResetRequired bool `json:"reset_required"`
 }
 
+type httpListenerControlInput struct {
+	ContractVersion  int64       `json:"contract_version"`
+	DesiredState     string      `json:"desired_state"`
+	ExpectedVersion  string      `json:"expected_version"`
+	CurrentPassword  secretBytes `json:"current_password"`
+	RiskConfirmation string      `json:"risk_confirmation"`
+}
+
+type httpListenerControlOutput struct {
+	ContractVersion int64                          `json:"contract_version"`
+	DesiredState    authn.HTTPListenerDesiredState `json:"desired_state"`
+	EffectiveState  authn.HTTPListenerDesiredState `json:"effective_state"`
+	StateVersion    string                         `json:"state_version"`
+	UpdatedAt       string                         `json:"updated_at"`
+	Controllable    bool                           `json:"controllable"`
+	CSRFToken       string                         `json:"csrf_token,omitempty"`
+}
+
 type optionalRFC3339 struct {
 	present bool
 	value   time.Time
@@ -155,7 +173,177 @@ func auditMetadata(r *http.Request, source authn.Source) authn.AuditMetadata {
 	return authn.AuditMetadata{RequestID: requestID, Source: source}
 }
 
+func browserBinding(r *http.Request) authn.BrowserBinding {
+	authority, _ := requestAuthority(r)
+	return authn.BrowserBinding{Origin: authority.Origin}
+}
+
+func validateBrowserOrigin(r *http.Request) error {
+	authority, ok := requestAuthority(r)
+	if !ok {
+		return httpsecurity.ErrOrigin
+	}
+	return httpsecurity.ValidateRequestOrigin(r, authority)
+}
+
+func (a *app) requireHTTPSListenerControl(c *gin.Context) bool {
+	if a.httpListener == nil {
+		writeError(c.Writer, c.Request, http.StatusNotFound, "not_found", "resource was not found", false)
+		return false
+	}
+	authority, ok := requestAuthority(c.Request)
+	if !ok || authority.Scheme != "https" {
+		writeError(c.Writer, c.Request, http.StatusUpgradeRequired, "https_required", "HTTPS is required", false)
+		return false
+	}
+	return true
+}
+
+func (a *app) getHTTPListenerControl(c *gin.Context) {
+	if !a.requireHTTPSListenerControl(c) {
+		return
+	}
+	if err := validateHTTPListenerControlMetadata(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	authenticated, err := a.authenticate(c.Request, nil, true, false)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	state, err := a.auth.HTTPListenerControlState(c.Request.Context(), authenticated.actor)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusOK, httpListenerOutput(state, a.httpListener.EffectiveState(), ""))
+}
+
+func (a *app) putHTTPListenerControl(c *gin.Context) {
+	if !a.requireHTTPSListenerControl(c) {
+		return
+	}
+	authenticated, err := a.authenticate(c.Request, nil, true, true)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := a.allow(c.Request, RateLimitPasswordReauthentication); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	if err := validateHTTPListenerControlMetadata(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	var input httpListenerControlInput
+	if err := decodeJSON(c.Request, &input, 8<<10); err != nil {
+		erase(input.CurrentPassword)
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	defer erase(input.CurrentPassword)
+	expectedVersion, err := canonicalPositiveDecimal(input.ExpectedVersion)
+	desiredState := authn.HTTPListenerDesiredState(input.DesiredState)
+	if err != nil || input.ContractVersion != authn.HTTPListenerContractVersion || len(input.CurrentPassword) == 0 ||
+		!validHTTPListenerRiskConfirmation(desiredState, input.RiskConfirmation) {
+		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
+		return
+	}
+	transition, err := a.httpListener.Prepare(c.Request.Context(), desiredState)
+	if err != nil {
+		if !nilInterface(transition) {
+			transition.Abort()
+		}
+		writeError(c.Writer, c.Request, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable", false)
+		return
+	}
+	if nilInterface(transition) {
+		writeError(c.Writer, c.Request, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable", false)
+		return
+	}
+	transitionComplete := false
+	defer func() {
+		if !transitionComplete {
+			transition.Abort()
+		}
+	}()
+	result, err := a.auth.SetHTTPListenerControl(c.Request.Context(), authenticated.actor, authn.HTTPListenerControlRequest{
+		DesiredState: desiredState, ExpectedVersion: expectedVersion, CurrentPassword: []byte(input.CurrentPassword),
+		RiskConfirmation: input.RiskConfirmation, Audit: auditMetadata(c.Request, authn.SourceWeb),
+	})
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	commitErr := transition.Commit()
+	transitionComplete = true
+	if !setSessionCookies(c.Writer, c.Request, result.SessionCredentials, a.clock()) {
+		writeError(c.Writer, c.Request, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable", false)
+		return
+	}
+	if commitErr != nil {
+		writeError(c.Writer, c.Request, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable", false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusOK, httpListenerOutput(result.State, a.httpListener.EffectiveState(), result.SessionCredentials.CSRFToken))
+}
+
+func validateHTTPListenerControlMetadata(r *http.Request) error {
+	if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		return errInvalidRequest
+	}
+	if _, present := headerValues(r.Header, "Range"); present {
+		return errInvalidRequest
+	}
+	return nil
+}
+
+func validHTTPListenerRiskConfirmation(desired authn.HTTPListenerDesiredState, confirmation string) bool {
+	switch desired {
+	case authn.HTTPListenerEnabled:
+		return confirmation == authn.HTTPListenerEnableRiskConfirmation
+	case authn.HTTPListenerDisabled:
+		return confirmation == authn.HTTPListenerDisableRiskConfirmation
+	default:
+		return false
+	}
+}
+
+func httpListenerOutput(state authn.HTTPListenerState, effective authn.HTTPListenerDesiredState, csrf string) httpListenerControlOutput {
+	return httpListenerControlOutput{
+		ContractVersion: state.ContractVersion, DesiredState: state.DesiredState, EffectiveState: effective,
+		StateVersion: strconv.FormatInt(state.StateVersion, 10), UpdatedAt: state.UpdatedAt.Format(time.RFC3339Nano),
+		Controllable: true, CSRFToken: csrf,
+	}
+}
+
+func (a *app) setupStatus(c *gin.Context) {
+	if err := requireEmptyBody(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	status, err := a.auth.InstallationStatus(c.Request.Context())
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	writeJSON(c.Writer, http.StatusOK, struct {
+		Installed      bool `json:"installed"`
+		SetupAvailable bool `json:"setup_available"`
+	}{Installed: status.Installed, SetupAvailable: status.SetupAvailable})
+}
+
 func (a *app) bootstrap(c *gin.Context) {
+	if err := validateBrowserOrigin(c.Request); err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
 	if err := a.allow(c.Request, RateLimitBootstrap); err != nil {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
@@ -207,7 +395,7 @@ func (a *app) bootstrap(c *gin.Context) {
 }
 
 func (a *app) beginLogin(c *gin.Context) {
-	if err := a.origin.Validate(c.Request); err != nil {
+	if err := validateBrowserOrigin(c.Request); err != nil {
 		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodPassword, "origin_rejected", err), false)
 		return
 	}
@@ -222,7 +410,7 @@ func (a *app) beginLogin(c *gin.Context) {
 	}
 	replaceStaleCookie := false
 	if state.sessionCount == 1 {
-		if _, err := a.auth.AuthenticateSession(c.Request.Context(), state.sessionValue, auditMetadata(c.Request, authn.SourceWeb)); err == nil {
+		if _, err := a.auth.AuthenticateSession(c.Request.Context(), state.sessionValue, auditMetadata(c.Request, authn.SourceWeb), browserBinding(c.Request)); err == nil {
 			writeMappedError(c.Writer, c.Request, authn.ErrUnauthenticated, false)
 			return
 		} else if !errors.Is(err, authn.ErrUnauthenticated) {
@@ -235,15 +423,15 @@ func (a *app) beginLogin(c *gin.Context) {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	credentials, err := a.auth.BeginLogin(c.Request.Context(), auditMetadata(c.Request, authn.SourceWeb))
+	credentials, err := a.auth.BeginLogin(c.Request.Context(), auditMetadata(c.Request, authn.SourceWeb), browserBinding(c.Request))
 	if err != nil {
 		if replaceStaleCookie {
-			clearSessionCookie(c.Writer)
+			clearSessionCookie(c.Writer, c.Request)
 		}
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	if !setSessionCookies(c.Writer, credentials.Cookie, credentials.CSRFToken) {
+	if !setSessionCookies(c.Writer, c.Request, credentials, a.clock()) {
 		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
 		return
 	}
@@ -254,7 +442,7 @@ func (a *app) beginLogin(c *gin.Context) {
 }
 
 func (a *app) login(c *gin.Context) {
-	if err := a.origin.Validate(c.Request); err != nil {
+	if err := validateBrowserOrigin(c.Request); err != nil {
 		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodPassword, "origin_rejected", err), false)
 		return
 	}
@@ -267,7 +455,7 @@ func (a *app) login(c *gin.Context) {
 	cookie, err := requiredSessionCookieState(state, inspectErr, true)
 	if err != nil {
 		if clearable {
-			clearSessionCookie(c.Writer)
+			clearSessionCookie(c.Writer, c.Request)
 		}
 		reason := "credentials_missing"
 		if inspectErr != nil {
@@ -279,7 +467,7 @@ func (a *app) login(c *gin.Context) {
 	csrf, present, err := strictHeader(c.Request, "X-CSRF-Token")
 	if err != nil || !present || state.csrfCount != 1 || state.csrfValue == "" || state.csrfValue != csrf {
 		if clearable {
-			clearSessionCookie(c.Writer)
+			clearSessionCookie(c.Writer, c.Request)
 		}
 		writeMappedError(c.Writer, c.Request, a.boundaryDenial(c.Request, authn.AuthMethodPassword, "csrf_rejected", authn.ErrCSRF), false)
 		return
@@ -288,7 +476,7 @@ func (a *app) login(c *gin.Context) {
 	if err := decodeJSON(c.Request, &input, 8<<10); err != nil {
 		erase(input.Password)
 		if clearable {
-			clearSessionCookie(c.Writer)
+			clearSessionCookie(c.Writer, c.Request)
 		}
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
@@ -299,7 +487,7 @@ func (a *app) login(c *gin.Context) {
 		redirect, err = httpsecurity.CanonicalLocalRedirect(*input.Redirect)
 		if err != nil {
 			if clearable {
-				clearSessionCookie(c.Writer)
+				clearSessionCookie(c.Writer, c.Request)
 			}
 			writeMappedError(c.Writer, c.Request, err, false)
 			return
@@ -308,16 +496,17 @@ func (a *app) login(c *gin.Context) {
 	credentials, err := a.auth.Login(c.Request.Context(), authn.LoginRequest{
 		Username: input.Username, Password: []byte(input.Password), PreAuthCookie: cookie,
 		PreAuthCSRF: csrf, Audit: auditMetadata(c.Request, authn.SourceWeb),
+		Binding: browserBinding(c.Request),
 	})
 	if err != nil {
 		if clearable {
-			clearSessionCookie(c.Writer)
+			clearSessionCookie(c.Writer, c.Request)
 		}
 		writeLoginError(c.Writer, c.Request, err)
 		return
 	}
-	if !setSessionCookies(c.Writer, credentials.Cookie, credentials.CSRFToken) {
-		clearSessionCookie(c.Writer)
+	if !setSessionCookies(c.Writer, c.Request, credentials, a.clock()) {
+		clearSessionCookie(c.Writer, c.Request)
 		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
 		return
 	}
@@ -346,12 +535,12 @@ func (a *app) session(c *gin.Context) {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	principal, err := a.auth.AuthenticateSession(c.Request.Context(), cookie, auditMetadata(c.Request, authn.SourceWeb))
+	principal, err := a.auth.AuthenticateSession(c.Request.Context(), cookie, auditMetadata(c.Request, authn.SourceWeb), browserBinding(c.Request))
 	if err != nil {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	if err := a.auth.VerifyCSRF(c.Request.Context(), principal.Actor, state.csrfValue); err != nil {
+	if err := a.auth.VerifyCSRF(c.Request.Context(), principal.Actor, state.csrfValue, browserBinding(c.Request)); err != nil {
 		writeMappedError(c.Writer, c.Request, authn.ErrUnauthenticated, false)
 		return
 	}
@@ -379,7 +568,7 @@ func (a *app) logout(c *gin.Context) {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	clearSessionCookie(c.Writer)
+	clearSessionCookie(c.Writer, c.Request)
 	c.Status(http.StatusNoContent)
 }
 
@@ -401,8 +590,8 @@ func (a *app) changePassword(c *gin.Context) {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	if !setSessionCookies(c.Writer, credentials.Cookie, credentials.CSRFToken) {
-		clearSessionCookie(c.Writer)
+	if !setSessionCookies(c.Writer, c.Request, credentials, a.clock()) {
+		clearSessionCookie(c.Writer, c.Request)
 		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
 		return
 	}
@@ -452,7 +641,7 @@ func (a *app) resetUserPassword(c *gin.Context) {
 		return
 	}
 	if userID == authenticated.actor.UserID() {
-		clearSessionCookie(c.Writer)
+		clearSessionCookie(c.Writer, c.Request)
 	}
 	c.Status(http.StatusNoContent)
 }
@@ -476,8 +665,8 @@ func (a *app) setUserRole(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 		return
 	}
-	if !setSessionCookies(c.Writer, credentials.Cookie, credentials.CSRFToken) {
-		clearSessionCookie(c.Writer)
+	if !setSessionCookies(c.Writer, c.Request, credentials, a.clock()) {
+		clearSessionCookie(c.Writer, c.Request)
 		writeMappedError(c.Writer, c.Request, authn.ErrInternal, false)
 		return
 	}
@@ -502,7 +691,7 @@ func (a *app) setUserStatus(c *gin.Context) {
 		return
 	}
 	if userID == authenticated.actor.UserID() {
-		clearSessionCookie(c.Writer)
+		clearSessionCookie(c.Writer, c.Request)
 	}
 	c.Status(http.StatusNoContent)
 }
@@ -522,7 +711,7 @@ func (a *app) requireUserPasswordReset(c *gin.Context) {
 		return
 	}
 	if userID == authenticated.actor.UserID() {
-		clearSessionCookie(c.Writer)
+		clearSessionCookie(c.Writer, c.Request)
 	}
 	c.Status(http.StatusNoContent)
 }
@@ -541,7 +730,7 @@ func (a *app) revokeUserCredentials(c *gin.Context) {
 		return
 	}
 	if userID == authenticated.actor.UserID() {
-		clearSessionCookie(c.Writer)
+		clearSessionCookie(c.Writer, c.Request)
 	}
 	c.Status(http.StatusNoContent)
 }
@@ -560,7 +749,7 @@ func (a *app) invalidateAllSessions(c *gin.Context) {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	clearSessionCookie(c.Writer)
+	clearSessionCookie(c.Writer, c.Request)
 	c.Status(http.StatusNoContent)
 }
 
@@ -745,22 +934,29 @@ func (a *app) deleteResource(c *gin.Context) {
 }
 
 func (a *app) listShares(c *gin.Context) {
-	authenticated, resourceID, ok := a.authenticateResource(c, false)
-	if !ok {
-		return
-	}
 	if err := requireEmptyBody(c.Request); err != nil {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	shares, err := a.auth.ListShares(c.Request.Context(), authenticated.actor, resourceID)
+	beforeID, limit, err := resourcePageQuery(c.Request)
+	if err != nil {
+		writeMappedError(c.Writer, c.Request, err, false)
+		return
+	}
+	authenticated, resourceID, ok := a.authenticateResource(c, false)
+	if !ok {
+		return
+	}
+	page, err := a.auth.ListShares(c.Request.Context(), authenticated.actor, resourceID, beforeID, limit)
 	if err != nil {
 		writeConcealedResourceError(c.Writer, c.Request, err)
 		return
 	}
 	writeJSON(c.Writer, http.StatusOK, struct {
-		Shares []authn.Share `json:"shares"`
-	}{Shares: shares})
+		Shares       []authn.Share `json:"shares"`
+		NextBeforeID int64         `json:"next_before_id,omitempty"`
+		HasMore      bool          `json:"has_more"`
+	}{Shares: page.Shares, NextBeforeID: page.NextBeforeID, HasMore: page.HasMore})
 }
 
 func (a *app) createShare(c *gin.Context) {
@@ -787,11 +983,16 @@ func (a *app) createShare(c *gin.Context) {
 		return
 	}
 	writeJSON(c.Writer, http.StatusCreated, struct {
-		Share    authn.Share `json:"share"`
-		ShareURL string      `json:"share_url"`
+		Share     authn.Share `json:"share"`
+		SharePath string      `json:"share_path"`
+		ShareURL  string      `json:"share_url"`
 	}{
-		Share:    credentials.Metadata,
-		ShareURL: a.publicOrigin + "/s/" + url.PathEscape(credentials.Token),
+		Share:     credentials.Metadata,
+		SharePath: "/s/" + url.PathEscape(credentials.Token),
+		ShareURL: func() string {
+			authority, _ := requestAuthority(c.Request)
+			return authority.Origin + "/s/" + url.PathEscape(credentials.Token)
+		}(),
 	})
 }
 
@@ -874,11 +1075,22 @@ func writeConcealedResourceError(w http.ResponseWriter, r *http.Request, err err
 }
 
 func (a *app) streamResource(w http.ResponseWriter, r *http.Request, resource authn.Resource) {
+	permit, ok := requestHashPermit(r)
+	if !ok {
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
+		return
+	}
 	blob, err := a.intake.OpenVerifiedBlob(r.Context(), intake.BlobDescriptor{
 		StorageKey: resource.StorageKey, ArtifactID: resource.ArtifactID,
 		ArtifactIdentity: resource.ArtifactIdentity, Size: resource.Size, SHA256: resource.SHA256,
 	})
+	// OpenVerifiedBlob completes the full artifact hash. Release that scarce
+	// permit immediately; the download permit remains held by serveHTTP.
+	permit.Release()
 	if err != nil {
+		if blob != nil {
+			_ = blob.Close()
+		}
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
 		return
 	}
@@ -900,7 +1112,8 @@ func (a *app) streamResource(w http.ResponseWriter, r *http.Request, resource au
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", httpsecurity.ContentSecurityPolicy)
 	w.WriteHeader(http.StatusOK)
-	written, err := io.CopyBuffer(w, io.LimitReader(blob, resource.Size), make([]byte, 32<<10))
+	writer := &bandwidthWriter{ctx: r.Context(), writer: w, limiter: a.bandwidth}
+	written, err := io.CopyBuffer(writer, io.LimitReader(blob, resource.Size), make([]byte, downloadCopyBufferSize))
 	if err != nil || written != resource.Size {
 		panic(http.ErrAbortHandler)
 	}
@@ -1195,16 +1408,30 @@ type credentialState struct {
 
 const csrfCookieName = "__Host-gfs_csrf"
 
+const insecureCSRFCookieName = "gfs_insecure_http_csrf"
+
+func browserCookieNames(r *http.Request) (string, string, bool) {
+	authority, ok := requestAuthority(r)
+	if !ok {
+		return "", "", false
+	}
+	if authority.Scheme == "http" {
+		return authn.InsecureHTTPSessionCookieName, insecureCSRFCookieName, false
+	}
+	return authn.SessionCookieName, csrfCookieName, true
+}
+
 func inspectCredentials(r *http.Request) (credentialState, error) {
 	var state credentialState
+	sessionName, csrfName, _ := browserCookieNames(r)
 	_, state.authorization = headerValues(r.Header, "Authorization")
 	_, state.cookieHeader = headerValues(r.Header, "Cookie")
 	for _, cookie := range r.Cookies() {
 		switch cookie.Name {
-		case authn.SessionCookieName:
+		case sessionName:
 			state.sessionCount++
 			state.sessionValue = cookie.Value
-		case csrfCookieName:
+		case csrfName:
 			state.csrfCount++
 			state.csrfValue = cookie.Value
 		}
@@ -1265,11 +1492,11 @@ func (a *app) authenticate(r *http.Request, scopes []authn.Scope, sessionOnly, c
 		return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "credentials_missing", authn.ErrUnauthenticated)
 	}
 	if csrf {
-		if err := a.origin.Validate(r); err != nil {
+		if err := validateBrowserOrigin(r); err != nil {
 			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "origin_rejected", err)
 		}
 	}
-	principal, err := a.auth.AuthenticateSession(r.Context(), state.sessionValue, auditMetadata(r, authn.SourceWeb))
+	principal, err := a.auth.AuthenticateSession(r.Context(), state.sessionValue, auditMetadata(r, authn.SourceWeb), browserBinding(r))
 	if err != nil {
 		return authenticated{}, err
 	}
@@ -1278,7 +1505,7 @@ func (a *app) authenticate(r *http.Request, scopes []authn.Scope, sessionOnly, c
 		if err != nil || !present || state.csrfCount != 1 || state.csrfValue == "" || state.csrfValue != token {
 			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "csrf_rejected", authn.ErrCSRF)
 		}
-		if err := a.auth.VerifyCSRF(r.Context(), principal.Actor, token); err != nil {
+		if err := a.auth.VerifyCSRF(r.Context(), principal.Actor, token, browserBinding(r)); err != nil {
 			return authenticated{}, a.boundaryDenial(r, authn.AuthMethodSession, "csrf_rejected", err)
 		}
 	}
@@ -1311,29 +1538,45 @@ func (a *app) allow(r *http.Request, operation RateLimitOperation) error {
 	return rateLimitError{retryAfter: retryAfter}
 }
 
-func setSessionCookies(w http.ResponseWriter, cookie http.Cookie, csrf string) bool {
-	if cookie.Name != authn.SessionCookieName || cookie.Value == "" || cookie.Path != "/" || cookie.Domain != "" ||
-		!cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || csrf == "" {
+func setSessionCookies(w http.ResponseWriter, r *http.Request, credentials authn.SessionCredentials, now time.Time) bool {
+	sessionName, csrfName, secure := browserCookieNames(r)
+	raw := credentials.Credential
+	expires := credentials.ExpiresAt
+	if raw == "" {
+		raw = credentials.Cookie.Value
+	}
+	if expires.IsZero() {
+		expires = credentials.Cookie.Expires
+	}
+	if sessionName == "" || csrfName == "" || raw == "" || expires.IsZero() || now.IsZero() || !expires.After(now) || credentials.CSRFToken == "" {
 		return false
 	}
-	http.SetCookie(w, &cookie)
+	maxAge := int(expires.Sub(now) / time.Second)
+	if maxAge < 1 {
+		maxAge = 1
+	}
 	http.SetCookie(w, &http.Cookie{
-		Name: csrfCookieName, Value: csrf, Path: "/", Expires: cookie.Expires, MaxAge: cookie.MaxAge,
-		Secure: true, HttpOnly: false, SameSite: http.SameSiteStrictMode,
+		Name: sessionName, Value: raw, Path: "/", Expires: expires, MaxAge: maxAge,
+		Secure: secure, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name: csrfName, Value: credentials.CSRFToken, Path: "/", Expires: expires, MaxAge: maxAge,
+		Secure: secure, HttpOnly: false, SameSite: http.SameSiteStrictMode,
 	})
 	return true
 }
 
-func clearSessionCookie(w http.ResponseWriter) {
+func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	sessionName, csrfName, secure := browserCookieNames(r)
 	for _, cookie := range []http.Cookie{
-		{Name: authn.SessionCookieName, HttpOnly: true},
-		{Name: csrfCookieName, HttpOnly: false},
+		{Name: sessionName, HttpOnly: true},
+		{Name: csrfName, HttpOnly: false},
 	} {
 		cookie.Value = ""
 		cookie.Path = "/"
 		cookie.Expires = time.Unix(1, 0).UTC()
 		cookie.MaxAge = -1
-		cookie.Secure = true
+		cookie.Secure = secure
 		cookie.SameSite = http.SameSiteStrictMode
 		http.SetCookie(w, &cookie)
 	}
@@ -1487,13 +1730,15 @@ func writeMappedError(w http.ResponseWriter, r *http.Request, err error, bearer 
 		writeError(w, r, http.StatusForbidden, "origin_rejected", "browser request was rejected", false)
 	case errors.Is(err, authn.ErrCSRF):
 		writeError(w, r, http.StatusForbidden, "csrf_rejected", "browser request was rejected", false)
+	case errors.Is(err, authn.ErrReauthenticationFailed):
+		writeError(w, r, http.StatusUnauthorized, "reauthentication_failed", "reauthentication failed", false)
 	case errors.Is(err, authn.ErrUnauthenticated), errors.Is(err, intake.ErrUnauthenticated), errors.Is(err, authn.ErrInvalidCredentials), errors.Is(err, authn.ErrRevoked):
 		writeError(w, r, http.StatusUnauthorized, "authentication_failed", "authentication failed", bearer)
 	case errors.Is(err, authn.ErrInsufficientScope), errors.Is(err, authn.ErrPermissionDenied):
 		writeError(w, r, http.StatusForbidden, "permission_denied", "permission was denied", bearer)
 	case errors.Is(err, authn.ErrBootstrapDenied):
 		writeError(w, r, http.StatusForbidden, "bootstrap_denied", "bootstrap was denied", false)
-	case errors.Is(err, authn.ErrAlreadyInstalled), errors.Is(err, authn.ErrNoChange):
+	case errors.Is(err, authn.ErrAlreadyInstalled), errors.Is(err, authn.ErrNoChange), errors.Is(err, authn.ErrShareCapacity):
 		writeError(w, r, http.StatusConflict, "conflict", "request conflicts with current state", false)
 	case errors.Is(err, authn.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "resource was not found", false)

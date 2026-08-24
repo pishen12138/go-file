@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestReadSecretFileLinuxAcceptsProtectedFiles(t *testing.T) {
@@ -18,7 +20,7 @@ func TestReadSecretFileLinuxAcceptsProtectedFiles(t *testing.T) {
 		want     string
 	}{
 		{name: "owner read", mode: 0400, contents: "secret", want: "secret"},
-		{name: "container group read", mode: 0440, contents: "secret\n", want: "secret"},
+		{name: "trailing newline", mode: 0400, contents: "secret\n", want: "secret"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeSecretFile(t, test.contents, test.mode)
@@ -64,6 +66,7 @@ func TestReadSecretFileLinuxRejectsUnsafeFilesAndContent(t *testing.T) {
 		{name: "file symlink", path: symlink, maximum: 64},
 		{name: "ancestor symlink", path: filepath.Join(ancestorLink, "secret"), maximum: 64},
 		{name: "owner writable", path: writeSecretFile(t, "secret", 0600), maximum: 64},
+		{name: "group readable", path: writeSecretFile(t, "secret", 0440), maximum: 64},
 		{name: "world readable", path: writeSecretFile(t, "secret", 0444), maximum: 64},
 		{name: "directory", path: t.TempDir(), maximum: 64},
 		{name: "empty", path: writeSecretFile(t, "", 0400), maximum: 64},
@@ -101,7 +104,7 @@ func TestParseConfigReadsLinuxSecretFiles(t *testing.T) {
 		path := writeSecretFile(t, encodedTestSecret(byte(index+1))+"\n", 0400)
 		environ = appendEnvironment(environ, name+"_FILE", path)
 	}
-	bootstrapPath := writeSecretFile(t, encodedTestSecret(6), 0440)
+	bootstrapPath := writeSecretFile(t, encodedTestSecret(6), 0400)
 	environ = appendEnvironment(environ, "GFP_BOOTSTRAP_SECRET_FILE", bootstrapPath)
 
 	config, err := ParseConfig(nil, environ)
@@ -124,6 +127,21 @@ func TestParseConfigReadsLinuxSecretFiles(t *testing.T) {
 	defer config.EraseSecrets()
 	if config.DatabaseSource != testMySQLDSN {
 		t.Fatal("MySQL DSN file was not parsed")
+	}
+}
+
+func TestReadSecretFileLinuxRejectsPOSIXACL(t *testing.T) {
+	path := writeSecretFile(t, "secret", 0400)
+	if err := setExtendedPOSIXACL(path); err != nil {
+		if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EPERM) {
+			t.Skipf("POSIX ACL unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	contents, err := readSecretFile(path, 64)
+	eraseBytes(contents)
+	if !errors.Is(err, errInvalidSecretFile) {
+		t.Fatalf("readSecretFile(ACL) error = %v", err)
 	}
 }
 

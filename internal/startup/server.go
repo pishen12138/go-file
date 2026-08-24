@@ -73,17 +73,29 @@ func (listener *onceListener) Close() error {
 	return listener.err
 }
 
-// Runtime owns the listener, HTTP server, and database for one process.
-// Serve or Close releases both owned resources exactly once.
+type runtimeServer struct {
+	server   *http.Server
+	listener *onceListener
+	serveTLS bool
+}
+
+// Runtime owns all listeners, HTTP servers, and shared application resources
+// for one process. Server remains the primary compatibility server.
 type Runtime struct {
-	Server        *http.Server
+	Server      *http.Server
+	HTTPServer  *http.Server
+	HTTPSServer *http.Server
+	endpoints   []runtimeServer
+	// listener and serveTLS retain internal compatibility for single-listener
+	// tests and callers. Dual-listener code uses endpoints.
 	listener      *onceListener
 	db            *sql.DB
 	databaseLease io.Closer
 	intake        *intake.Service
 	authority     io.Closer
 	requests      *requestTracker
-	direct        bool
+	httpListener  *dynamicHTTPListener
+	serveTLS      bool
 	drainTimeout  time.Duration
 
 	closeOnce sync.Once
@@ -150,47 +162,115 @@ func (runtime *Runtime) Serve(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("startup: serve context is required")
 	}
-	if runtime == nil || runtime.Server == nil || runtime.listener == nil || runtime.db == nil {
+	if runtime == nil || runtime.Server == nil || len(runtime.endpoints) == 0 || runtime.db == nil {
 		return errors.New("startup: runtime is not initialized")
 	}
-
-	serveDone := make(chan struct{})
-	shutdownDone := make(chan error, 1)
-	go func() {
-		select {
-		case <-ctx.Done():
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-			err := runtime.Server.Shutdown(shutdownCtx)
-			cancel()
-			if err != nil {
-				_ = runtime.Server.Close()
-			}
-			shutdownDone <- err
-		case <-serveDone:
-			shutdownDone <- nil
+	for _, endpoint := range runtime.endpoints {
+		if endpoint.server == nil || endpoint.listener == nil {
+			return errors.New("startup: runtime is not initialized")
 		}
-	}()
-
-	var err error
-	if runtime.direct {
-		err = runtime.Server.ServeTLS(runtime.listener, "", "")
-	} else {
-		err = runtime.Server.Serve(runtime.listener)
 	}
-	close(serveDone)
-	shutdownErr := <-shutdownDone
+
+	type serveResult struct{ err error }
+	results := make(chan serveResult, len(runtime.endpoints))
+	start := make(chan struct{})
+	for _, endpoint := range runtime.endpoints {
+		endpoint := endpoint
+		go func() {
+			<-start
+			var err error
+			if endpoint.serveTLS {
+				err = endpoint.server.ServeTLS(endpoint.listener, "", "")
+			} else {
+				err = endpoint.server.Serve(endpoint.listener)
+			}
+			results <- serveResult{err: err}
+		}()
+	}
+	close(start)
+	if runtime.httpListener != nil {
+		if err := runtime.httpListener.Start(); err != nil {
+			_ = runtime.shutdownServers()
+			for _, endpoint := range runtime.endpoints {
+				_ = endpoint.listener.Close()
+			}
+			for range runtime.endpoints {
+				<-results
+			}
+			_ = runtime.Close()
+			return err
+		}
+	}
+
+	completed := 0
+	var serveErr error
+	var httpFailures <-chan error
+	if runtime.httpListener != nil {
+		httpFailures = runtime.httpListener.Failures()
+	}
+	select {
+	case <-ctx.Done():
+	case result := <-results:
+		completed++
+		if result.err != nil && !errors.Is(result.err, http.ErrServerClosed) {
+			serveErr = result.err
+		}
+	case serveErr = <-httpFailures:
+	}
+	shutdownErr := runtime.shutdownServers()
+	// Shutdown can race a Serve goroutine before net/http registers its
+	// listener. Closing the owned listeners guarantees every goroutine exits.
+	for _, endpoint := range runtime.endpoints {
+		_ = endpoint.listener.Close()
+	}
+	for completed < len(runtime.endpoints) {
+		result := <-results
+		completed++
+		if serveErr == nil && result.err != nil && !errors.Is(result.err, http.ErrServerClosed) && !errors.Is(result.err, net.ErrClosed) {
+			serveErr = result.err
+		}
+	}
 	closeErr := runtime.Close()
 
-	if errors.Is(err, http.ErrServerClosed) {
-		err = nil
-	}
-	if err != nil {
-		return err
+	if serveErr != nil {
+		return serveErr
 	}
 	if shutdownErr != nil && !errors.Is(shutdownErr, context.Canceled) {
 		return shutdownErr
 	}
 	return closeErr
+}
+
+func (runtime *Runtime) shutdownServers() error {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	serverCount := len(runtime.endpoints)
+	if runtime.httpListener != nil {
+		serverCount++
+	}
+	errorsByServer := make(chan error, serverCount)
+	for _, endpoint := range runtime.endpoints {
+		server := endpoint.server
+		go func() { errorsByServer <- server.Shutdown(ctx) }()
+	}
+	if runtime.httpListener != nil {
+		go func() { errorsByServer <- runtime.httpListener.Shutdown(ctx) }()
+	}
+	var first error
+	for completed := 0; completed < serverCount; completed++ {
+		if err := <-errorsByServer; err != nil && !errors.Is(err, http.ErrServerClosed) && first == nil {
+			first = err
+		}
+	}
+	if first != nil {
+		for _, endpoint := range runtime.endpoints {
+			_ = endpoint.server.Close()
+		}
+		if runtime.httpListener != nil {
+			_ = runtime.httpListener.Close()
+		}
+	}
+	return first
 }
 
 // Close immediately closes the HTTP server, then drains tracked handlers before
@@ -202,13 +282,16 @@ func (runtime *Runtime) Close() error {
 	}
 	runtime.closeOnce.Do(func() {
 		var errs []error
-		if runtime.Server != nil {
-			if err := runtime.Server.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+		if runtime.httpListener != nil {
+			if err := runtime.httpListener.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 				errs = append(errs, err)
 			}
 		}
-		if runtime.listener != nil {
-			if err := runtime.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		for _, endpoint := range runtime.endpoints {
+			if err := endpoint.server.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				errs = append(errs, err)
+			}
+			if err := endpoint.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 				errs = append(errs, err)
 			}
 		}
@@ -251,13 +334,13 @@ func (runtime *Runtime) closeOwnedResources() []error {
 			errs = append(errs, err)
 		}
 	}
-	if runtime.db != nil {
-		if err := runtime.db.Close(); err != nil {
+	if runtime.databaseLease != nil {
+		if err := runtime.databaseLease.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if runtime.databaseLease != nil {
-		if err := runtime.databaseLease.Close(); err != nil {
+	if runtime.db != nil {
+		if err := runtime.db.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

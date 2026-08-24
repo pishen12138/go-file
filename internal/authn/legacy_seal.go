@@ -85,7 +85,7 @@ func (m *Manager) legacySeal(ctx context.Context, username string, passwordValue
 	if err != nil {
 		return err
 	}
-	if err := m.reconcileResourcesTx(ctx, tx, false); err != nil {
+	if err := m.reconcileResourcesTx(ctx, tx); err != nil {
 		return err
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT last_event_id, last_event_hash FROM m1_audit_head WHERE id = 1`).Scan(&legacyHeadID, &legacyHeadHash); err != nil || legacyHeadID <= 0 || len(legacyHeadHash) != sha256.Size {

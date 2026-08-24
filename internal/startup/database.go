@@ -37,8 +37,10 @@ const (
 	sqliteBusyTimeout     = 30000
 	sqliteSynchronousFull = 2
 	mysqlRuntimeLockSQL   = `SELECT GET_LOCK(CONCAT('gfp-m1-', LEFT(SHA2(DATABASE(), 256), 56)), 0)`
+	mysqlRuntimeOwnerSQL  = `SELECT IS_USED_LOCK(CONCAT('gfp-m1-', LEFT(SHA2(DATABASE(), 256), 56)))`
 	mysqlVersionSQL       = `SELECT VERSION(), @@version_comment`
 	mysqlSetNamesSQL      = `SET NAMES utf8mb4 COLLATE utf8mb4_bin`
+	mysqlReadOnlySQL      = `SET SESSION TRANSACTION READ ONLY`
 	mysqlSessionSQL       = `SELECT @@SESSION.sql_mode, @@SESSION.foreign_key_checks, @@SESSION.autocommit, @@SESSION.time_zone, @@character_set_client, @@character_set_connection, @@character_set_results, @@collation_connection, @@GLOBAL.innodb_flush_log_at_trx_commit, @@GLOBAL.log_bin, @@GLOBAL.sync_binlog, @@GLOBAL.innodb_doublewrite, @@GLOBAL.innodb_flush_method, @@version_compile_os`
 )
 
@@ -301,6 +303,14 @@ func verifySQLiteConnectionSettings(ctx context.Context, conn *sql.Conn) error {
 }
 
 func openMySQLDatabase(ctx context.Context, source, caFile string) (*sql.DB, error) {
+	return openMySQLDatabaseWithMode(ctx, source, caFile, false)
+}
+
+func openReadOnlyMySQLDatabase(ctx context.Context, source, caFile string) (*sql.DB, error) {
+	return openMySQLDatabaseWithMode(ctx, source, caFile, true)
+}
+
+func openMySQLDatabaseWithMode(ctx context.Context, source, caFile string, readOnly bool) (*sql.DB, error) {
 	cfg, err := canonicalMySQLConfig(source)
 	if err != nil {
 		return nil, err
@@ -314,7 +324,7 @@ func openMySQLDatabase(ctx context.Context, source, caFile string) (*sql.DB, err
 	if err != nil {
 		return nil, &StartupDatabaseError{Operation: "open MySQL database", Cause: err}
 	}
-	db := sql.OpenDB(&leasedMySQLConnector{Connector: base})
+	db := sql.OpenDB(&leasedMySQLConnector{Connector: base, readOnly: readOnly})
 	db.SetMaxOpenConns(mysqlMaxOpenConns)
 	db.SetMaxIdleConns(mysqlMaxIdleConns)
 	if err := db.PingContext(ctx); err != nil {
@@ -367,6 +377,7 @@ func dedicatedMySQLTLSConfig(caFile, address string) (*tls.Config, error) {
 
 type leasedMySQLConnector struct {
 	driver.Connector
+	readOnly bool
 }
 
 func (connector *leasedMySQLConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -400,17 +411,31 @@ func (connector *leasedMySQLConnector) Connect(ctx context.Context) (driver.Conn
 		_ = connection.Close()
 		return nil, errors.New("startup: initialize MySQL character set")
 	}
+	if connector.readOnly {
+		if _, err := execer.ExecContext(ctx, mysqlReadOnlySQL, nil); err != nil {
+			_ = connection.Close()
+			return nil, errors.New("startup: initialize read-only MySQL session")
+		}
+	}
 	sessionValues, err := queryMySQLDriverRow(ctx, queryer, mysqlSessionSQL, 14)
 	if err != nil || !validMySQLDriverSession(sessionValues, compatibility) {
 		_ = connection.Close()
 		return nil, errors.New("startup: verify MySQL session")
 	}
-	values, err := queryMySQLDriverRow(ctx, queryer, mysqlRuntimeLockSQL, 1)
+	lockQuery := mysqlRuntimeLockSQL
+	if connector.readOnly {
+		lockQuery = mysqlRuntimeOwnerSQL
+	}
+	values, err := queryMySQLDriverRow(ctx, queryer, lockQuery, 1)
 	if err != nil {
 		_ = connection.Close()
 		return nil, err
 	}
-	if !mysqlLockAcquired(values[0]) {
+	leaseAvailable := mysqlLockAcquired(values[0])
+	if connector.readOnly {
+		leaseAvailable = values[0] == nil
+	}
+	if !leaseAvailable {
 		_ = connection.Close()
 		return nil, errDatabaseLeaseHeld
 	}

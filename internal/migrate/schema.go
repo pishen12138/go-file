@@ -15,18 +15,20 @@ type schemaQueryer interface {
 }
 
 var schemaColumns = map[string][]string{
-	"schema_migrations":     {"version", "name", "checksum", "dirty", "applied_at"},
-	"schema_migration_lock": {"id"},
-	"m1_install_state":      {"id", "installed_at", "global_epoch", "created_at", "updated_at"},
-	"m1_users":              {"id", "username", "password_hash", "reset_required", "role", "status", "auth_version", "created_at", "updated_at"},
-	"m1_sessions":           {"id", "lookup_id", "secret_hmac", "csrf_hmac", "user_id", "idle_expires_at", "absolute_expires_at", "last_seen_at", "revoked_at", "auth_version", "global_epoch", "created_at"},
-	"m1_api_tokens":         {"id", "lookup_id", "secret_hmac", "key_id", "user_id", "auth_version", "name", "scopes", "expires_at", "revoked_at", "last_used_at", "created_at"},
-	"m1_audit_head":         {"id", "last_event_id", "last_event_hash", "anchor_hmac", "updated_at"},
-	"m1_audit_events":       {"event_id", "occurred_at", "actor_user_id", "auth_method", "target_type", "target_id", "action", "result", "reason", "request_id", "source_channel", "before_json", "after_json", "previous_hash", "event_hash"},
-	"m1_upload_intakes":     {"id", "lookup_id", "user_id", "original_filename", "storage_key", "artifact_id", "content_type", "expected_size", "received_size", "content_sha256", "status", "expires_at", "created_at", "updated_at", "artifact_expected", "artifact_identity"},
-	"m1_quota_reservations": {"id", "intake_id", "user_id", "reserved_bytes", "expires_at", "released_at", "created_at"},
-	"m2_resources":          {"id", "owner_id", "status", "deleted_at", "created_at", "updated_at"},
-	"m2_resource_shares":    {"id", "resource_id", "creator_user_id", "token_hmac", "key_id", "expires_at", "revoked_at", "created_at", "updated_at"},
+	"schema_migrations":               {"version", "name", "checksum", "dirty", "applied_at"},
+	"schema_migration_lock":           {"id"},
+	"m1_install_state":                {"id", "installed_at", "global_epoch", "created_at", "updated_at"},
+	"m1_http_listener_control":        {"id", "contract_version", "operator_binding", "desired_state", "state_version", "projection_binding", "updated_at"},
+	"m1_users":                        {"id", "username", "password_hash", "reset_required", "role", "status", "auth_version", "created_at", "updated_at"},
+	"m1_sessions":                     {"id", "lookup_id", "secret_hmac", "csrf_hmac", "user_id", "idle_expires_at", "absolute_expires_at", "last_seen_at", "revoked_at", "auth_version", "global_epoch", "created_at"},
+	"m1_api_tokens":                   {"id", "lookup_id", "secret_hmac", "key_id", "user_id", "auth_version", "name", "scopes", "expires_at", "revoked_at", "last_used_at", "created_at"},
+	"m1_audit_head":                   {"id", "last_event_id", "last_event_hash", "anchor_hmac", "updated_at"},
+	"m1_audit_events":                 {"event_id", "occurred_at", "actor_user_id", "auth_method", "target_type", "target_id", "action", "result", "reason", "request_id", "source_channel", "before_json", "after_json", "previous_hash", "event_hash"},
+	"m1_upload_intakes":               {"id", "lookup_id", "user_id", "original_filename", "storage_key", "artifact_id", "content_type", "expected_size", "received_size", "content_sha256", "status", "expires_at", "created_at", "updated_at", "artifact_expected", "artifact_identity"},
+	"m1_quota_reservations":           {"id", "intake_id", "user_id", "reserved_bytes", "expires_at", "released_at", "created_at"},
+	"m2_resources":                    {"id", "owner_id", "status", "deleted_at", "created_at", "updated_at"},
+	"m2_resource_projection_versions": {"resource_id", "binding_version"},
+	"m2_resource_shares":              {"id", "resource_id", "creator_user_id", "token_hmac", "key_id", "expires_at", "revoked_at", "created_at", "updated_at"},
 }
 
 var requiredUniqueColumns = map[string][][]string{
@@ -82,16 +84,19 @@ var requiredForeignKeys = []foreignKeySpec{
 	{name: "m2_resources_owner_fk", table: "m2_resources", column: "owner_id", referencedTable: "m1_users", referencedColumn: "id", onUpdate: "NO ACTION", onDelete: "RESTRICT"},
 	{name: "m2_resource_shares_resource_fk", table: "m2_resource_shares", column: "resource_id", referencedTable: "m2_resources", referencedColumn: "id", onUpdate: "NO ACTION", onDelete: "CASCADE"},
 	{name: "m2_resource_shares_creator_fk", table: "m2_resource_shares", column: "creator_user_id", referencedTable: "m1_users", referencedColumn: "id", onUpdate: "NO ACTION", onDelete: "RESTRICT"},
+	{name: "m2_resource_projection_versions_resource_fk", table: "m2_resource_projection_versions", column: "resource_id", referencedTable: "m2_resources", referencedColumn: "id", onUpdate: "NO ACTION", onDelete: "CASCADE"},
 }
 
 var requiredCheckFragments = map[string][]string{
-	"m1_install_state":      {"id=1"},
-	"m1_audit_head":         {"id=1"},
-	"m1_users":              {"reset_requiredin(0,1)", "rolein('admin','user')", "statusin('active','disabled')"},
-	"m1_upload_intakes":     {"expected_size>=0", "received_size>=0", "statusin('reserved','staged','failed')", "artifact_expectedin(0,1)"},
-	"m1_quota_reservations": {"reserved_bytes>=0"},
-	"m2_resources":          {"statusin('active','deleted')", "(status='active'anddeleted_atisnull)or(status='deleted'anddeleted_atisnotnull)"},
-	"m2_resource_shares":    {"typeof(token_hmac)='blob'andlength(token_hmac)=32", "length(cast(key_idasblob))between1and64", "key_idnotglob'*[^ -~]*'"},
+	"m1_install_state":                {"id=1"},
+	"m1_http_listener_control":        {"typeof(id)='integer'andid=1", "typeof(contract_version)='integer'andcontract_version=1", "typeof(operator_binding)='blob'andlength(operator_binding)=32", "typeof(desired_state)='text'anddesired_statein('enabled','disabled')", "typeof(state_version)='integer'andstate_version>0", "typeof(projection_binding)='blob'andlength(projection_binding)=32", "typeof(updated_at)='integer'andupdated_at>0"},
+	"m1_audit_head":                   {"id=1"},
+	"m1_users":                        {"reset_requiredin(0,1)", "rolein('admin','user')", "statusin('active','disabled')"},
+	"m1_upload_intakes":               {"expected_size>=0", "received_size>=0", "statusin('reserved','staged','failed')", "artifact_expectedin(0,1)"},
+	"m1_quota_reservations":           {"reserved_bytes>=0"},
+	"m2_resources":                    {"statusin('active','deleted')", "(status='active'anddeleted_atisnull)or(status='deleted'anddeleted_atisnotnull)"},
+	"m2_resource_projection_versions": {"binding_version=1"},
+	"m2_resource_shares":              {"typeof(token_hmac)='blob'andlength(token_hmac)=32", "length(cast(key_idasblob))between1and64", "key_idnotglob'*[^ -~]*'"},
 }
 
 // VerifyLiveSchema validates the structures that enforce authentication,
@@ -215,6 +220,12 @@ func catalogPrefixTables(applied int, sqlite bool) []string {
 	if applied >= 4 {
 		tables = append(tables, "m2_resource_shares", "m2_resources")
 	}
+	if applied >= 5 {
+		tables = append(tables, "m2_resource_projection_versions")
+	}
+	if applied >= 6 {
+		tables = append(tables, "m1_http_listener_control")
+	}
 	sort.Strings(tables)
 	return tables
 }
@@ -223,6 +234,12 @@ func catalogPrefixColumns(applied int) map[string][]string {
 	result := make(map[string][]string)
 	for table, columns := range schemaColumns {
 		if applied < 4 && strings.HasPrefix(table, "m2_") {
+			continue
+		}
+		if applied < 5 && table == "m2_resource_projection_versions" {
+			continue
+		}
+		if applied < 6 && table == "m1_http_listener_control" {
 			continue
 		}
 		copyColumns := append([]string(nil), columns...)
@@ -237,6 +254,9 @@ func catalogPrefixColumns(applied int) map[string][]string {
 func catalogPrefixForeignKeys(applied int) []foreignKeySpec {
 	count := 5
 	if applied >= 4 {
+		count = 9
+	}
+	if applied >= 5 {
 		count = len(requiredForeignKeys)
 	}
 	return append([]foreignKeySpec(nil), requiredForeignKeys[:count]...)
@@ -344,6 +364,9 @@ func verifySQLiteCatalogPrefixDomains(ctx context.Context, db schemaQueryer, app
 			struct{ object, query string }{object: "m2_resource_shares.key_id", query: `SELECT 1 FROM m2_resource_shares WHERE typeof(key_id) <> 'text' OR length(CAST(key_id AS BLOB)) NOT BETWEEN 1 AND 64 OR key_id GLOB '*[^ -~]*' LIMIT 1`},
 		)
 	}
+	if applied >= 5 {
+		checks = append(checks, struct{ object, query string }{object: "m2_resource_projection_versions.binding_version", query: `SELECT 1 FROM m2_resource_projection_versions WHERE binding_version <> 1 LIMIT 1`})
+	}
 	for _, check := range checks {
 		var present int
 		err := db.QueryRowContext(ctx, check.query).Scan(&present)
@@ -353,6 +376,9 @@ func verifySQLiteCatalogPrefixDomains(ctx context.Context, db schemaQueryer, app
 		if err != sql.ErrNoRows {
 			return schemaQueryError(check.object+" domain", err)
 		}
+	}
+	if applied >= 6 {
+		return verifyHTTPListenerControlDomain(ctx, db, SQLite)
 	}
 	return nil
 }
@@ -396,6 +422,12 @@ func catalogPrefixSQLiteIndexes(applied int) map[string][]indexSpec {
 	result := make(map[string][]indexSpec)
 	for table, indexes := range expectedSQLiteIndexes {
 		if applied < 4 && strings.HasPrefix(table, "m2_") {
+			continue
+		}
+		if applied < 5 && table == "m2_resource_projection_versions" {
+			continue
+		}
+		if applied < 6 && table == "m1_http_listener_control" {
 			continue
 		}
 		result[table] = append([]indexSpec(nil), indexes...)
@@ -558,7 +590,7 @@ func verifyMySQLCatalogPrefixWith(ctx context.Context, db schemaQueryer, applied
 		}
 	}
 	if compatibility.EnforcedCheckConstraint && applied >= 4 {
-		if err := verifyMySQLChecks(ctx, db); err != nil {
+		if err := verifyMySQLChecksForVersion(ctx, db, applied); err != nil {
 			return err
 		}
 	}
@@ -569,6 +601,12 @@ func catalogPrefixMySQLColumns(applied int) map[string][]mysqlColumnSpec {
 	result := make(map[string][]mysqlColumnSpec)
 	for table, columns := range expectedMySQLColumns {
 		if applied < 4 && strings.HasPrefix(table, "m2_") {
+			continue
+		}
+		if applied < 5 && table == "m2_resource_projection_versions" {
+			continue
+		}
+		if applied < 6 && table == "m1_http_listener_control" {
 			continue
 		}
 		copyColumns := append([]mysqlColumnSpec(nil), columns...)
@@ -587,6 +625,12 @@ func catalogPrefixMySQLIndexes(applied int) map[string][]indexSpec {
 	result := make(map[string][]indexSpec)
 	for table, indexes := range expectedMySQLIndexes {
 		if applied < 4 && strings.HasPrefix(table, "m2_") {
+			continue
+		}
+		if applied < 5 && table == "m2_resource_projection_versions" {
+			continue
+		}
+		if applied < 6 && table == "m1_http_listener_control" {
 			continue
 		}
 		result[table] = append([]indexSpec(nil), indexes...)
@@ -646,6 +690,9 @@ func verifyMySQLForeignKeyPrefixRows(ctx context.Context, db schemaQueryer, appl
 			struct{ object, query string }{object: "m2_resource_shares.creator_user_id", query: `SELECT 1 FROM m2_resource_shares child LEFT JOIN m1_users parent ON parent.id = child.creator_user_id WHERE parent.id IS NULL LIMIT 1`},
 		)
 	}
+	if applied >= 5 {
+		checks = append(checks, struct{ object, query string }{object: "m2_resource_projection_versions.resource_id", query: `SELECT 1 FROM m2_resource_projection_versions child LEFT JOIN m2_resources parent ON parent.id = child.resource_id WHERE parent.id IS NULL LIMIT 1`})
+	}
 	for _, check := range checks {
 		var present int
 		err := db.QueryRowContext(ctx, check.query).Scan(&present)
@@ -687,6 +734,9 @@ func verifyMySQLCatalogPrefixDomains(ctx context.Context, db schemaQueryer, appl
 			struct{ object, query string }{object: "m2_resource_shares.key_id", query: `SELECT 1 FROM m2_resource_shares WHERE CHAR_LENGTH(key_id) NOT BETWEEN 1 AND 64 LIMIT 1`},
 		)
 	}
+	if applied >= 5 {
+		checks = append(checks, struct{ object, query string }{object: "m2_resource_projection_versions.binding_version", query: `SELECT 1 FROM m2_resource_projection_versions WHERE binding_version <> 1 LIMIT 1`})
+	}
 	for _, check := range checks {
 		var present int
 		err := db.QueryRowContext(ctx, check.query).Scan(&present)
@@ -696,6 +746,25 @@ func verifyMySQLCatalogPrefixDomains(ctx context.Context, db schemaQueryer, appl
 		if err != sql.ErrNoRows {
 			return schemaQueryError(check.object+" domain", err)
 		}
+	}
+	if applied >= 6 {
+		return verifyHTTPListenerControlDomain(ctx, db, MySQL)
+	}
+	return nil
+}
+
+func verifyHTTPListenerControlDomain(ctx context.Context, db schemaQueryer, dialect Dialect) error {
+	query := `SELECT 1 FROM m1_http_listener_control WHERE typeof(id) <> 'integer' OR id <> 1 OR typeof(contract_version) <> 'integer' OR contract_version <> 1 OR typeof(operator_binding) <> 'blob' OR length(operator_binding) <> 32 OR typeof(desired_state) <> 'text' OR desired_state NOT IN ('enabled', 'disabled') OR typeof(state_version) <> 'integer' OR state_version <= 0 OR typeof(projection_binding) <> 'blob' OR length(projection_binding) <> 32 OR typeof(updated_at) <> 'integer' OR updated_at <= 0 LIMIT 1`
+	if dialect == MySQL {
+		query = `SELECT 1 FROM m1_http_listener_control WHERE id <> '1' OR contract_version <> '1' OR LENGTH(operator_binding) <> 32 OR desired_state NOT IN ('enabled', 'disabled') OR state_version <= 0 OR LENGTH(projection_binding) <> 32 OR updated_at <= 0 LIMIT 1`
+	}
+	var present int
+	err := db.QueryRowContext(ctx, query).Scan(&present)
+	if err == nil {
+		return &SchemaDriftError{Object: "m1_http_listener_control", Detail: "existing row is outside the supported domain"}
+	}
+	if err != sql.ErrNoRows {
+		return schemaQueryError("m1_http_listener_control domain", err)
 	}
 	return nil
 }
@@ -712,6 +781,7 @@ func verifySQLiteDataDomains(ctx context.Context, db *sql.DB) error {
 		{object: "m1_upload_intakes.artifact_expected", query: `SELECT 1 FROM m1_upload_intakes WHERE artifact_expected NOT IN (0, 1) OR status = 'staged' AND artifact_expected <> 1 LIMIT 1`},
 		{object: "m1_upload_intakes.artifact_identity", query: `SELECT 1 FROM m1_upload_intakes WHERE artifact_identity IS NOT NULL AND (length(artifact_identity) <> 48 OR artifact_identity GLOB '*[^0-9a-f]*' OR status <> 'failed' AND artifact_expected <> 1) LIMIT 1`},
 		{object: "m2_resources.state", query: `SELECT 1 FROM m2_resources WHERE status NOT IN ('active', 'deleted') OR status = 'active' AND deleted_at IS NOT NULL OR status = 'deleted' AND deleted_at IS NULL LIMIT 1`},
+		{object: "m2_resource_projection_versions.binding_version", query: `SELECT 1 FROM m2_resource_projection_versions WHERE binding_version <> 1 LIMIT 1`},
 		{object: "m2_resource_shares.token_hmac", query: `SELECT 1 FROM m2_resource_shares WHERE typeof(token_hmac) <> 'blob' OR length(token_hmac) <> 32 LIMIT 1`},
 		{object: "m2_resource_shares.key_id", query: `SELECT 1 FROM m2_resource_shares WHERE typeof(key_id) <> 'text' OR length(CAST(key_id AS BLOB)) NOT BETWEEN 1 AND 64 OR key_id GLOB '*[^ -~]*' LIMIT 1`},
 	}
@@ -725,7 +795,7 @@ func verifySQLiteDataDomains(ctx context.Context, db *sql.DB) error {
 			return schemaQueryError(check.object+" domain", err)
 		}
 	}
-	return nil
+	return verifyHTTPListenerControlDomain(ctx, db, SQLite)
 }
 
 func verifyMySQLSchema(ctx context.Context, db *sql.DB) error {
@@ -1286,7 +1356,11 @@ func verifyMySQLColumns(ctx context.Context, db schemaQueryer, table string, exp
 }
 
 func verifyMySQLChecks(ctx context.Context, db schemaQueryer) error {
-	for table := range schemaColumns {
+	return verifyMySQLChecksForVersion(ctx, db, len(initialCatalog))
+}
+
+func verifyMySQLChecksForVersion(ctx context.Context, db schemaQueryer, applied int) error {
+	for table := range catalogPrefixColumns(applied) {
 		rows, err := db.QueryContext(ctx, `SELECT tc.constraint_name, cc.check_clause, tc.enforced FROM information_schema.table_constraints tc JOIN information_schema.check_constraints cc ON cc.constraint_schema = tc.constraint_schema AND cc.constraint_name = tc.constraint_name WHERE tc.table_schema = DATABASE() AND tc.table_name = ? AND tc.constraint_type = 'CHECK' ORDER BY tc.constraint_name`, table)
 		if err != nil {
 			return schemaQueryError(table+" checks", err)
@@ -1818,6 +1892,7 @@ func verifyMySQLForeignKeyRows(ctx context.Context, db *sql.DB) error {
 		{object: "m2_resources.owner_id", query: `SELECT 1 FROM m2_resources child LEFT JOIN m1_users parent ON parent.id = child.owner_id WHERE parent.id IS NULL LIMIT 1`},
 		{object: "m2_resource_shares.resource_id", query: `SELECT 1 FROM m2_resource_shares child LEFT JOIN m2_resources parent ON parent.id = child.resource_id WHERE parent.id IS NULL LIMIT 1`},
 		{object: "m2_resource_shares.creator_user_id", query: `SELECT 1 FROM m2_resource_shares child LEFT JOIN m1_users parent ON parent.id = child.creator_user_id WHERE parent.id IS NULL LIMIT 1`},
+		{object: "m2_resource_projection_versions.resource_id", query: `SELECT 1 FROM m2_resource_projection_versions child LEFT JOIN m2_resources parent ON parent.id = child.resource_id WHERE parent.id IS NULL LIMIT 1`},
 	}
 	for _, check := range checks {
 		var present int
@@ -1849,6 +1924,7 @@ func verifyMySQLDataDomains(ctx context.Context, db *sql.DB) error {
 		{object: "m1_upload_intakes.received_size", query: `SELECT 1 FROM m1_upload_intakes WHERE received_size > 9223372036854775807 LIMIT 1`},
 		{object: "m1_quota_reservations.reserved_bytes", query: `SELECT 1 FROM m1_quota_reservations WHERE reserved_bytes > 9223372036854775807 LIMIT 1`},
 		{object: "m2_resources.state", query: `SELECT 1 FROM m2_resources WHERE status NOT IN ('active', 'deleted') OR status = 'active' AND deleted_at IS NOT NULL OR status = 'deleted' AND deleted_at IS NULL LIMIT 1`},
+		{object: "m2_resource_projection_versions.binding_version", query: `SELECT 1 FROM m2_resource_projection_versions WHERE binding_version <> 1 LIMIT 1`},
 		{object: "m2_resource_shares.token_hmac", query: `SELECT 1 FROM m2_resource_shares WHERE OCTET_LENGTH(token_hmac) <> 32 LIMIT 1`},
 		{object: "m2_resource_shares.key_id", query: `SELECT 1 FROM m2_resource_shares WHERE CHAR_LENGTH(key_id) NOT BETWEEN 1 AND 64 LIMIT 1`},
 	}
@@ -1862,7 +1938,7 @@ func verifyMySQLDataDomains(ctx context.Context, db *sql.DB) error {
 			return schemaQueryError(check.object+" domain", err)
 		}
 	}
-	return nil
+	return verifyHTTPListenerControlDomain(ctx, db, MySQL)
 }
 
 func compareForeignKeys(actual []foreignKeySpec) error {

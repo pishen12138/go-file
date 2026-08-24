@@ -11,8 +11,55 @@
 </head>
 <body>
   <a class="skip-link" href="#workspace">Skip to files</a>
+  <div id="insecure-transport-warning" class="insecure-transport-warning" role="alert" hidden>
+    Insecure HTTP is enabled. Network observers can read credentials and files.
+  </div>
 
-  <main id="login-view" class="login-shell">
+  <main id="setup-loading" class="setup-loading" aria-live="polite">
+    <span class="setup-pulse" aria-hidden="true"></span>
+    Checking installation status...
+  </main>
+
+  <main id="setup-view" class="setup-shell" hidden>
+    <section class="setup-aside" aria-labelledby="setup-title">
+      <div class="brand-lockup" aria-label="GFS Transfer Desk">
+        <span class="brand-mark" aria-hidden="true">GFS</span>
+        <span class="brand-name">Transfer Desk</span>
+      </div>
+      <div class="setup-statement">
+        <p class="eyebrow">One-time setup</p>
+        <h1 id="setup-title">Claim the<br>first desk.</h1>
+        <p>Create the initial administrator account. Database, listener, TLS, proxy, and key settings remain under operator control.</p>
+      </div>
+      <ol class="setup-steps" aria-label="Setup progress">
+        <li class="active"><span>01</span> Administrator</li>
+        <li><span>02</span> Sign in</li>
+      </ol>
+    </section>
+
+    <section class="setup-card" aria-labelledby="setup-form-title">
+      <div>
+        <p class="sequence">01 / ADMINISTRATOR</p>
+        <h2 id="setup-form-title">Initialize access</h2>
+        <p class="muted">Use the one-time setup token provided directly by the running process.</p>
+      </div>
+      <form id="setup-form" class="stacked-form">
+        <label for="setup-username">Administrator username</label>
+        <input id="setup-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <label for="setup-password">Password</label>
+        <input id="setup-password" type="password" autocomplete="new-password" required>
+        <label for="setup-password-confirm">Confirm password</label>
+        <input id="setup-password-confirm" type="password" autocomplete="new-password" required>
+        <label for="setup-token">Setup token</label>
+        <input id="setup-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="text" required>
+        <p class="field-hint">Canonical unpadded base64url, 43 characters.</p>
+        <button id="setup-button" class="button button-primary button-wide" type="submit">Create administrator</button>
+      </form>
+      <p id="setup-status" class="status-line" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <main id="login-view" class="login-shell" hidden>
     <section class="login-intro" aria-labelledby="login-title">
       <div class="brand-lockup" aria-label="GFS Transfer Desk">
         <span class="brand-mark" aria-hidden="true">GFS</span>
@@ -23,7 +70,7 @@
         <h1 id="login-title">Files move.<br>Control stays.</h1>
         <p>Upload without format restrictions, manage every resource, and issue links that can be revoked on your terms.</p>
       </div>
-      <p class="system-note"><span aria-hidden="true"></span> Same-origin secure session</p>
+      <p class="system-note"><span aria-hidden="true"></span> Same-origin browser session</p>
     </section>
 
     <section class="login-card" aria-labelledby="sign-in-title">
@@ -100,6 +147,48 @@
           <button id="load-more-button" class="button button-secondary" type="button" hidden>Load older files</button>
         </div>
       </section>
+
+      <section id="http-listener-panel" class="listener-panel" aria-labelledby="http-listener-title" hidden>
+        <div class="listener-heading">
+          <div>
+            <p class="sequence">03 / NETWORK EXPOSURE</p>
+            <h2 id="http-listener-title">Cleartext HTTP listener</h2>
+          </div>
+          <span id="http-listener-badge" class="listener-badge">Unavailable</span>
+        </div>
+        <div class="listener-grid">
+          <dl class="listener-facts">
+            <div>
+              <dt>Desired</dt>
+              <dd id="http-listener-desired">Unknown</dd>
+            </div>
+            <div>
+              <dt>Effective</dt>
+              <dd id="http-listener-effective">Unknown</dd>
+            </div>
+            <div>
+              <dt>State version</dt>
+              <dd id="http-listener-version">Unknown</dd>
+            </div>
+            <div>
+              <dt>Last changed</dt>
+              <dd id="http-listener-updated">Unknown</dd>
+            </div>
+          </dl>
+          <form id="http-listener-form" class="listener-form">
+            <div id="http-listener-risk" class="listener-risk" role="note">
+              Loading listener control state...
+            </div>
+            <label for="http-listener-password">Current administrator password</label>
+            <input id="http-listener-password" type="password" autocomplete="current-password" required>
+            <label for="http-listener-confirmation">Type the risk confirmation exactly</label>
+            <code id="http-listener-phrase" class="listener-phrase"></code>
+            <input id="http-listener-confirmation" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            <button id="http-listener-button" class="button button-danger button-wide" type="submit">Change HTTP exposure</button>
+          </form>
+        </div>
+        <p id="http-listener-status" class="status-line" role="status" aria-live="polite"></p>
+      </section>
     </main>
   </div>
 
@@ -137,6 +226,7 @@
       </div>
       <p id="share-list-status" class="status-line" role="status" aria-live="polite"></p>
       <ul id="share-list" class="share-list"></ul>
+      <button id="load-more-shares-button" class="button button-secondary" type="button" hidden>Load older shares</button>
     </section>
   </dialog>
 

@@ -124,6 +124,12 @@ func inspectMigrationPreflight(ctx context.Context, db *sql.DB, dialect migrate.
 		expected["m2_resources"] = true
 		expected["m2_resource_shares"] = true
 	}
+	if applied >= 5 {
+		expected["m2_resource_projection_versions"] = true
+	}
+	if applied >= 6 {
+		expected["m1_http_listener_control"] = true
+	}
 	if len(objects) != len(expected) {
 		return migrationPreflight{}, ErrUnsafeInstallState
 	}

@@ -21,6 +21,12 @@ const IntakeReservationLifetime = 24 * time.Hour
 type intakeStore struct{ manager *Manager }
 type intakeAudit struct{ manager *Manager }
 
+type restoredResourceIdentity struct {
+	eventID       int64
+	priorIdentity string
+	newIdentity   string
+}
+
 type maintenanceIntakeStore struct {
 	maintenance *Maintenance
 	generation  uint64
@@ -491,7 +497,7 @@ func verifyRestoreProjection(ctx context.Context, query rowQueryer) error {
 	if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_upload_intakes i LEFT JOIN m2_resources r ON r.id = i.id WHERE i.status = 'staged' AND (r.id IS NULL OR i.user_id IS NULL OR i.user_id != r.owner_id)`).Scan(&missing); err != nil {
 		return ErrInternal
 	}
-	if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m2_resources r LEFT JOIN m1_upload_intakes i ON i.id = r.id WHERE i.id IS NULL OR i.status != 'staged' OR i.user_id IS NULL OR i.user_id != r.owner_id`).Scan(&unexplained); err != nil {
+	if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m2_resources r LEFT JOIN m1_upload_intakes i ON i.id = r.id WHERE i.id IS NULL OR i.status != 'staged' OR i.user_id IS NULL OR i.user_id != r.owner_id OR i.artifact_expected != '1'`).Scan(&unexplained); err != nil {
 		return ErrInternal
 	}
 	if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT artifact_identity FROM m1_upload_intakes WHERE status = 'staged' AND artifact_expected = '1' AND artifact_identity IS NOT NULL GROUP BY artifact_identity HAVING COUNT(*) > 1) duplicate_identities`).Scan(&duplicateIdentities); err != nil {
@@ -555,7 +561,7 @@ func (store *intakeStore) ListRestoreArtifacts(ctx context.Context, afterStorage
 		if err := store.manager.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
 			return nil, err
 		}
-		if err := store.manager.verifyResourceArtifactAuthorityTx(ctx, tx, record, true); err != nil {
+		if err := store.manager.verifyResourceArtifactAuthorityTx(ctx, tx, record); err != nil {
 			return nil, err
 		}
 	}
@@ -592,7 +598,7 @@ func (store *intakeStore) LookupRestoreArtifact(ctx context.Context, storageKey 
 	if err := store.manager.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
 		return intake.RestoreArtifactRecord{}, false, err
 	}
-	if err := store.manager.verifyResourceArtifactAuthorityTx(ctx, tx, record, true); err != nil {
+	if err := store.manager.verifyResourceArtifactAuthorityTx(ctx, tx, record); err != nil {
 		return intake.RestoreArtifactRecord{}, false, err
 	}
 	return record, true, nil
@@ -635,7 +641,10 @@ func scanRestoreArtifact(scanner restoreArtifactScanner) (intake.RestoreArtifact
 	resourceSize, resourceSizeOK := auditIntegerField(resourceObject, "size")
 	resourceSHA, resourceSHAOK := auditStringField(resourceObject, "sha256")
 	_, resourceBindingPresent := resourceObject["binding"]
-	resourceFieldsOK := auditExactFields(resourceObject, "owner_id", "sha256", "size") || resourceBindingPresent && auditExactFields(resourceObject, "binding", "owner_id", "sha256", "size")
+	auditBindingVersion, resourceVersionOK := auditIntegerField(resourceObject, "binding_version")
+	resourceFieldsOK := auditExactFields(resourceObject, "owner_id", "sha256", "size") ||
+		resourceBindingPresent && auditExactFields(resourceObject, "binding", "owner_id", "sha256", "size") ||
+		resourceBindingPresent && auditExactFields(resourceObject, "binding", "binding_version", "owner_id", "sha256", "size") && resourceVersionOK && auditBindingVersion == resourceBindingVersion
 	legacyAdoption := resourceAction.Valid && resourceAction.String == "resource.adopt"
 	reserveValid := reserveAudits == 1 && reserveActor.Valid && reserveActor.Int64 == record.OwnerID && reserveAfter.Valid && reserveAfter.String == string(reserveJSON)
 	quotaValid := activeQuotas == 0 && releasedQuotas == 1
@@ -682,27 +691,21 @@ func (m *Manager) VerifyCommittedResourceProjection(ctx context.Context) error {
 }
 
 func (m *Manager) verifyCommittedResourceProjectionTx(ctx context.Context, tx *sql.Tx) error {
-	return m.verifyCommittedResourceProjectionModeTx(ctx, tx, false)
-}
-
-func (m *Manager) verifyCommittedResourceProjectionModeTx(ctx context.Context, tx *sql.Tx, allowLegacyArtifact bool) error {
 	if err := verifyRestoreProjection(ctx, tx); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+restoreArtifactSelect(m.dialect)+`
-		FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id
-		WHERE i.status = 'staged' AND i.artifact_expected = '1' ORDER BY i.storage_key`)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM m2_resources ORDER BY id`)
 	if err != nil {
 		return ErrInternal
 	}
-	records := make([]intake.RestoreArtifactRecord, 0)
+	resourceIDs := make(map[int64]struct{})
 	for rows.Next() {
-		record, err := scanRestoreArtifact(rows)
-		if err != nil {
+		var resourceID int64
+		if err := rows.Scan(&resourceID); err != nil || resourceID <= 0 {
 			_ = rows.Close()
-			return err
+			return ErrAuditIntegrity
 		}
-		records = append(records, record)
+		resourceIDs[resourceID] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -711,13 +714,31 @@ func (m *Manager) verifyCommittedResourceProjectionModeTx(ctx context.Context, t
 	if err := rows.Close(); err != nil {
 		return ErrInternal
 	}
-	for _, record := range records {
-		if err := m.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
+	for resourceID := range resourceIDs {
+		if _, err := m.verifiedResourceRecordTx(ctx, tx, resourceID); err != nil {
 			return err
 		}
-		if err := m.verifyResourceArtifactAuthorityTx(ctx, tx, record, allowLegacyArtifact); err != nil {
-			return err
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT target_id FROM m1_audit_events WHERE target_type = 'resource' AND action IN ('resource.create', 'resource.adopt', 'resource.seal', 'resource.authority_transition', 'resource.delete')`)
+	if err != nil {
+		return ErrInternal
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var targetID string
+		if err := rows.Scan(&targetID); err != nil {
+			return ErrInternal
 		}
+		resourceID, err := strconv.ParseInt(targetID, 10, 64)
+		if err != nil || resourceID <= 0 || strconv.FormatInt(resourceID, 10) != targetID {
+			return ErrAuditIntegrity
+		}
+		if _, exists := resourceIDs[resourceID]; !exists {
+			return ErrAuditIntegrity
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return ErrInternal
 	}
 	return m.verifyShareProjectionTx(ctx, tx)
 }
@@ -725,6 +746,10 @@ func (m *Manager) verifyCommittedResourceProjectionModeTx(ctx context.Context, t
 func (m *Manager) verifiedResourceRecordTx(ctx context.Context, tx *sql.Tx, resourceID int64) (intake.RestoreArtifactRecord, error) {
 	if resourceID <= 0 {
 		return intake.RestoreArtifactRecord{}, ErrAuditIntegrity
+	}
+	projection, err := m.readResourceProjectionTx(ctx, tx, resourceID)
+	if err != nil {
+		return intake.RestoreArtifactRecord{}, err
 	}
 	row := tx.QueryRowContext(ctx, `SELECT `+restoreArtifactSelect(m.dialect)+`
 		FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id
@@ -736,10 +761,13 @@ func (m *Manager) verifiedResourceRecordTx(ctx context.Context, tx *sql.Tx, reso
 	if err != nil {
 		return intake.RestoreArtifactRecord{}, err
 	}
+	if projection.restoreRecord() != record {
+		return intake.RestoreArtifactRecord{}, ErrAuditIntegrity
+	}
 	if err := m.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
 		return intake.RestoreArtifactRecord{}, err
 	}
-	if err := m.verifyResourceArtifactAuthorityTx(ctx, tx, record, false); err != nil {
+	if err := m.verifyResourceArtifactAuthorityTx(ctx, tx, record); err != nil {
 		return intake.RestoreArtifactRecord{}, err
 	}
 	return record, err
@@ -758,6 +786,7 @@ func (m *Manager) verifyResourceAuditRowsTx(ctx context.Context, tx *sql.Tx, rec
 		{targetType: "resource", targetID: strconv.FormatInt(record.ResourceID, 10), actions: "'resource.create', 'resource.adopt'", minimum: 1, maximum: 1},
 		{targetType: "resource", targetID: strconv.FormatInt(record.ResourceID, 10), actions: "'resource.delete'", minimum: 0, maximum: 1},
 		{targetType: "resource", targetID: strconv.FormatInt(record.ResourceID, 10), actions: "'resource.seal'", minimum: 0, maximum: 1},
+		{targetType: "resource", targetID: strconv.FormatInt(record.ResourceID, 10), actions: "'resource.authority_transition'", minimum: 0, maximum: 1},
 	}
 	for _, target := range targets {
 		rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE target_type = ? AND target_id = ? AND action IN (`+target.actions+`) ORDER BY event_id`, target.targetType, target.targetID)
@@ -786,26 +815,18 @@ func (m *Manager) verifyResourceAuditRowsTx(ctx context.Context, tx *sql.Tx, rec
 	return nil
 }
 
-func (m *Manager) resourceArtifactBinding(record intake.RestoreArtifactRecord) []byte {
-	return keyedHMAC(m.keys.Audit, "resource-artifact-v2", encodeInt64(record.ResourceID), encodeInt64(record.OwnerID),
-		[]byte(record.StorageKey), []byte(record.ArtifactID), []byte(record.PriorIdentity), encodeInt64(record.Size), []byte(record.SHA256))
-}
-
-func (m *Manager) legacyResourceArtifactBinding(record intake.RestoreArtifactRecord) []byte {
-	return keyedHMAC(m.keys.Audit, "resource-artifact-v1", encodeInt64(record.ResourceID), encodeInt64(record.OwnerID),
-		[]byte(record.StorageKey), []byte(record.ArtifactID), encodeInt64(record.Size), []byte(record.SHA256))
-}
-
-func (m *Manager) verifyResourceArtifactAuthorityTx(ctx context.Context, tx *sql.Tx, record intake.RestoreArtifactRecord, allowLegacy bool) error {
-	lifecycleRecord := record
+func (m *Manager) verifyResourceArtifactAuthorityTx(ctx context.Context, tx *sql.Tx, record intake.RestoreArtifactRecord) error {
+	projection, err := m.readResourceProjectionTx(ctx, tx, record.ResourceID)
+	if err != nil || projection.restoreRecord() != record {
+		return ErrAuditIntegrity
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE target_type = 'upload' AND target_id = ? AND action = 'upload.restore_rebind' ORDER BY event_id`, record.StorageKey)
 	if err != nil {
 		return ErrInternal
 	}
-	restored := false
-	latestIdentity := ""
+	restores := make([]restoredResourceIdentity, 0)
 	for rows.Next() {
-		_, _, _, event, err := m.verifyStoredAuditEventRow(rows)
+		eventID, _, _, event, err := m.verifyStoredAuditEventRow(rows)
 		if err != nil {
 			_ = rows.Close()
 			return ErrAuditIntegrity
@@ -817,17 +838,13 @@ func (m *Manager) verifyResourceArtifactAuthorityTx(ctx context.Context, tx *sql
 		resourceID, resourceOK := auditIntegerField(event.Event.After, "resource_id")
 		size, sizeOK := auditIntegerField(event.Event.After, "size")
 		sha256, shaOK := auditStringField(event.Event.After, "sha256")
-		if !priorOK || !identityOK || !validArtifactIdentity(identity) || restored && priorIdentity != latestIdentity ||
+		if !priorOK || !identityOK || !validArtifactIdentity(identity) || len(restores) != 0 && priorIdentity != restores[len(restores)-1].newIdentity ||
 			!artifactOK || artifactID != record.ArtifactID || !ownerOK || ownerID != record.OwnerID || !resourceOK || resourceID != record.ResourceID ||
 			!sizeOK || size != record.Size || !shaOK || sha256 != record.SHA256 {
 			_ = rows.Close()
 			return ErrAuditIntegrity
 		}
-		if !restored {
-			lifecycleRecord.PriorIdentity = priorIdentity
-		}
-		latestIdentity = identity
-		restored = true
+		restores = append(restores, restoredResourceIdentity{eventID: eventID, priorIdentity: priorIdentity, newIdentity: identity})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -836,52 +853,239 @@ func (m *Manager) verifyResourceArtifactAuthorityTx(ctx context.Context, tx *sql
 	if err := rows.Close(); err != nil {
 		return ErrInternal
 	}
-	if restored && latestIdentity != record.PriorIdentity {
+	if len(restores) != 0 && restores[len(restores)-1].newIdentity != record.PriorIdentity {
+		return ErrAuditIntegrity
+	}
+	initialIdentity := record.PriorIdentity
+	if len(restores) != 0 {
+		initialIdentity = restores[0].priorIdentity
+	}
+	if !validArtifactIdentity(initialIdentity) {
 		return ErrAuditIntegrity
 	}
 
-	expected := hex.EncodeToString(m.resourceArtifactBinding(lifecycleRecord))
-	legacyExpected := hex.EncodeToString(m.legacyResourceArtifactBinding(lifecycleRecord))
 	resourceID := strconv.FormatInt(record.ResourceID, 10)
-	var lifecycleAfter string
-	if err := tx.QueryRowContext(ctx, `SELECT after_json FROM m1_audit_events WHERE target_type = 'resource' AND target_id = ? AND action IN ('resource.create', 'resource.adopt')`, resourceID).Scan(&lifecycleAfter); err != nil {
-		return ErrAuditIntegrity
+	resourceRows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE target_type = 'resource' AND target_id = ? AND action IN ('resource.create', 'resource.adopt', 'resource.seal', 'resource.authority_transition', 'resource.delete') ORDER BY event_id`, resourceID)
+	if err != nil {
+		return ErrInternal
 	}
-	var lifecycle map[string]interface{}
-	if decodeCanonicalObject(lifecycleAfter, &lifecycle) != nil {
-		return ErrAuditIntegrity
-	}
-	if binding, present := lifecycle["binding"]; present {
-		value, ok := binding.(string)
-		if !ok || value != expected && value != legacyExpected {
+	defer resourceRows.Close()
+	var lifecycleEventID, lifecycleOccurred, deleteEventID, transitionEventID int64
+	var lifecycleEvent, deleteEvent, transitionEvent auditRecord
+	for resourceRows.Next() {
+		eventID, occurred, _, _, event, err := m.verifyStoredAuditEventRowAt(resourceRows)
+		if err != nil {
 			return ErrAuditIntegrity
 		}
-		if value == expected || restored {
-			return nil
+		switch event.Event.Action {
+		case "resource.create", "resource.adopt":
+			if lifecycleEventID != 0 {
+				return ErrAuditIntegrity
+			}
+			lifecycleEventID, lifecycleOccurred, lifecycleEvent = eventID, occurred, event
+		case "resource.delete":
+			if deleteEventID != 0 {
+				return ErrAuditIntegrity
+			}
+			deleteEventID, deleteEvent = eventID, event
+		case "resource.authority_transition":
+			if transitionEventID != 0 {
+				return ErrAuditIntegrity
+			}
+			transitionEventID, transitionEvent = eventID, event
+		default:
+			if event.Event.Action != "resource.seal" {
+				return ErrAuditIntegrity
+			}
 		}
+	}
+	if err := resourceRows.Err(); err != nil {
+		return ErrInternal
+	}
+	if err := resourceRows.Close(); err != nil {
+		return ErrInternal
+	}
+	if lifecycleEventID == 0 || lifecycleEvent.ActorUserID == nil || *lifecycleEvent.ActorUserID != projection.OwnerID {
+		return ErrAuditIntegrity
+	}
+	commit, err := m.singleResourceAuthorityEventTx(ctx, tx, "upload", record.StorageKey, "'upload.committed'")
+	if err != nil || commit.record.ActorUserID == nil || *commit.record.ActorUserID != projection.OwnerID {
+		return ErrAuditIntegrity
+	}
+	if lifecycleEvent.Event.Action == "resource.create" {
+		if lifecycleEventID != commit.eventID+1 || lifecycleOccurred != commit.occurred || lifecycleOccurred != projection.CreatedAt ||
+			lifecycleEvent.AuthMethod != commit.record.AuthMethod || lifecycleEvent.Metadata != commit.record.Metadata {
+			return ErrAuditIntegrity
+		}
+	} else if lifecycleEventID <= commit.eventID || lifecycleOccurred < projection.CreatedAt || lifecycleEvent.AuthMethod != AuthMethodSystem ||
+		lifecycleEvent.Metadata.Source != SourceSystem || lifecycleEvent.Metadata.RequestID != "system-resource-reconciler" {
+		return ErrAuditIntegrity
+	}
+	if projection.Status == ResourceStatusActive &&
+		(lifecycleEvent.Event.Action == "resource.create" && projection.UpdatedAt != projection.CreatedAt || lifecycleEvent.Event.Action == "resource.adopt" && projection.UpdatedAt != lifecycleOccurred) {
+		return ErrAuditIntegrity
+	}
+	for _, restore := range restores {
+		if restore.eventID <= lifecycleEventID {
+			return ErrAuditIntegrity
+		}
+	}
+	if transitionEventID != 0 {
+		return m.verifyTransitionedResourceAuthority(ctx, tx, projection, initialIdentity, restores, lifecycleEventID, lifecycleOccurred, lifecycleEvent, deleteEventID, deleteEvent, transitionEventID, transitionEvent)
+	}
+	if lifecycleEvent.Event.Action != "resource.create" {
+		return ErrAuditIntegrity
 	}
 
-	var sealCount int64
-	var sealAfter sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), MIN(after_json) FROM m1_audit_events WHERE target_type = 'resource' AND target_id = ? AND action = 'resource.seal'`, resourceID).Scan(&sealCount, &sealAfter); err != nil || sealCount < 0 || sealCount > 1 {
+	created := projection
+	created.ArtifactIdentity = sql.NullString{String: initialIdentity, Valid: true}
+	created.Status = ResourceStatusActive
+	created.DeletedAt = sql.NullInt64{}
+	created.UpdatedAt = created.CreatedAt
+	createBinding, bindingOK := auditStringField(lifecycleEvent.Event.After, "binding")
+	bindingVersion, versionOK := auditIntegerField(lifecycleEvent.Event.After, "binding_version")
+	ownerID, ownerOK := auditIntegerField(lifecycleEvent.Event.After, "owner_id")
+	size, sizeOK := auditIntegerField(lifecycleEvent.Event.After, "size")
+	checksum, checksumOK := auditStringField(lifecycleEvent.Event.After, "sha256")
+	if !auditExactFields(lifecycleEvent.Event.Before) || !auditExactFields(lifecycleEvent.Event.After, "binding", "binding_version", "owner_id", "sha256", "size") ||
+		!bindingOK || createBinding != hex.EncodeToString(m.resourceProjectionBinding(created)) || !versionOK || bindingVersion != resourceBindingVersion ||
+		!ownerOK || ownerID != projection.OwnerID || !sizeOK || size != projection.ExpectedSize || !checksumOK || checksum != hex.EncodeToString(projection.SHA256) {
 		return ErrAuditIntegrity
 	}
-	if sealCount == 1 {
-		var sealed map[string]interface{}
-		binding, ok := "", false
-		if !sealAfter.Valid || decodeCanonicalObject(sealAfter.String, &sealed) != nil {
-			return ErrAuditIntegrity
-		}
-		binding, ok = auditStringField(sealed, "binding")
-		if !ok || !auditExactFields(sealed, "binding") || binding != expected && binding != legacyExpected {
+
+	if projection.Status == ResourceStatusActive {
+		if deleteEventID != 0 {
 			return ErrAuditIntegrity
 		}
 		return nil
 	}
-	if !restored && !allowLegacy {
+	if deleteEventID <= lifecycleEventID {
+		return ErrAuditIntegrity
+	}
+	if err := m.verifyResourceDeleteActorAuthorityTx(ctx, tx, deleteEventID, projection.OwnerID, deleteEvent); err != nil {
+		return err
+	}
+	identityAtDelete := initialIdentity
+	for _, restore := range restores {
+		if restore.eventID >= deleteEventID {
+			break
+		}
+		identityAtDelete = restore.newIdentity
+	}
+	beforeDelete := created
+	beforeDelete.ArtifactIdentity = sql.NullString{String: identityAtDelete, Valid: true}
+	afterDelete := beforeDelete
+	afterDelete.Status = ResourceStatusDeleted
+	afterDelete.DeletedAt = projection.DeletedAt
+	afterDelete.UpdatedAt = projection.DeletedAt.Int64
+	beforeBinding, beforeBindingOK := auditStringField(deleteEvent.Event.Before, "binding")
+	beforeVersion, beforeVersionOK := auditIntegerField(deleteEvent.Event.Before, "binding_version")
+	beforeStatus, beforeStatusOK := auditStringField(deleteEvent.Event.Before, "status")
+	afterBinding, afterBindingOK := auditStringField(deleteEvent.Event.After, "binding")
+	afterVersion, afterVersionOK := auditIntegerField(deleteEvent.Event.After, "binding_version")
+	afterStatus, afterStatusOK := auditStringField(deleteEvent.Event.After, "status")
+	if !auditExactFields(deleteEvent.Event.Before, "binding", "binding_version", "status") || !auditExactFields(deleteEvent.Event.After, "binding", "binding_version", "status") ||
+		!beforeBindingOK || beforeBinding != hex.EncodeToString(m.resourceProjectionBinding(beforeDelete)) || !afterBindingOK || afterBinding != hex.EncodeToString(m.resourceProjectionBinding(afterDelete)) ||
+		!beforeVersionOK || beforeVersion != resourceBindingVersion || !afterVersionOK || afterVersion != resourceBindingVersion ||
+		!beforeStatusOK || beforeStatus != ResourceStatusActive || !afterStatusOK || afterStatus != ResourceStatusDeleted {
 		return ErrAuditIntegrity
 	}
 	return nil
+}
+
+func (m *Manager) verifyTransitionedResourceAuthority(ctx context.Context, tx *sql.Tx, projection resourceProjection, initialIdentity string, restores []restoredResourceIdentity,
+	lifecycleEventID, lifecycleOccurred int64, lifecycleEvent auditRecord, deleteEventID int64, deleteEvent auditRecord, transitionEventID int64, transitionEvent auditRecord) error {
+	if transitionEventID <= lifecycleEventID || transitionEvent.ActorUserID != nil || transitionEvent.AuthMethod != AuthMethodSystem ||
+		transitionEvent.Metadata.Source != SourceCLI || transitionEvent.Metadata.RequestID != resourceAuthorityRequestID {
+		return ErrAuditIntegrity
+	}
+	ownerID, ownerOK := auditIntegerField(lifecycleEvent.Event.After, "owner_id")
+	size, sizeOK := auditIntegerField(lifecycleEvent.Event.After, "size")
+	checksum, checksumOK := auditStringField(lifecycleEvent.Event.After, "sha256")
+	fieldsOK := auditExactFields(lifecycleEvent.Event.After, "owner_id", "sha256", "size") ||
+		auditExactFields(lifecycleEvent.Event.After, "binding", "owner_id", "sha256", "size") ||
+		auditExactFields(lifecycleEvent.Event.After, "binding", "binding_version", "owner_id", "sha256", "size")
+	if !auditExactFields(lifecycleEvent.Event.Before) || !fieldsOK || !ownerOK || ownerID != projection.OwnerID || !sizeOK || size != projection.ExpectedSize ||
+		!checksumOK || checksum != hex.EncodeToString(projection.SHA256) {
+		return ErrAuditIntegrity
+	}
+	accepted := projection
+	accepted.ArtifactIdentity = sql.NullString{String: resourceIdentityAtRestoreEvent(initialIdentity, restores, transitionEventID), Valid: true}
+	if deleteEventID == 0 || deleteEventID > transitionEventID {
+		accepted.Status = ResourceStatusActive
+		accepted.DeletedAt = sql.NullInt64{}
+		accepted.UpdatedAt = accepted.CreatedAt
+		if lifecycleEvent.Event.Action == "resource.adopt" {
+			accepted.UpdatedAt = lifecycleOccurred
+		}
+	} else {
+		accepted.Status = ResourceStatusDeleted
+	}
+	binding, bindingOK := auditStringField(transitionEvent.Event.After, "binding")
+	bindingVersion, versionOK := auditIntegerField(transitionEvent.Event.After, "binding_version")
+	inventoryDigest, digestOK := auditStringField(transitionEvent.Event.After, "inventory_digest")
+	disposition, dispositionOK := auditStringField(transitionEvent.Event.After, "metadata_disposition")
+	transitionOwner, transitionOwnerOK := auditIntegerField(transitionEvent.Event.After, "owner_id")
+	status, statusOK := auditStringField(transitionEvent.Event.After, "status")
+	if !auditExactFields(transitionEvent.Event.Before, "binding_version") || transitionEvent.Event.Before["binding_version"] != nil ||
+		!auditExactFields(transitionEvent.Event.After, "binding", "binding_version", "inventory_digest", "metadata_disposition", "owner_id", "status") ||
+		!bindingOK || binding != hex.EncodeToString(m.resourceProjectionBinding(accepted)) || !versionOK || bindingVersion != resourceBindingVersion ||
+		!digestOK || !validResourceAuthorityDigest(inventoryDigest) || !dispositionOK || disposition != "original_filename_and_content_type_accepted_by_operator" ||
+		!transitionOwnerOK || transitionOwner != projection.OwnerID || !statusOK || status != accepted.Status {
+		return ErrAuditIntegrity
+	}
+	if projection.Status == ResourceStatusActive {
+		if deleteEventID != 0 {
+			return ErrAuditIntegrity
+		}
+		return nil
+	}
+	if deleteEventID <= lifecycleEventID || !projection.DeletedAt.Valid {
+		return ErrAuditIntegrity
+	}
+	beforeStatus, beforeStatusOK := auditStringField(deleteEvent.Event.Before, "status")
+	afterStatus, afterStatusOK := auditStringField(deleteEvent.Event.After, "status")
+	if err := m.verifyResourceDeleteActorAuthorityTx(ctx, tx, deleteEventID, projection.OwnerID, deleteEvent); err != nil ||
+		!beforeStatusOK || beforeStatus != ResourceStatusActive || !afterStatusOK || afterStatus != ResourceStatusDeleted {
+		return ErrAuditIntegrity
+	}
+	if deleteEventID < transitionEventID {
+		return nil
+	}
+	identityAtDelete := resourceIdentityAtRestoreEvent(initialIdentity, restores, deleteEventID)
+	beforeDelete := accepted
+	beforeDelete.Status = ResourceStatusActive
+	beforeDelete.DeletedAt = sql.NullInt64{}
+	beforeDelete.UpdatedAt = beforeDelete.CreatedAt
+	if lifecycleEvent.Event.Action == "resource.adopt" {
+		beforeDelete.UpdatedAt = lifecycleOccurred
+	}
+	beforeDelete.ArtifactIdentity = sql.NullString{String: identityAtDelete, Valid: true}
+	afterDelete := beforeDelete
+	afterDelete.Status = ResourceStatusDeleted
+	afterDelete.DeletedAt = projection.DeletedAt
+	afterDelete.UpdatedAt = projection.DeletedAt.Int64
+	beforeBinding, beforeBindingOK := auditStringField(deleteEvent.Event.Before, "binding")
+	beforeVersion, beforeVersionOK := auditIntegerField(deleteEvent.Event.Before, "binding_version")
+	afterBinding, afterBindingOK := auditStringField(deleteEvent.Event.After, "binding")
+	afterVersion, afterVersionOK := auditIntegerField(deleteEvent.Event.After, "binding_version")
+	if !auditExactFields(deleteEvent.Event.Before, "binding", "binding_version", "status") || !auditExactFields(deleteEvent.Event.After, "binding", "binding_version", "status") ||
+		!beforeBindingOK || beforeBinding != hex.EncodeToString(m.resourceProjectionBinding(beforeDelete)) || !afterBindingOK || afterBinding != hex.EncodeToString(m.resourceProjectionBinding(afterDelete)) ||
+		!beforeVersionOK || beforeVersion != resourceBindingVersion || !afterVersionOK || afterVersion != resourceBindingVersion {
+		return ErrAuditIntegrity
+	}
+	return nil
+}
+
+func resourceIdentityAtRestoreEvent(initial string, restores []restoredResourceIdentity, eventID int64) string {
+	identity := initial
+	for _, restore := range restores {
+		if restore.eventID >= eventID {
+			break
+		}
+		identity = restore.newIdentity
+	}
+	return identity
 }
 
 func validateRestoreBinding(binding intake.RestoreArtifactBinding, prepared bool) ([]byte, error) {
@@ -919,7 +1123,7 @@ func (store *intakeStore) restoreRecordTx(ctx context.Context, tx *sql.Tx, stora
 	if err := store.manager.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
 		return intake.RestoreArtifactRecord{}, err
 	}
-	if err := store.manager.verifyResourceArtifactAuthorityTx(ctx, tx, record, true); err != nil {
+	if err := store.manager.verifyResourceArtifactAuthorityTx(ctx, tx, record); err != nil {
 		return intake.RestoreArtifactRecord{}, err
 	}
 	return record, nil
@@ -1110,7 +1314,7 @@ func (m *Manager) verifyCurrentRestoreArtifactsTx(ctx context.Context, tx *sql.T
 		if err := m.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
 			return err
 		}
-		if err := m.verifyResourceArtifactAuthorityTx(ctx, tx, record, false); err != nil {
+		if err := m.verifyResourceArtifactAuthorityTx(ctx, tx, record); err != nil {
 			return err
 		}
 		if _, found, err := currentRestoreCommittedBinding(ctx, m, tx, record); err != nil {
@@ -1394,16 +1598,11 @@ func (store *intakeStore) confirmCommitAuditTx(ctx context.Context, tx *sql.Tx, 
 	if err := tx.QueryRowContext(ctx, `SELECT owner_id, status, deleted_at, created_at, updated_at FROM m2_resources WHERE id = ?`, intakeID).Scan(&resourceOwner, &resourceStatus, &deletedAt, &createdAt, &updatedAt); err != nil || resourceOwner != ownerID || resourceStatus != ResourceStatusActive || deletedAt.Valid || createdAt != uploadOccurredAt || updatedAt != createdAt {
 		return ErrAuditIntegrity
 	}
-	legacyResourceAfter, err := json.Marshal(map[string]interface{}{"owner_id": ownerID, "size": result.Size, "sha256": result.SHA256})
+	projection, err := store.manager.readResourceProjectionTx(ctx, tx, intakeID)
 	if err != nil {
 		return ErrAuditIntegrity
 	}
-	resourceRecord := intake.RestoreArtifactRecord{ResourceID: intakeID, OwnerID: ownerID, StorageKey: result.StorageKey, ArtifactID: artifactID, PriorIdentity: result.ArtifactIdentity, Size: result.Size, SHA256: result.SHA256}
-	resourceAfter, err := json.Marshal(map[string]interface{}{"binding": hex.EncodeToString(store.manager.resourceArtifactBinding(resourceRecord)), "owner_id": ownerID, "size": result.Size, "sha256": result.SHA256})
-	if err != nil {
-		return ErrAuditIntegrity
-	}
-	legacyBoundResourceAfter, err := json.Marshal(map[string]interface{}{"binding": hex.EncodeToString(store.manager.legacyResourceArtifactBinding(resourceRecord)), "owner_id": ownerID, "size": result.Size, "sha256": result.SHA256})
+	resourceAfter, err := json.Marshal(store.manager.resourceCreateAuditState(projection))
 	if err != nil {
 		return ErrAuditIntegrity
 	}
@@ -1418,7 +1617,7 @@ func (store *intakeStore) confirmCommitAuditTx(ctx context.Context, tx *sql.Tx, 
 	var resourceMethod, resourceRequestID, resourceSource string
 	var resourceBeforeJSON, resourceAfterJSON sql.NullString
 	var resourcePreviousHash []byte
-	if err := tx.QueryRowContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, request_id, source_channel, before_json, after_json, previous_hash FROM m1_audit_events WHERE `+resourcePredicate, resourceID).Scan(&resourceEventID, &resourceOccurredAt, &resourceActor, &resourceMethod, &resourceRequestID, &resourceSource, &resourceBeforeJSON, &resourceAfterJSON, &resourcePreviousHash); err != nil || resourceEventID != uploadEventID+1 || resourceOccurredAt != uploadOccurredAt || !resourceActor.Valid || resourceActor.Int64 != ownerID || resourceMethod != uploadMethod || resourceRequestID != uploadRequestID || resourceSource != uploadSource || !resourceBeforeJSON.Valid || resourceBeforeJSON.String != "{}" || !resourceAfterJSON.Valid || resourceAfterJSON.String != string(resourceAfter) && resourceAfterJSON.String != string(legacyBoundResourceAfter) && resourceAfterJSON.String != string(legacyResourceAfter) || subtle.ConstantTimeCompare(resourcePreviousHash, uploadHash) != 1 {
+	if err := tx.QueryRowContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, request_id, source_channel, before_json, after_json, previous_hash FROM m1_audit_events WHERE `+resourcePredicate, resourceID).Scan(&resourceEventID, &resourceOccurredAt, &resourceActor, &resourceMethod, &resourceRequestID, &resourceSource, &resourceBeforeJSON, &resourceAfterJSON, &resourcePreviousHash); err != nil || resourceEventID != uploadEventID+1 || resourceOccurredAt != uploadOccurredAt || !resourceActor.Valid || resourceActor.Int64 != ownerID || resourceMethod != uploadMethod || resourceRequestID != uploadRequestID || resourceSource != uploadSource || !resourceBeforeJSON.Valid || resourceBeforeJSON.String != "{}" || !resourceAfterJSON.Valid || resourceAfterJSON.String != string(resourceAfter) || subtle.ConstantTimeCompare(resourcePreviousHash, uploadHash) != 1 {
 		return ErrAuditIntegrity
 	}
 	resourceRow := tx.QueryRowContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE event_id = ?`, resourceEventID)
@@ -1644,12 +1843,20 @@ func (store *intakeStore) CommitWithAudit(ctx context.Context, result intake.Res
 	if _, err := tx.ExecContext(ctx, `INSERT INTO m2_resources (id, owner_id, status, deleted_at, created_at, updated_at) VALUES (?, ?, 'active', NULL, ?, ?)`, intakeID, validated.UserID, now.UnixMicro(), now.UnixMicro()); err != nil {
 		return 0, intakeAborted(ErrInternal)
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO m2_resource_projection_versions (resource_id, binding_version) VALUES (?, ?)`, intakeID, resourceBindingVersion); err != nil {
+		return 0, intakeAborted(ErrInternal)
+	}
 	metadata := AuditMetadata{RequestID: actor.requestID, Source: actor.source}
 	if err := store.manager.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "upload", TargetID: result.StorageKey, Action: "upload.committed", Result: "success", Reason: "upload_committed", After: map[string]interface{}{"owner_id": validated.UserID, "size": result.Size, "sha256": result.SHA256, "durability": string(result.Durability)}}}); err != nil {
 		return 0, intakeAborted(err)
 	}
-	resourceRecord := intake.RestoreArtifactRecord{ResourceID: intakeID, OwnerID: validated.UserID, StorageKey: result.StorageKey, ArtifactID: artifactID, PriorIdentity: result.ArtifactIdentity, Size: result.Size, SHA256: result.SHA256}
-	if err := store.manager.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "resource", TargetID: strconv.FormatInt(intakeID, 10), Action: "resource.create", Result: "success", Reason: "resource_created", After: map[string]interface{}{"binding": hex.EncodeToString(store.manager.resourceArtifactBinding(resourceRecord)), "owner_id": validated.UserID, "size": result.Size, "sha256": result.SHA256}}}); err != nil {
+	projection := resourceProjection{ResourceID: intakeID, IntakeOwnerID: validated.UserID, OwnerID: validated.UserID, OriginalFilename: filename, ContentType: mime,
+		StorageKey: result.StorageKey, ArtifactID: artifactID, ArtifactIdentity: storedIdentity, ExpectedSize: expected, ReceivedSize: result.Size, SHA256: checksum,
+		IntakeStatus: "staged", ArtifactExpected: 1, Status: ResourceStatusActive, CreatedAt: now.UnixMicro(), UpdatedAt: now.UnixMicro(), BindingVersion: sql.NullInt64{Int64: resourceBindingVersion, Valid: true}}
+	if !validResourceProjection(projection) {
+		return 0, intakeAborted(ErrAuditIntegrity)
+	}
+	if err := store.manager.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "resource", TargetID: strconv.FormatInt(intakeID, 10), Action: "resource.create", Result: "success", Reason: "resource_created", After: store.manager.resourceCreateAuditState(projection)}}); err != nil {
 		return 0, intakeAborted(err)
 	}
 	if err := tx.Commit(); err != nil {

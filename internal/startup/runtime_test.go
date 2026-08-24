@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -84,7 +86,7 @@ func TestBuildPreListenFailuresNeverListen(t *testing.T) {
 		}},
 		{name: "TLS key pair", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
 			*config = validStartupConfig(t, DirectMode)
-			dependencies.LoadKeyPair = func(string, string) (tls.Certificate, error) {
+			dependencies.SecureLoadKeyPair = func(string, string) (tls.Certificate, error) {
 				return tls.Certificate{}, errors.New("certificate secret detail")
 			}
 		}},
@@ -176,13 +178,19 @@ func TestBuildPreListenFailuresNeverListen(t *testing.T) {
 			config.IntakeRoot = filepath.Join(t.TempDir(), "missing")
 		}},
 		{name: "origin policy", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
-			config.ExpectedOrigin = "http://files.example"
+			config.AllowedHosts = []string{"FILES.example"}
 		}},
 		{name: "proxy policy", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
 			config.TrustedProxyCIDRs = []string{"not-a-cidr"}
 		}},
 		{name: "proxy prefix zero", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
 			config.TrustedProxyCIDRs = []string{"0.0.0.0/0"}
+		}},
+		{name: "proxy full without acknowledgement", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
+			config.HTTPAccess = HTTPAccessFull
+		}},
+		{name: "proxy disabled with acknowledgement", prepare: func(t *testing.T, config *Config, dependencies *Dependencies) {
+			config.InsecureHTTPAcknowledged = true
 		}},
 	}
 
@@ -216,6 +224,89 @@ func TestBuildPreListenFailuresNeverListen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBuildDirectDualTLSGateFailsBeforeEitherBind(t *testing.T) {
+	config := validStartupConfig(t, DirectDualMode)
+	dependencies := testDependencies()
+	loadCalls := 0
+	listenCalls := 0
+	dependencies.SecureLoadKeyPair = func(string, string) (tls.Certificate, error) {
+		loadCalls++
+		return tls.Certificate{}, errors.New("dual certificate failure")
+	}
+	dependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return newBlockingListener(), nil
+	}
+	runtime, err := build(context.Background(), config, dependencies, "linux")
+	if runtime != nil || err == nil || loadCalls != 1 || listenCalls != 0 {
+		t.Fatalf("Build() = %v, %v; TLS loads=%d listener calls=%d", runtime, err, loadCalls, listenCalls)
+	}
+}
+
+func TestBuildDirectDualFreshInstallBindsOnlyHTTPSAfterGates(t *testing.T) {
+	config := validStartupConfig(t, DirectDualMode)
+	httpsListener := newBlockingListener()
+	var addresses []string
+	loadCalls := 0
+	dependencies := testDependencies()
+	dependencies.SecureLoadKeyPair = func(certFile, keyFile string) (tls.Certificate, error) {
+		loadCalls++
+		if certFile != config.TLSCertFile || keyFile != config.TLSKeyFile {
+			t.Fatalf("SecureLoadKeyPair(%q, %q)", certFile, keyFile)
+		}
+		return tls.Certificate{Certificate: [][]byte{{1}}}, nil
+	}
+	dependencies.Listen = func(network, address string) (net.Listener, error) {
+		if network != "tcp" {
+			t.Fatalf("network = %q", network)
+		}
+		addresses = append(addresses, address)
+		return httpsListener, nil
+	}
+	runtime, err := build(context.Background(), config, dependencies, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	if loadCalls != 1 || !reflect.DeepEqual(addresses, []string{config.HTTPSAddress}) {
+		t.Fatalf("TLS loads/listen addresses = %d/%v", loadCalls, addresses)
+	}
+	if len(runtime.endpoints) != 1 || runtime.HTTPServer != nil || runtime.HTTPSServer == nil || runtime.Server != runtime.HTTPSServer {
+		t.Fatalf("dual servers = endpoints %d HTTP=%p HTTPS=%p compatibility=%p", len(runtime.endpoints), runtime.HTTPServer, runtime.HTTPSServer, runtime.Server)
+	}
+	if runtime.HTTPSServer.TLSConfig == nil || runtime.httpListener == nil || runtime.httpListener.EffectiveState() != authn.HTTPListenerDisabled {
+		t.Fatal("fresh dual transport did not retain HTTPS with cleartext HTTP disabled")
+	}
+	assertServerConfig(t, runtime.HTTPSServer)
+}
+
+func TestBuildDirectDualEnabledHTTPBindFailureClosesHTTPSWithoutServing(t *testing.T) {
+	config := validStartupConfig(t, DirectDualMode)
+	dependencies := testDependencies()
+	enableInstalledDualHTTP(t, config, dependencies)
+	config.BootstrapSecret = nil
+	first := newBlockingListener()
+	calls := 0
+	var addresses []string
+	dependencies.Listen = func(_ string, address string) (net.Listener, error) {
+		calls++
+		addresses = append(addresses, address)
+		if calls == 1 {
+			return first, nil
+		}
+		return nil, errors.New("second bind failed")
+	}
+	runtime, err := build(context.Background(), config, dependencies, "linux")
+	if runtime != nil || err == nil || calls != 2 || first.CloseCount() != 1 || !reflect.DeepEqual(addresses, []string{config.HTTPSAddress, config.HTTPAddress}) {
+		t.Fatalf("Build() = %v, %v; calls=%d first closes=%d", runtime, err, calls, first.CloseCount())
+	}
+	select {
+	case <-first.accepted:
+		t.Fatal("first listener began serving before second bind succeeded")
+	default:
 	}
 }
 
@@ -365,8 +456,214 @@ func TestBuildUpgradesAuthenticatedV1Installation(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil || migrations != int64(len(migrate.Catalog())) {
 		t.Fatalf("migration rows = %d, %v; want %d", migrations, err, len(migrate.Catalog()))
 	}
-	if !sqliteColumnExists(t, db, "m1_upload_intakes", "artifact_expected") || !startupTableExists(t, db, "m2_resources") || !startupTableExists(t, db, "m2_resource_shares") {
+	if !sqliteColumnExists(t, db, "m1_upload_intakes", "artifact_expected") || !startupTableExists(t, db, "m2_resources") || !startupTableExists(t, db, "m2_resource_shares") || !startupTableExists(t, db, "m2_resource_projection_versions") {
 		t.Fatal("authenticated v1 installation was not fully upgraded")
+	}
+}
+
+func TestResourceAuthorityOperatorFlowNeverListensAndAllowsStartup(t *testing.T) {
+	config := validStartupConfig(t, ProxyMode)
+	dependencies := testDependencies()
+	db := createInstalledCurrentDatabase(t, config, dependencies)
+	hasher, err := password.New(password.Options{Rand: rand.Reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := authn.New(authn.Options{
+		DB: db, Dialect: migrate.SQLite, Clock: dependencies.Clock, Random: rand.Reader, PasswordHasher: hasher,
+		Keys: config.Keys, ShareHMACKey: config.ShareHMACKey, SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := authn.AuditMetadata{RequestID: "resource-authority-startup-test", Source: authn.SourceWeb}
+	preauth, err := manager.BeginLogin(context.Background(), audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := manager.Login(context.Background(), authn.LoginRequest{Username: "admin", Password: []byte("correct horse battery staple"), PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: audit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := manager.BindActor(context.Background(), session.Session.Actor, audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := intake.New(config.IntakeRoot, manager.IntakeStore(), sufficientTestCapacity(), manager.IntakeAudit(), rand.Reader, intake.Options{MaxFileSize: config.MaxUploadBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("startup Resource authority transition")
+	size := int64(len(payload))
+	upload, err := service.Upload(context.Background(), intake.Request{Principal: bound, OriginalFilename: "authority.bin", DeclaredMIME: "application/octet-stream", ExpectedSize: &size, Payload: bytes.NewReader(payload)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rewriteStartupResourceCreateAsV4(t, db, config, upload)
+	if _, err := db.Exec(`DROP TABLE m2_resource_projection_versions`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE m1_http_listener_control`); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := db.Exec(`DELETE FROM schema_migrations WHERE version IN (5, 6)`); err != nil {
+		t.Fatal(err)
+	} else if changed, err := result.RowsAffected(); err != nil || changed != 2 {
+		t.Fatalf("deleted v5/v6 ledger rows = %d, %v", changed, err)
+	}
+	var auditCount int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events`).Scan(&auditCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate.VerifyCatalogPrefixSchema(context.Background(), db, migrate.SQLite, 4); err != nil {
+		t.Fatalf("VerifyCatalogPrefixSchema(v4 fixture) error = %v", err)
+	}
+	maintenance, err := authn.NewMaintenance(authn.MaintenanceOptions{DB: db, Dialect: migrate.SQLite, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey, SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain(v4 fixture) error = %v", err)
+	}
+	if err := maintenance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	config.BootstrapSecret = nil
+	listenCalls := 0
+	operatorDependencies := testDependencies()
+	operatorDependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return nil, errors.New("operator must not listen")
+	}
+	var output bytes.Buffer
+	operatorDependencies.Output = &output
+	if err := runResourceAuthorityTransition(context.Background(), config, operatorDependencies, "linux", ""); err != nil {
+		t.Fatalf("runResourceAuthorityTransition(inspect) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	digest := strings.TrimSpace(output.String())
+	if len(digest) != sha256.Size*2 || strings.ToLower(digest) != digest {
+		t.Fatalf("inspection digest = %q", digest)
+	}
+	output.Reset()
+	if err := runResourceAuthorityTransition(context.Background(), config, operatorDependencies, "linux", ""); err != nil || strings.TrimSpace(output.String()) != digest {
+		t.Fatalf("second inspection = %q, %v; want %q", strings.TrimSpace(output.String()), err, digest)
+	}
+	if listenCalls != 0 {
+		t.Fatalf("operator listener calls = %d, want 0", listenCalls)
+	}
+	if err := runResourceAuthorityTransition(context.Background(), config, operatorDependencies, "linux", strings.Repeat("0", sha256.Size*2)); !errors.Is(err, authn.ErrInvalidInput) {
+		t.Fatalf("runResourceAuthorityTransition(wrong digest) error = %v, want ErrInvalidInput", err)
+	}
+
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET original_filename = 'changed-after-inspection.bin' WHERE id = ?`, upload.ResourceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := runResourceAuthorityTransition(context.Background(), config, operatorDependencies, "linux", digest); !errors.Is(err, authn.ErrInvalidInput) {
+		t.Fatalf("runResourceAuthorityTransition(changed inventory) error = %v, want ErrInvalidInput", err)
+	}
+
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	var migrations, audits, markerTables int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events`).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'm2_resource_projection_versions'`).Scan(&markerTables); err != nil {
+		t.Fatal(err)
+	}
+	if migrations != 4 || audits != auditCount || markerTables != 0 {
+		t.Fatalf("rejected operator attempts changed ledger=%d audits=%d marker tables=%d", migrations, audits-auditCount, markerTables)
+	}
+	if _, err := db.Exec(`UPDATE m1_upload_intakes SET original_filename = 'authority.bin' WHERE id = ?`, upload.ResourceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := runResourceAuthorityTransition(context.Background(), config, operatorDependencies, "linux", digest); err != nil {
+		t.Fatalf("runResourceAuthorityTransition(apply) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	if err := runResourceAuthorityTransition(context.Background(), config, operatorDependencies, "linux", digest); !errors.Is(err, migrate.ErrResourceAuthorityTransitionComplete) {
+		t.Fatalf("runResourceAuthorityTransition(repeat) error = %v, want complete", err)
+	}
+	if listenCalls != 0 {
+		t.Fatalf("operator listener calls = %d, want 0", listenCalls)
+	}
+
+	startupDependencies := testDependencies()
+	startupListenCalls := 0
+	startupDependencies.Listen = func(string, string) (net.Listener, error) {
+		startupListenCalls++
+		return newBlockingListener(), nil
+	}
+	runtime, err := build(context.Background(), config, startupDependencies, "linux")
+	if err != nil {
+		t.Fatalf("Build(after Resource transition) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	if startupListenCalls != 1 {
+		_ = runtime.Close()
+		t.Fatalf("normal startup listener calls = %d, want 1", startupListenCalls)
+	}
+	if err := runtime.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rewriteStartupResourceCreateAsV4(t *testing.T, db *sql.DB, config Config, upload intake.Result) {
+	t.Helper()
+	var ownerID, eventID, occurredAt int64
+	var artifactID, authMethod, targetType, targetID, action, result, reason, requestID, source string
+	var beforeJSON, previousHash []byte
+	if err := db.QueryRow(`SELECT user_id, artifact_id FROM m1_upload_intakes WHERE id = ?`, upload.ResourceID).Scan(&ownerID, &artifactID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT event_id, occurred_at, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, previous_hash FROM m1_audit_events WHERE target_type = 'resource' AND target_id = ? AND action = 'resource.create'`, fmt.Sprint(upload.ResourceID)).Scan(
+		&eventID, &occurredAt, &authMethod, &targetType, &targetID, &action, &result, &reason, &requestID, &source, &beforeJSON, &previousHash); err != nil {
+		t.Fatal(err)
+	}
+	var headID int64
+	if err := db.QueryRow(`SELECT last_event_id FROM m1_audit_head WHERE id = 1`).Scan(&headID); err != nil || headID != eventID {
+		t.Fatalf("resource.create event/head = %d/%d, %v", eventID, headID, err)
+	}
+	binding := startupLegacyHMAC(config.Keys.Audit, "resource-artifact-v2", startupLegacyInt64(upload.ResourceID), startupLegacyInt64(ownerID), []byte(upload.StorageKey), []byte(artifactID), []byte(upload.ArtifactIdentity), startupLegacyInt64(upload.Size), []byte(upload.SHA256))
+	afterJSON, err := json.Marshal(map[string]interface{}{"binding": hex.EncodeToString(binding), "owner_id": ownerID, "sha256": upload.SHA256, "size": upload.Size})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := json.Marshal(startupLegacyAuditEvent{
+		EventID: eventID, OccurredAt: occurredAt, ActorUserID: &ownerID, AuthMethod: authMethod, TargetType: targetType, TargetID: targetID,
+		Action: action, Result: result, Reason: reason, RequestID: requestID, Source: source, Before: json.RawMessage(beforeJSON), After: json.RawMessage(afterJSON),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventHash := startupLegacyHMAC(config.Keys.Audit, "audit-event", previousHash, canonical)
+	anchor := startupLegacyHMAC(config.Keys.Audit, "audit-head-anchor", startupLegacyInt64(1), startupLegacyInt64(eventID), eventHash)
+	if result, err := db.Exec(`UPDATE m1_audit_events SET after_json = ?, event_hash = ? WHERE event_id = ?`, afterJSON, eventHash, eventID); err != nil {
+		t.Fatal(err)
+	} else if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		t.Fatalf("rewritten resource.create rows = %d, %v", changed, err)
+	}
+	if result, err := db.Exec(`UPDATE m1_audit_head SET last_event_hash = ?, anchor_hmac = ? WHERE id = 1 AND last_event_id = ?`, eventHash, anchor, eventID); err != nil {
+		t.Fatal(err)
+	} else if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		t.Fatalf("rewritten audit head rows = %d, %v", changed, err)
 	}
 }
 
@@ -885,12 +1182,12 @@ func TestLegacySealOperatorNeverListensAndRejectsModernInstallation(t *testing.T
 	config.BootstrapSecret = nil
 	listenCalls := 0
 	operatorDependencies := testDependencies()
-	operatorDependencies.Input = strings.NewReader("new recovery administrator password\n")
+	operatorDependencies.ReadHiddenPassword = func() ([]byte, error) { return []byte("new recovery administrator password"), nil }
 	operatorDependencies.Listen = func(string, string) (net.Listener, error) {
 		listenCalls++
 		return nil, errors.New("operator must not listen")
 	}
-	err := runLegacySeal(context.Background(), config, operatorDependencies, "linux", "admin")
+	err := runLegacySeal(context.Background(), config, operatorDependencies, "linux", "admin", "")
 	var startupErr *StartupError
 	if !errors.As(err, &startupErr) || startupErr.Stage != "seal legacy authority" || !errors.Is(err, authn.ErrAuditIntegrity) || listenCalls != 0 {
 		t.Fatalf("runLegacySeal(modern database) error = %v (cause %v), stage=%v, listener calls=%d", err, errors.Unwrap(err), startupErr, listenCalls)
@@ -913,7 +1210,7 @@ func TestLegacySealOperatorExactRouteSealsWithoutListening(t *testing.T) {
 	createMinimalLegacyDatabase(t, config)
 	listenCalls := 0
 	dependencies := testDependencies()
-	dependencies.Input = strings.NewReader("new recovery administrator password\n")
+	dependencies.ReadHiddenPassword = func() ([]byte, error) { return []byte("new recovery administrator password"), nil }
 	dependencies.Listen = func(string, string) (net.Listener, error) {
 		listenCalls++
 		return nil, errors.New("operator must not listen")
@@ -952,31 +1249,6 @@ func TestLegacySealOperatorExactRouteSealsWithoutListening(t *testing.T) {
 	}
 	if _, err := manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("VerifyAuditChain(sealed startup route) error = %v", err)
-	}
-}
-
-func TestReadOperatorPasswordUsesOneBoundedStdinLine(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  string
-		err   bool
-	}{
-		{name: "line feed", input: "recovery password\n", want: "recovery password"},
-		{name: "CRLF", input: "recovery password\r\n", want: "recovery password"},
-		{name: "EOF", input: "recovery password", want: "recovery password"},
-		{name: "empty", input: "\n", err: true},
-		{name: "embedded carriage return", input: "recovery\rpassword\n", err: true},
-		{name: "too long", input: strings.Repeat("x", password.MaxPasswordLength+1), err: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			value, err := readOperatorPassword(strings.NewReader(test.input))
-			defer eraseBytes(value)
-			if (err != nil) != test.err || !test.err && string(value) != test.want {
-				t.Fatalf("readOperatorPassword() = %q, %v", value, err)
-			}
-		})
 	}
 }
 
@@ -1149,7 +1421,7 @@ func TestBuildDirectModePreloadsTLSAndTrustsNoProxy(t *testing.T) {
 	config := validStartupConfig(t, DirectMode)
 	loaded := tls.Certificate{Certificate: [][]byte{{1, 2, 3}}}
 	dependencies := testDependencies()
-	dependencies.LoadKeyPair = func(certFile, keyFile string) (tls.Certificate, error) {
+	dependencies.SecureLoadKeyPair = func(certFile, keyFile string) (tls.Certificate, error) {
 		if certFile != config.TLSCertFile || keyFile != config.TLSKeyFile {
 			t.Fatalf("LoadKeyPair(%q, %q)", certFile, keyFile)
 		}
@@ -1192,18 +1464,69 @@ func TestBuildDirectModePreloadsTLSAndTrustsNoProxy(t *testing.T) {
 	}
 }
 
+func TestBuildDirectHTTPDoesNotLoadTLSAndServesFullHTTP(t *testing.T) {
+	config := validStartupConfig(t, DirectHTTPMode)
+	dependencies := testDependencies()
+	loadCalls := 0
+	dependencies.SecureLoadKeyPair = func(string, string) (tls.Certificate, error) {
+		loadCalls++
+		return tls.Certificate{}, errors.New("must not load TLS")
+	}
+	listener := newBlockingListener()
+	dependencies.Listen = func(string, string) (net.Listener, error) { return listener, nil }
+	runtime, err := build(context.Background(), config, dependencies, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	if loadCalls != 0 || runtime.Server.TLSConfig != nil || runtime.serveTLS {
+		t.Fatalf("direct HTTP TLS state = calls %d config %#v serveTLS %v", loadCalls, runtime.Server.TLSConfig, runtime.serveTLS)
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://files.example/", nil)
+	r.RemoteAddr = "198.51.100.10:4444"
+	result := httptest.NewRecorder()
+	runtime.Server.Handler.ServeHTTP(result, r)
+	if result.Code != http.StatusOK || result.Header().Get("X-GFP-Insecure-Transport") != "true" || result.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatalf("direct HTTP response = %d insecure=%q HSTS=%q", result.Code, result.Header().Get("X-GFP-Insecure-Transport"), result.Header().Get("Strict-Transport-Security"))
+	}
+}
+
+func TestBuildDirectDualDisablesHSTSOnHTTPAndHTTPS(t *testing.T) {
+	runtime := buildTestRuntime(t, DirectDualMode)
+	tests := []struct {
+		name         string
+		target       string
+		wantStatus   int
+		wantInsecure string
+	}{
+		{name: "HTTP normal", target: "http://files.example/", wantStatus: http.StatusOK, wantInsecure: "true"},
+		{name: "HTTPS normal", target: "https://files.example/", wantStatus: http.StatusOK},
+		{name: "HTTPS error", target: "https://files.example/not-a-route", wantStatus: http.StatusNotFound},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, test.target, nil)
+			request.RemoteAddr = "198.51.100.10:4444"
+			request.Header.Set("X-Forwarded-Proto", "https")
+			response := httptest.NewRecorder()
+			runtime.Server.Handler.ServeHTTP(response, request)
+			if response.Code != test.wantStatus || response.Header().Get("X-GFP-Insecure-Transport") != test.wantInsecure || response.Header().Get("Strict-Transport-Security") != "" {
+				t.Fatalf("response = %d insecure=%q HSTS=%q", response.Code, response.Header().Get("X-GFP-Insecure-Transport"), response.Header().Get("Strict-Transport-Security"))
+			}
+		})
+	}
+}
+
 func TestRuntimeServeGracefulCancellation(t *testing.T) {
-	for _, mode := range []Mode{ProxyMode, DirectMode} {
+	for _, mode := range []Mode{ProxyMode, DirectMode, DirectHTTPMode, DirectDualMode} {
 		t.Run(string(mode), func(t *testing.T) {
 			runtime := buildTestRuntime(t, mode)
-			listener := runtime.listener.Listener.(*blockingListener)
+			listeners := runtimeBlockingListeners(t, runtime)
 			ctx, cancel := context.WithCancel(context.Background())
 			result := make(chan error, 1)
 			go func() { result <- runtime.Serve(ctx) }()
-			select {
-			case <-listener.accepted:
-			case <-time.After(5 * time.Second):
-				t.Fatal("server did not begin accepting")
+			for _, listener := range listeners {
+				waitForStartupSignal(t, listener.accepted, "server did not begin accepting")
 			}
 			cancel()
 			select {
@@ -1214,16 +1537,330 @@ func TestRuntimeServeGracefulCancellation(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("Serve() did not stop after cancellation")
 			}
-			if listener.CloseCount() != 1 {
-				t.Fatalf("listener close count = %d, want 1", listener.CloseCount())
+			for _, listener := range listeners {
+				if listener.CloseCount() != 1 {
+					t.Fatalf("listener close count = %d, want 1", listener.CloseCount())
+				}
 			}
 			if err := runtime.db.Ping(); err == nil {
 				t.Fatal("database remains open after Serve")
 			}
-			if err := runtime.Close(); err != nil || listener.CloseCount() != 1 {
-				t.Fatalf("second close = %v, listener closes %d", err, listener.CloseCount())
+			if err := runtime.Close(); err != nil {
+				t.Fatalf("second close = %v", err)
 			}
 		})
+	}
+}
+
+func TestRuntimeDirectDualServerFailureStopsPeerAndClosesSharedResources(t *testing.T) {
+	runtime := buildTestRuntime(t, DirectDualMode)
+	listeners := runtimeBlockingListeners(t, runtime)
+	transition, err := runtime.httpListener.Prepare(context.Background(), authn.HTTPListenerEnabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := transition.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	httpListener := runtimeHTTPBlockingListener(t, runtime)
+	result := make(chan error, 1)
+	go func() { result <- runtime.Serve(context.Background()) }()
+	for _, listener := range listeners {
+		waitForStartupSignal(t, listener.accepted, "dual server did not begin accepting")
+	}
+	waitForStartupSignal(t, httpListener.accepted, "HTTP server did not begin accepting")
+	serveFailure := errors.New("HTTP listener failure")
+	httpListener.Fail(serveFailure)
+	select {
+	case err := <-result:
+		if !errors.Is(err, serveFailure) {
+			t.Fatalf("Serve() error = %v, want listener failure", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTPS peer did not stop after HTTP server failure")
+	}
+	for _, listener := range listeners {
+		if listener.CloseCount() != 1 {
+			t.Fatalf("listener close count = %d, want 1", listener.CloseCount())
+		}
+	}
+	if httpListener.CloseCount() != 1 {
+		t.Fatalf("HTTP listener close count = %d, want 1", httpListener.CloseCount())
+	}
+	if err := runtime.db.Ping(); err == nil {
+		t.Fatal("database remains open after server failure")
+	}
+}
+
+func TestRuntimeStaticListenerUnexpectedClosedFailureIsNotNormalized(t *testing.T) {
+	for _, mode := range []Mode{DirectHTTPSMode, DirectDualMode} {
+		t.Run(string(mode), func(t *testing.T) {
+			runtime := buildTestRuntime(t, mode)
+			listener := runtimeBlockingListeners(t, runtime)[0]
+			result := make(chan error, 1)
+			go func() { result <- runtime.Serve(context.Background()) }()
+			waitForStartupSignal(t, listener.accepted, "static listener did not begin accepting")
+			listener.Fail(net.ErrClosed)
+			select {
+			case err := <-result:
+				if !errors.Is(err, net.ErrClosed) {
+					t.Fatalf("Serve() error = %v, want net.ErrClosed", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Runtime did not fail-stop after static listener closed")
+			}
+			if listener.CloseCount() != 1 {
+				t.Fatalf("listener close count = %d, want 1", listener.CloseCount())
+			}
+			if err := runtime.db.Ping(); err == nil {
+				t.Fatal("database remains open after static listener failure")
+			}
+		})
+	}
+}
+
+func TestRuntimeDirectDualControlledDisableKeepsHTTPSAndAllowsNewGeneration(t *testing.T) {
+	runtime := buildTestRuntime(t, DirectDualMode)
+	httpsListener := runtimeBlockingListeners(t, runtime)[0]
+	firstTransition, err := runtime.httpListener.Prepare(context.Background(), authn.HTTPListenerEnabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := firstTransition.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	firstHTTP := runtimeHTTPBlockingListener(t, runtime)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serveResult := make(chan error, 1)
+	go func() { serveResult <- runtime.Serve(ctx) }()
+	waitForStartupSignal(t, httpsListener.accepted, "HTTPS server did not begin accepting")
+	waitForStartupSignal(t, firstHTTP.accepted, "first HTTP generation did not begin accepting")
+
+	disable, err := runtime.httpListener.Prepare(context.Background(), authn.HTTPListenerDisabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := disable.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.httpListener.EffectiveState() != authn.HTTPListenerDisabled || firstHTTP.CloseCount() != 1 {
+		t.Fatalf("disabled listener state/close count = %q/%d", runtime.httpListener.EffectiveState(), firstHTTP.CloseCount())
+	}
+	select {
+	case err := <-serveResult:
+		t.Fatalf("controlled HTTP disable stopped HTTPS runtime: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if httpsListener.CloseCount() != 0 {
+		t.Fatalf("HTTPS listener closed during HTTP disable: %d", httpsListener.CloseCount())
+	}
+
+	enable, err := runtime.httpListener.Prepare(context.Background(), authn.HTTPListenerEnabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondHTTP := preparedHTTPBlockingListener(t, enable)
+	if secondHTTP == firstHTTP {
+		t.Fatal("HTTP re-enable reused a stopped generation")
+	}
+	if err := enable.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	waitForStartupSignal(t, secondHTTP.accepted, "second HTTP generation did not begin accepting")
+	cancel()
+	select {
+	case err := <-serveResult:
+		if err != nil {
+			t.Fatalf("Serve() cancellation error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve() did not stop after cancellation")
+	}
+}
+
+func TestDynamicHTTPListenerAbortReleasesPreparedBind(t *testing.T) {
+	bound := newBlockingListener()
+	controller := newDynamicHTTPListener("tcp", "127.0.0.1:3000", func(network, address string) (net.Listener, error) {
+		if network != "tcp" || address != "127.0.0.1:3000" {
+			t.Fatalf("Listen(%q, %q)", network, address)
+		}
+		return bound, nil
+	})
+	controller.setServerFactory(func() *http.Server { return newHTTPServer("127.0.0.1:3000", http.NotFoundHandler()) })
+	transition, err := controller.Prepare(context.Background(), authn.HTTPListenerEnabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if controller.EffectiveState() != authn.HTTPListenerDisabled || bound.CloseCount() != 0 {
+		t.Fatal("prepared listener became effective before commit")
+	}
+	transition.Abort()
+	if controller.EffectiveState() != authn.HTTPListenerDisabled || bound.CloseCount() != 1 {
+		t.Fatalf("aborted listener state/close count = %q/%d", controller.EffectiveState(), bound.CloseCount())
+	}
+	if err := transition.Commit(); !errors.Is(err, errHTTPListenerTransition) {
+		t.Fatalf("Commit() after Abort error = %v, want errHTTPListenerTransition", err)
+	}
+}
+
+func TestDynamicHTTPListenerConcurrentPrepareHasSingleReservation(t *testing.T) {
+	bound := newBlockingListener()
+	listenEntered := make(chan struct{})
+	releaseListen := make(chan struct{})
+	controller := newDynamicHTTPListener("tcp", "127.0.0.1:3000", func(string, string) (net.Listener, error) {
+		close(listenEntered)
+		<-releaseListen
+		return bound, nil
+	})
+	controller.setServerFactory(func() *http.Server { return newHTTPServer("127.0.0.1:3000", http.NotFoundHandler()) })
+	type prepareResult struct {
+		transition interface {
+			Commit() error
+			Abort()
+		}
+		err error
+	}
+	firstResult := make(chan prepareResult, 1)
+	go func() {
+		transition, err := controller.Prepare(context.Background(), authn.HTTPListenerEnabled)
+		firstResult <- prepareResult{transition: transition, err: err}
+	}()
+	waitForStartupSignal(t, listenEntered, "first Prepare did not begin binding")
+	if transition, err := controller.Prepare(context.Background(), authn.HTTPListenerEnabled); transition != nil || !errors.Is(err, errHTTPListenerTransition) {
+		t.Fatalf("concurrent Prepare() = %T, %v; want one rejected reservation", transition, err)
+	}
+	close(releaseListen)
+	first := <-firstResult
+	if first.err != nil || first.transition == nil {
+		t.Fatalf("first Prepare() = %T, %v", first.transition, first.err)
+	}
+	first.transition.Abort()
+	if bound.CloseCount() != 1 {
+		t.Fatalf("reserved listener close count = %d, want 1", bound.CloseCount())
+	}
+}
+
+func TestDynamicHTTPListenerBindFailureRollsBackReservation(t *testing.T) {
+	wantErr := errors.New("bind failed")
+	bound := newBlockingListener()
+	calls := 0
+	controller := newDynamicHTTPListener("tcp", "127.0.0.1:3000", func(string, string) (net.Listener, error) {
+		calls++
+		if calls == 1 {
+			return nil, wantErr
+		}
+		return bound, nil
+	})
+	controller.setServerFactory(func() *http.Server { return newHTTPServer("127.0.0.1:3000", http.NotFoundHandler()) })
+	if transition, err := controller.Prepare(context.Background(), authn.HTTPListenerEnabled); transition != nil || !errors.Is(err, wantErr) {
+		t.Fatalf("first Prepare() = %T, %v", transition, err)
+	}
+	transition, err := controller.Prepare(context.Background(), authn.HTTPListenerEnabled)
+	if err != nil {
+		t.Fatalf("Prepare() after bind failure error = %v", err)
+	}
+	transition.Abort()
+	if calls != 2 || bound.CloseCount() != 1 {
+		t.Fatalf("retry calls/close count = %d/%d", calls, bound.CloseCount())
+	}
+}
+
+func TestDynamicHTTPListenerRealFailureRemainsFatalDuringStop(t *testing.T) {
+	generation := &dynamicHTTPGeneration{done: make(chan struct{})}
+	generation.requestStop()
+	wantErr := errors.New("accept failed")
+	if unexpected := generation.complete(wantErr); !unexpected {
+		t.Fatal("real Serve failure was classified as a controlled stop")
+	}
+}
+
+func TestDynamicHTTPListenerUnexpectedExitRetainsGenerationUntilShutdown(t *testing.T) {
+	bound := newBlockingListener()
+	controller := newDynamicHTTPListener("tcp", "127.0.0.1:3000", func(string, string) (net.Listener, error) {
+		return bound, nil
+	})
+	controller.setServerFactory(func() *http.Server { return newHTTPServer("127.0.0.1:3000", http.NotFoundHandler()) })
+	transition, err := controller.Prepare(context.Background(), authn.HTTPListenerEnabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := transition.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitForStartupSignal(t, bound.accepted, "HTTP listener did not begin accepting")
+	wantErr := errors.New("unexpected accept failure")
+	bound.Fail(wantErr)
+	select {
+	case err := <-controller.Failures():
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("failure = %v, want %v", err, wantErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTP listener failure was not reported")
+	}
+	controller.mu.Lock()
+	retained := controller.current != nil
+	controller.mu.Unlock()
+	if !retained {
+		t.Fatal("failed generation was released before process shutdown")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := controller.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	controller.mu.Lock()
+	retained = controller.current != nil
+	controller.mu.Unlock()
+	if retained || bound.CloseCount() != 1 {
+		t.Fatalf("shutdown retained generation/close count = %v/%d", retained, bound.CloseCount())
+	}
+}
+
+func TestBuildDirectDualRestoresDurableEnabledHTTPAfterRestart(t *testing.T) {
+	config := validStartupConfig(t, DirectDualMode)
+	dependencies := testDependencies()
+	enableInstalledDualHTTP(t, config, dependencies)
+	config.BootstrapSecret = nil
+	httpsListener, httpListener := newBlockingListener(), newBlockingListener()
+	var addresses []string
+	dependencies.Listen = func(_ string, address string) (net.Listener, error) {
+		addresses = append(addresses, address)
+		switch address {
+		case config.HTTPSAddress:
+			return httpsListener, nil
+		case config.HTTPAddress:
+			return httpListener, nil
+		default:
+			t.Fatalf("unexpected listener address %q", address)
+			return nil, nil
+		}
+	}
+	runtime, err := build(context.Background(), config, dependencies, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(addresses, []string{config.HTTPSAddress, config.HTTPAddress}) || runtime.HTTPServer != nil || runtime.HTTPSServer == nil || runtime.httpListener.EffectiveState() != authn.HTTPListenerEnabled {
+		_ = runtime.Close()
+		t.Fatalf("restart addresses/servers/state = %v %p/%p %q", addresses, runtime.HTTPServer, runtime.HTTPSServer, runtime.httpListener.EffectiveState())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() { result <- runtime.Serve(ctx) }()
+	waitForStartupSignal(t, httpsListener.accepted, "restarted HTTPS listener did not serve")
+	waitForStartupSignal(t, httpListener.accepted, "restarted HTTP listener did not serve")
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("Serve() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("restarted dual runtime did not stop")
 	}
 }
 
@@ -1373,7 +2010,9 @@ func validStartupConfig(t *testing.T, mode Mode) Config {
 		DatabaseDialect: migrate.SQLite,
 		DatabaseSource:  filepath.Join(t.TempDir(), "startup.db"),
 		IntakeRoot:      root,
-		ExpectedOrigin:  "https://files.example",
+		HostPolicy:      httpsecurity.HostPolicyAllowlist,
+		AllowedHosts:    []string{"files.example"},
+		HTTPAccess:      HTTPAccessDisabled,
 		Keys:            testKeys(),
 		ShareHMACKey:    bytes.Repeat([]byte{0x66}, 32),
 		BootstrapSecret: bytes.Repeat([]byte{0x55}, 32),
@@ -1382,10 +2021,21 @@ func validStartupConfig(t *testing.T, mode Mode) Config {
 		SessionAbsolute: authn.SessionAbsoluteLifetime,
 	}
 	if mode == DirectMode {
-		config.TLSCertFile = "server.crt"
-		config.TLSKeyFile = "server.key"
-	} else {
+		config.TLSCertFile = filepath.Join(t.TempDir(), "server.crt")
+		config.TLSKeyFile = filepath.Join(t.TempDir(), "server.key")
+	} else if mode == ProxyMode {
 		config.TrustedProxyCIDRs = []string{"127.0.0.0/8"}
+	} else if mode == DirectHTTPMode {
+		config.HTTPAccess = HTTPAccessFull
+		config.InsecureHTTPAcknowledged = true
+	} else if mode == DirectDualMode {
+		config.Address = ""
+		config.HTTPAddress = "127.0.0.1:3000"
+		config.HTTPSAddress = "127.0.0.1:3443"
+		config.TLSCertFile = filepath.Join(t.TempDir(), "server.crt")
+		config.TLSKeyFile = filepath.Join(t.TempDir(), "server.key")
+		config.HTTPAccess = HTTPAccessFull
+		config.InsecureHTTPAcknowledged = true
 	}
 	return config
 }
@@ -1393,13 +2043,17 @@ func validStartupConfig(t *testing.T, mode Mode) Config {
 func testDependencies() Dependencies {
 	return Dependencies{
 		Random: bytes.NewReader(bytes.Repeat([]byte{0x7a}, 1<<20)),
-		Input:  strings.NewReader("correct horse battery staple\n"),
 		Clock: func() time.Time {
 			return time.Date(2026, 7, 26, 12, 0, 0, 123456000, time.UTC)
 		},
 		Listen: func(string, string) (net.Listener, error) { return newBlockingListener(), nil },
-		LoadKeyPair: func(string, string) (tls.Certificate, error) {
+		SecureLoadKeyPair: func(string, string) (tls.Certificate, error) {
 			return tls.Certificate{Certificate: [][]byte{{1}}}, nil
+		},
+		ReadHiddenPassword: func() ([]byte, error) { return []byte("correct horse battery staple"), nil },
+		AcquireDoctorLease: func(context.Context, Config) (io.Closer, error) { return noDoctorLease{}, nil },
+		OpenDoctorDatabase: func(ctx context.Context, config Config) (*sql.DB, error) {
+			return OpenDatabase(ctx, config.DatabaseDialect, config.DatabaseSource, config.MySQLCAFile)
 		},
 	}
 }
@@ -1431,9 +2085,8 @@ func startupAuthorityKeyMutations() []startupAuthorityKeyMutation {
 func buildTestRuntime(t *testing.T, mode Mode) *Runtime {
 	t.Helper()
 	config := validStartupConfig(t, mode)
-	listener := newBlockingListener()
 	dependencies := testDependencies()
-	dependencies.Listen = func(string, string) (net.Listener, error) { return listener, nil }
+	dependencies.Listen = func(string, string) (net.Listener, error) { return newBlockingListener(), nil }
 	runtime, err := build(context.Background(), config, dependencies, "linux")
 	if err != nil {
 		t.Fatal(err)
@@ -1442,11 +2095,113 @@ func buildTestRuntime(t *testing.T, mode Mode) *Runtime {
 	return runtime
 }
 
+func enableInstalledDualHTTP(t *testing.T, config Config, dependencies Dependencies) {
+	t.Helper()
+	db := migratedDatabase(t, config.DatabaseSource)
+	hasher, err := password.New(password.Options{Rand: rand.Reader})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	manager, err := authn.New(authn.Options{
+		DB: db, Dialect: migrate.SQLite, Clock: dependencies.Clock, Random: rand.Reader, PasswordHasher: hasher,
+		Keys: config.Keys, ShareHMACKey: config.ShareHMACKey, BootstrapSecret: append([]byte(nil), config.BootstrapSecret...),
+		SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+		OperatorHTTPListener: &authn.OperatorHTTPListenerConfig{Network: config.Network, Address: config.HTTPAddress},
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := manager.EnsureInstallState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	audit := authn.AuditMetadata{RequestID: "0123456789abcdef0123456789abcdef", Source: authn.SourceWeb}
+	if _, err := manager.BootstrapNetwork(ctx, authn.BootstrapNetworkRequest{
+		BootstrapRequest: authn.BootstrapRequest{Username: "admin", Password: []byte("correct horse battery staple"), Audit: audit},
+		Secret:           append([]byte(nil), config.BootstrapSecret...),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preauth, err := manager.BeginLogin(ctx, audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := manager.Login(ctx, authn.LoginRequest{
+		Username: "admin", Password: []byte("correct horse battery staple"), PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: audit,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.SetHTTPListenerControl(ctx, session.Session.Actor, authn.HTTPListenerControlRequest{
+		DesiredState: authn.HTTPListenerEnabled, ExpectedVersion: 1, CurrentPassword: []byte("correct horse battery staple"),
+		RiskConfirmation: authn.HTTPListenerEnableRiskConfirmation, Audit: audit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runtimeHTTPBlockingListener(t *testing.T, runtime *Runtime) *blockingListener {
+	t.Helper()
+	runtime.httpListener.mu.Lock()
+	defer runtime.httpListener.mu.Unlock()
+	if runtime.httpListener.current == nil {
+		t.Fatal("runtime has no effective HTTP generation")
+	}
+	listener, ok := runtime.httpListener.current.listener.Listener.(*blockingListener)
+	if !ok {
+		t.Fatalf("HTTP listener = %T", runtime.httpListener.current.listener.Listener)
+	}
+	return listener
+}
+
+func preparedHTTPBlockingListener(t *testing.T, transition interface{ Commit() error }) *blockingListener {
+	t.Helper()
+	dynamic, ok := transition.(*dynamicHTTPTransition)
+	if !ok || dynamic.generation == nil {
+		t.Fatalf("prepared transition = %T", transition)
+	}
+	listener, ok := dynamic.generation.listener.Listener.(*blockingListener)
+	if !ok {
+		t.Fatalf("prepared HTTP listener = %T", dynamic.generation.listener.Listener)
+	}
+	return listener
+}
+
+func runtimeBlockingListeners(t *testing.T, runtime *Runtime) []*blockingListener {
+	t.Helper()
+	listeners := make([]*blockingListener, len(runtime.endpoints))
+	for index, endpoint := range runtime.endpoints {
+		listener, ok := endpoint.listener.Listener.(*blockingListener)
+		if !ok {
+			t.Fatalf("listener %d = %T", index, endpoint.listener.Listener)
+		}
+		listeners[index] = listener
+	}
+	return listeners
+}
+
+func waitForStartupSignal(t *testing.T, signal <-chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(5 * time.Second):
+		t.Fatal(message)
+	}
+}
+
 func trustedProxyRequest(method, path string) *http.Request {
 	request := httptest.NewRequest(method, "http://files.example"+path, nil)
 	request.RemoteAddr = "127.0.0.1:4444"
 	request.Header.Set("X-Forwarded-For", "203.0.113.20")
 	request.Header.Set("X-Forwarded-Proto", "https")
+	if httpsecurity.IsStateChangingMethod(method) {
+		request.Header.Set("Origin", "https://files.example")
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
+	}
 	return request
 }
 
@@ -1676,21 +2431,31 @@ func (*panicBeforeCommitStore) CommitWithAudit(context.Context, intake.Result, i
 type blockingListener struct {
 	closed     chan struct{}
 	accepted   chan struct{}
+	failed     chan error
 	closeOnce  sync.Once
 	acceptOnce sync.Once
+	failOnce   sync.Once
 
 	mu         sync.Mutex
 	closeCount int
 }
 
 func newBlockingListener() *blockingListener {
-	return &blockingListener{closed: make(chan struct{}), accepted: make(chan struct{})}
+	return &blockingListener{closed: make(chan struct{}), accepted: make(chan struct{}), failed: make(chan error, 1)}
 }
 
 func (listener *blockingListener) Accept() (net.Conn, error) {
 	listener.acceptOnce.Do(func() { close(listener.accepted) })
-	<-listener.closed
-	return nil, net.ErrClosed
+	select {
+	case <-listener.closed:
+		return nil, net.ErrClosed
+	case err := <-listener.failed:
+		return nil, err
+	}
+}
+
+func (listener *blockingListener) Fail(err error) {
+	listener.failOnce.Do(func() { listener.failed <- err })
 }
 
 func (listener *blockingListener) Close() error {

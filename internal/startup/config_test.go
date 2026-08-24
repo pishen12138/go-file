@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"go-file/internal/httpsecurity"
 	"go-file/internal/intake"
 	"go-file/internal/migrate"
 )
@@ -53,6 +54,34 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 			},
 		},
 		{
+			name: "SQLite direct HTTP",
+			build: func(t *testing.T) []string {
+				environ := validDirectHTTPEnvironment(t)
+				environ = removeEnvironment(environ, "GFP_ALLOWED_HOSTS")
+				return replaceEnvironment(environ, "GFP_HOST_POLICY", "any")
+			},
+			check: func(t *testing.T, config Config) {
+				if config.Mode != DirectHTTPMode || config.HTTPAccess != HTTPAccessFull || !config.InsecureHTTPAcknowledged {
+					t.Fatalf("direct HTTP configuration = %#v", config)
+				}
+				if config.TLSCertFile != "" || config.TLSKeyFile != "" || len(config.TrustedProxyCIDRs) != 0 || config.HostPolicy != httpsecurity.HostPolicyAny || len(config.AllowedHosts) != 0 {
+					t.Fatalf("direct HTTP retained incompatible configuration = %#v", config)
+				}
+			},
+		},
+		{
+			name:  "SQLite direct dual",
+			build: validDirectDualEnvironment,
+			check: func(t *testing.T, config Config) {
+				if config.Mode != DirectDualMode || config.Address != "" || config.HTTPAddress != "127.0.0.1:3000" || config.HTTPSAddress != "[::1]:3443" {
+					t.Fatalf("direct dual addresses = %#v", config)
+				}
+				if config.HTTPAccess != HTTPAccessFull || !config.InsecureHTTPAcknowledged || config.TLSCertFile == "" || config.TLSKeyFile == "" || len(config.TrustedProxyCIDRs) != 0 {
+					t.Fatalf("direct dual transport = %#v", config)
+				}
+			},
+		},
+		{
 			name:  "MySQL proxy",
 			build: validProxyEnvironment,
 			check: func(t *testing.T, config Config) {
@@ -74,6 +103,18 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "MySQL proxy with full HTTP",
+			build: func(t *testing.T) []string {
+				environ := replaceEnvironment(validProxyEnvironment(t), "GFP_HTTP_ACCESS", "full")
+				return appendEnvironment(environ, "GFP_INSECURE_HTTP_ACKNOWLEDGEMENT", insecureHTTPAcknowledgement)
+			},
+			check: func(t *testing.T, config Config) {
+				if config.Mode != TrustedProxyMode || config.HTTPAccess != HTTPAccessFull || !config.InsecureHTTPAcknowledged {
+					t.Fatalf("proxy HTTP configuration = %#v", config)
+				}
+			},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -84,7 +125,7 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 			t.Cleanup(config.EraseSecrets)
 			test.check(t, config)
 			assertTestKeys(t, config)
-			if config.IntakeRoot == "" || config.ExpectedOrigin != "https://app.example" {
+			if config.IntakeRoot == "" {
 				t.Fatalf("common configuration = %#v", config)
 			}
 		})
@@ -93,6 +134,7 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 
 func TestParseConfigRejectsMissingAndConflictingFields(t *testing.T) {
 	direct := validDirectEnvironment(t)
+	dual := validDirectDualEnvironment(t)
 	proxy := validProxyEnvironment(t)
 	tests := []struct {
 		name string
@@ -113,9 +155,14 @@ func TestParseConfigRejectsMissingAndConflictingFields(t *testing.T) {
 		{name: "MySQL with SQLite path", env: appendEnvironment(proxy, "GFP_SQLITE_PATH", filepath.Join(t.TempDir(), "database.sqlite"))},
 		{name: "intake root", env: removeEnvironment(direct, "GFP_INTAKE_ROOT")},
 		{name: "relative intake root", env: replaceEnvironment(direct, "GFP_INTAKE_ROOT", "intake")},
-		{name: "origin", env: removeEnvironment(direct, "GFP_ORIGIN")},
-		{name: "TLS mode", env: removeEnvironment(direct, "GFP_TLS_MODE")},
-		{name: "unsupported TLS mode", env: replaceEnvironment(direct, "GFP_TLS_MODE", "DIRECT")},
+		{name: "host policy", env: removeEnvironment(direct, "GFP_HOST_POLICY")},
+		{name: "transport mode", env: removeEnvironment(direct, "GFP_TRANSPORT_MODE")},
+		{name: "unsupported transport mode", env: replaceEnvironment(direct, "GFP_TRANSPORT_MODE", "DIRECT")},
+		{name: "legacy origin", env: appendEnvironment(direct, "GFP_ORIGIN", "https://app.example")},
+		{name: "legacy TLS mode", env: appendEnvironment(direct, "GFP_TLS_MODE", "direct")},
+		{name: "HTTP access missing", env: removeEnvironment(direct, "GFP_HTTP_ACCESS")},
+		{name: "direct HTTPS full HTTP", env: replaceEnvironment(appendEnvironment(direct, "GFP_INSECURE_HTTP_ACKNOWLEDGEMENT", insecureHTTPAcknowledgement), "GFP_HTTP_ACCESS", "full")},
+		{name: "direct HTTPS acknowledgement while disabled", env: appendEnvironment(direct, "GFP_INSECURE_HTTP_ACKNOWLEDGEMENT", insecureHTTPAcknowledgement)},
 		{name: "direct certificate", env: removeEnvironment(direct, "GFP_TLS_CERT_FILE")},
 		{name: "direct key", env: removeEnvironment(direct, "GFP_TLS_KEY_FILE")},
 		{name: "relative certificate", env: replaceEnvironment(direct, "GFP_TLS_CERT_FILE", "tls.crt")},
@@ -124,6 +171,24 @@ func TestParseConfigRejectsMissingAndConflictingFields(t *testing.T) {
 		{name: "proxy CIDRs", env: removeEnvironment(proxy, "GFP_TRUSTED_PROXY_CIDRS")},
 		{name: "proxy certificate presence", env: appendEnvironment(proxy, "GFP_TLS_CERT_FILE", "")},
 		{name: "proxy key presence", env: appendEnvironment(proxy, "GFP_TLS_KEY_FILE", "")},
+		{name: "proxy full without acknowledgement", env: replaceEnvironment(proxy, "GFP_HTTP_ACCESS", "full")},
+		{name: "proxy wrong acknowledgement", env: replaceEnvironment(appendEnvironment(proxy, "GFP_INSECURE_HTTP_ACKNOWLEDGEMENT", "yes"), "GFP_HTTP_ACCESS", "full")},
+		{name: "proxy acknowledgement while disabled", env: appendEnvironment(proxy, "GFP_INSECURE_HTTP_ACKNOWLEDGEMENT", insecureHTTPAcknowledgement)},
+		{name: "direct HTTP full without acknowledgement", env: removeEnvironment(validDirectHTTPEnvironment(t), "GFP_INSECURE_HTTP_ACKNOWLEDGEMENT")},
+		{name: "direct HTTP wrong acknowledgement", env: replaceEnvironment(validDirectHTTPEnvironment(t), "GFP_INSECURE_HTTP_ACKNOWLEDGEMENT", "yes")},
+		{name: "direct HTTP disabled", env: replaceEnvironment(validDirectHTTPEnvironment(t), "GFP_HTTP_ACCESS", "disabled")},
+		{name: "dual single address", env: appendEnvironment(dual, "GFP_LISTEN_ADDR", "127.0.0.1:4000")},
+		{name: "dual missing HTTP address", env: removeEnvironment(dual, "GFP_HTTP_LISTEN_ADDR")},
+		{name: "dual missing HTTPS address", env: removeEnvironment(dual, "GFP_HTTPS_LISTEN_ADDR")},
+		{name: "dual missing certificate", env: removeEnvironment(dual, "GFP_TLS_CERT_FILE")},
+		{name: "dual missing key", env: removeEnvironment(dual, "GFP_TLS_KEY_FILE")},
+		{name: "dual proxy presence", env: appendEnvironment(dual, "GFP_TRUSTED_PROXY_CIDRS", "127.0.0.0/8")},
+		{name: "dual acknowledgement missing", env: removeEnvironment(dual, "GFP_INSECURE_HTTP_ACKNOWLEDGEMENT")},
+		{name: "dual acknowledgement mismatch", env: replaceEnvironment(dual, "GFP_INSECURE_HTTP_ACKNOWLEDGEMENT", "yes")},
+		{name: "dual HTTP disabled", env: replaceEnvironment(dual, "GFP_HTTP_ACCESS", "disabled")},
+		{name: "direct HTTPS with HTTP address", env: appendEnvironment(direct, "GFP_HTTP_LISTEN_ADDR", "127.0.0.1:4000")},
+		{name: "direct HTTP with HTTPS address", env: appendEnvironment(validDirectHTTPEnvironment(t), "GFP_HTTPS_LISTEN_ADDR", "127.0.0.1:4443")},
+		{name: "proxy with HTTP address", env: appendEnvironment(proxy, "GFP_HTTP_LISTEN_ADDR", "127.0.0.1:4000")},
 		{name: "session key", env: removeEnvironment(direct, "GFP_SESSION_HMAC_KEY")},
 		{name: "token key", env: removeEnvironment(direct, "GFP_TOKEN_HMAC_KEY")},
 		{name: "audit key", env: removeEnvironment(direct, "GFP_AUDIT_HMAC_KEY")},
@@ -151,7 +216,7 @@ func TestParseConfigRejectsLegacyUnknownAndDuplicateEnvironment(t *testing.T) {
 		entry string
 	}{
 		{name: "unknown GFP", entry: "gfp_unknown=anything"},
-		{name: "duplicate configured name", entry: "gfp_origin=https://other.example"},
+		{name: "unknown former configured name", entry: "gfp_origin=https://other.example"},
 		{name: "duplicate unrelated name", entry: "path=other"},
 	}
 	for _, test := range tests {
@@ -235,10 +300,10 @@ func TestParseConfigRejectsInvalidOriginListenCIDRsAndMaximum(t *testing.T) {
 		field string
 		value string
 	}{
-		{name: "HTTP origin", base: direct, field: "GFP_ORIGIN", value: "http://app.example"},
-		{name: "noncanonical origin slash", base: direct, field: "GFP_ORIGIN", value: "https://app.example/"},
-		{name: "noncanonical origin case", base: direct, field: "GFP_ORIGIN", value: "https://APP.example"},
-		{name: "origin default port", base: direct, field: "GFP_ORIGIN", value: "https://app.example:443"},
+		{name: "host slash", base: direct, field: "GFP_ALLOWED_HOSTS", value: "app.example/"},
+		{name: "host case", base: direct, field: "GFP_ALLOWED_HOSTS", value: "APP.example"},
+		{name: "host trailing dot", base: direct, field: "GFP_ALLOWED_HOSTS", value: "app.example."},
+		{name: "host userinfo", base: direct, field: "GFP_ALLOWED_HOSTS", value: "user@app.example"},
 		{name: "hostname listen", base: direct, field: "GFP_LISTEN_ADDR", value: "localhost:3000"},
 		{name: "missing listen port", base: direct, field: "GFP_LISTEN_ADDR", value: "127.0.0.1"},
 		{name: "zero listen port", base: direct, field: "GFP_LISTEN_ADDR", value: "127.0.0.1:0"},
@@ -280,6 +345,29 @@ func TestParseConfigRejectsInvalidOriginListenCIDRsAndMaximum(t *testing.T) {
 	}
 }
 
+func TestParseConfigRejectsInvalidDirectDualAddresses(t *testing.T) {
+	dual := validDirectDualEnvironment(t)
+	tests := []struct {
+		name         string
+		httpAddress  string
+		httpsAddress string
+	}{
+		{name: "same address", httpAddress: "127.0.0.1:3000", httpsAddress: "127.0.0.1:3000"},
+		{name: "same port", httpAddress: "127.0.0.1:3000", httpsAddress: "127.0.0.2:3000"},
+		{name: "hostname", httpAddress: "localhost:3000", httpsAddress: "127.0.0.1:3443"},
+		{name: "expanded IPv6", httpAddress: "[0:0:0:0:0:0:0:1]:3000", httpsAddress: "127.0.0.1:3443"},
+		{name: "leading zero port", httpAddress: "127.0.0.1:03000", httpsAddress: "127.0.0.1:3443"},
+		{name: "zero port", httpAddress: "127.0.0.1:0", httpsAddress: "127.0.0.1:3443"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			environ := replaceEnvironment(dual, "GFP_HTTP_LISTEN_ADDR", test.httpAddress)
+			environ = replaceEnvironment(environ, "GFP_HTTPS_LISTEN_ADDR", test.httpsAddress)
+			assertInvalidConfig(t, nil, environ)
+		})
+	}
+}
+
 func TestParseConfigRejectsInvalidSessionTimeouts(t *testing.T) {
 	direct := validDirectEnvironment(t)
 	tests := []struct {
@@ -314,7 +402,7 @@ func TestParseConfigRejectsInvalidSessionTimeouts(t *testing.T) {
 func TestParseConfigErrorsDoNotLeakValues(t *testing.T) {
 	const marker = "CONFIG_VALUE_LEAK_MARKER_7f93"
 	tests := [][]string{
-		replaceEnvironment(validDirectEnvironment(t), "GFP_ORIGIN", "https://app.example/"+marker),
+		replaceEnvironment(validDirectEnvironment(t), "GFP_ALLOWED_HOSTS", "app.example/"+marker),
 		replaceEnvironment(validDirectEnvironment(t), "GFP_SESSION_HMAC_KEY", marker),
 		replaceEnvironment(validProxyEnvironment(t), "GFP_TRUSTED_PROXY_CIDRS", marker),
 		replaceEnvironment(validProxyEnvironment(t), "GFP_MYSQL_DSN", marker),
@@ -374,8 +462,10 @@ func validDirectEnvironment(t *testing.T) []string {
 		"GFP_DATABASE_DIALECT=sqlite",
 		"GFP_SQLITE_PATH=" + filepath.Join(root, "database.sqlite"),
 		"GFP_INTAKE_ROOT=" + filepath.Join(root, "intake"),
-		"GFP_ORIGIN=https://app.example",
-		"GFP_TLS_MODE=direct",
+		"GFP_HOST_POLICY=allowlist",
+		"GFP_ALLOWED_HOSTS=app.example",
+		"GFP_TRANSPORT_MODE=direct-https",
+		"GFP_HTTP_ACCESS=disabled",
 		"GFP_TLS_CERT_FILE=" + filepath.Join(root, "tls.crt"),
 		"GFP_TLS_KEY_FILE=" + filepath.Join(root, "tls.key"),
 	}, testKeyEnvironment()...)
@@ -389,9 +479,45 @@ func validProxyEnvironment(t *testing.T) []string {
 		"GFP_MYSQL_DSN=" + testMySQLDSN,
 		"GFP_MYSQL_CA_FILE=" + filepath.Join(root, "mysql-ca.pem"),
 		"GFP_INTAKE_ROOT=" + filepath.Join(root, "intake"),
-		"GFP_ORIGIN=https://app.example",
-		"GFP_TLS_MODE=proxy",
+		"GFP_HOST_POLICY=allowlist",
+		"GFP_ALLOWED_HOSTS=app.example",
+		"GFP_TRANSPORT_MODE=trusted-proxy",
+		"GFP_HTTP_ACCESS=disabled",
 		"GFP_TRUSTED_PROXY_CIDRS=192.0.2.0/24,2001:db8::/32",
+	}, testKeyEnvironment()...)
+}
+
+func validDirectHTTPEnvironment(t *testing.T) []string {
+	t.Helper()
+	root := t.TempDir()
+	return append([]string{
+		"GFP_DATABASE_DIALECT=sqlite",
+		"GFP_SQLITE_PATH=" + filepath.Join(root, "database.sqlite"),
+		"GFP_INTAKE_ROOT=" + filepath.Join(root, "intake"),
+		"GFP_HOST_POLICY=allowlist",
+		"GFP_ALLOWED_HOSTS=app.example",
+		"GFP_TRANSPORT_MODE=direct-http",
+		"GFP_HTTP_ACCESS=full",
+		"GFP_INSECURE_HTTP_ACKNOWLEDGEMENT=" + insecureHTTPAcknowledgement,
+	}, testKeyEnvironment()...)
+}
+
+func validDirectDualEnvironment(t *testing.T) []string {
+	t.Helper()
+	root := t.TempDir()
+	return append([]string{
+		"GFP_DATABASE_DIALECT=sqlite",
+		"GFP_SQLITE_PATH=" + filepath.Join(root, "database.sqlite"),
+		"GFP_INTAKE_ROOT=" + filepath.Join(root, "intake"),
+		"GFP_HOST_POLICY=allowlist",
+		"GFP_ALLOWED_HOSTS=app.example",
+		"GFP_TRANSPORT_MODE=direct-dual",
+		"GFP_HTTP_LISTEN_ADDR=127.0.0.1:3000",
+		"GFP_HTTPS_LISTEN_ADDR=[::1]:3443",
+		"GFP_HTTP_ACCESS=full",
+		"GFP_INSECURE_HTTP_ACKNOWLEDGEMENT=" + insecureHTTPAcknowledgement,
+		"GFP_TLS_CERT_FILE=" + filepath.Join(root, "tls.crt"),
+		"GFP_TLS_KEY_FILE=" + filepath.Join(root, "tls.key"),
 	}, testKeyEnvironment()...)
 }
 

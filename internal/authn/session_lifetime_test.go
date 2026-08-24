@@ -93,7 +93,7 @@ func TestSessionTimeoutTighteningRejectsExistingActor(t *testing.T) {
 
 	actor := credentials.Session.Actor
 	actor.manager = restarted
-	actor.proof = restarted.newActor(actorSession, actor.credentialID, actor.userID, actor.lookup, actor.credentialMAC, requestAudit(SourceWeb)).proof
+	actor.proof = restarted.newActor(actorSession, actor.credentialID, actor.userID, actor.lookup, actor.credentialMAC, requestAudit(SourceWeb), actor.browserOrigin).proof
 	if _, err := restarted.BindActor(context.Background(), actor, requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("BindActor() error = %v, want ErrUnauthenticated", err)
 	}

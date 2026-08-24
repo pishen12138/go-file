@@ -305,6 +305,9 @@ func applySQLite(ctx context.Context, db *sql.DB) error {
 	}
 
 	for _, migration := range plan {
+		if err := validateMigrationDataBoundary(ctx, conn, migration.Version); err != nil {
+			return err
+		}
 		appliedAt := time.Now().UTC().UnixMicro()
 		if _, err := conn.ExecContext(ctx,
 			`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, ?, ?, 1, ?)`,
@@ -511,6 +514,9 @@ func applyMySQLLocked(ctx context.Context, conn *sql.Conn) error {
 	}
 
 	for _, migration := range plan {
+		if err := validateMigrationDataBoundary(ctx, conn, migration.Version); err != nil {
+			return err
+		}
 		appliedAt := time.Now().UTC().UnixMicro()
 		if _, err := conn.ExecContext(ctx,
 			`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, ?, ?, 1, ?)`,
@@ -538,6 +544,20 @@ func applyMySQLLocked(ctx context.Context, conn *sql.Conn) error {
 		if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
 			return &MigrationError{Version: migration.Version, Name: migration.Name, Statement: len(migration.Statements) + 1, Cause: err}
 		}
+	}
+	return nil
+}
+
+func validateMigrationDataBoundary(ctx context.Context, query schemaQueryer, version int64) error {
+	if version != 5 {
+		return nil
+	}
+	var resources int64
+	if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m2_resources`).Scan(&resources); err != nil {
+		return fmt.Errorf("migrate: inspect Resource authority boundary: %w", err)
+	}
+	if resources != 0 {
+		return &ResourceAuthorityTransitionError{Resources: resources}
 	}
 	return nil
 }

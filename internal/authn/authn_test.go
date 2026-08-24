@@ -116,6 +116,50 @@ func beginAndLogin(t *testing.T, environment testEnvironment, username string, p
 	return credentials
 }
 
+func TestBrowserSessionsAreCryptographicallyBoundToOrigin(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	bootstrapAdmin(t, environment)
+	metadata := requestAudit(SourceWeb)
+	first := BrowserBinding{Origin: "https://first.example"}
+	second := BrowserBinding{Origin: "https://second.example"}
+
+	preauth, err := environment.manager.BeginLogin(context.Background(), metadata, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preauth.Credential == "" || preauth.ExpiresAt.IsZero() || preauth.Credential != preauth.Cookie.Value {
+		t.Fatalf("transport-neutral credentials = %#v", preauth)
+	}
+	wrong := LoginRequest{
+		Username: "admin", Password: testPassword, PreAuthCookie: preauth.Credential,
+		PreAuthCSRF: preauth.CSRFToken, Binding: second, Audit: metadata,
+	}
+	if _, err := environment.manager.Login(context.Background(), wrong); !errors.Is(err, ErrCSRF) {
+		t.Fatalf("cross-origin preauth Login() error = %v", err)
+	}
+
+	credentials, err := environment.manager.Login(context.Background(), LoginRequest{
+		Username: "admin", Password: testPassword, PreAuthCookie: preauth.Credential,
+		PreAuthCSRF: preauth.CSRFToken, Binding: first, Audit: metadata,
+	})
+	if err != nil {
+		t.Fatalf("same-origin Login() error = %v", err)
+	}
+	if _, err := environment.manager.AuthenticateSession(context.Background(), credentials.Credential, metadata, second); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("cross-origin AuthenticateSession() error = %v", err)
+	}
+	principal, err := environment.manager.AuthenticateSession(context.Background(), credentials.Credential, metadata, first)
+	if err != nil {
+		t.Fatalf("same-origin AuthenticateSession() error = %v", err)
+	}
+	if err := environment.manager.VerifyCSRF(context.Background(), principal.Actor, credentials.CSRFToken, second); !errors.Is(err, ErrCSRF) {
+		t.Fatalf("cross-origin VerifyCSRF() error = %v", err)
+	}
+	if err := environment.manager.VerifyCSRF(context.Background(), principal.Actor, credentials.CSRFToken, first); err != nil {
+		t.Fatalf("same-origin VerifyCSRF() error = %v", err)
+	}
+}
+
 func addUser(t *testing.T, environment testEnvironment, username, role string) (User, []byte) {
 	t.Helper()
 	value := []byte(username + " secure password")
@@ -198,7 +242,10 @@ func TestBootstrapConsoleNetworkConcurrencyAndRestart(t *testing.T) {
 			go func(index int) {
 				defer wait.Done()
 				<-start
-				_, err := environment.manager.BootstrapConsole(context.Background(), BootstrapRequest{Username: fmt.Sprintf("admin%d", index), Password: testPassword, Audit: requestAudit(SourceCLI)})
+				_, err := environment.manager.BootstrapNetwork(context.Background(), BootstrapNetworkRequest{
+					BootstrapRequest: BootstrapRequest{Username: fmt.Sprintf("admin%d", index), Password: testPassword, Audit: requestAudit(SourceWeb)},
+					Secret:           environment.secret,
+				})
 				results <- err
 			}(i)
 		}
@@ -231,6 +278,104 @@ func TestBootstrapConsoleNetworkConcurrencyAndRestart(t *testing.T) {
 			t.Fatalf("restart bootstrap error = %v", err)
 		}
 	})
+}
+
+func TestInstallationStatusIsReadOnlyAndVerifiesInstalledAudit(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	hasher, err := password.New(password.Options{Rand: rand.Reader})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutSecret, err := New(Options{
+		DB: environment.db, Dialect: migrate.SQLite, Clock: environment.clock.Now,
+		Random: rand.Reader, PasswordHasher: hasher, Keys: environment.keys, ShareHMACKey: environment.shareKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, err := withoutSecret.InstallationStatus(context.Background()); err != nil || status.Installed || status.SetupAvailable {
+		t.Fatalf("status without process bootstrap secret = %+v, %v", status, err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		status, err := environment.manager.InstallationStatus(context.Background())
+		if err != nil || status.Installed || !status.SetupAvailable {
+			t.Fatalf("preinstall status %d = %+v, %v", attempt, status, err)
+		}
+	}
+	for _, table := range []string{"m1_install_state", "m1_audit_head", "m1_audit_events", "m1_users"} {
+		var count int64
+		if err := environment.db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s rows after status = %d, %v", table, count, err)
+		}
+	}
+
+	bootstrapAdmin(t, environment)
+	status, err := environment.manager.InstallationStatus(context.Background())
+	if err != nil || !status.Installed || status.SetupAvailable {
+		t.Fatalf("installed status = %+v, %v", status, err)
+	}
+	var installedAt, updatedAt int64
+	if err := environment.db.QueryRow(`SELECT installed_at, updated_at FROM m1_install_state WHERE id = 1`).Scan(&installedAt, &updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.manager.InstallationStatus(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var installedAfter, updatedAfter int64
+	if err := environment.db.QueryRow(`SELECT installed_at, updated_at FROM m1_install_state WHERE id = 1`).Scan(&installedAfter, &updatedAfter); err != nil {
+		t.Fatal(err)
+	}
+	if installedAfter != installedAt || updatedAfter != updatedAt {
+		t.Fatalf("status mutated install state: before=%d/%d after=%d/%d", installedAt, updatedAt, installedAfter, updatedAfter)
+	}
+
+	if _, err := environment.db.Exec(`UPDATE m1_audit_events SET reason = 'tampered' WHERE action = 'install.bootstrap'`); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := environment.manager.InstallationStatus(context.Background()); !errors.Is(err, ErrAuditIntegrity) || status.Installed {
+		t.Fatalf("tampered installed status = %+v, %v; want ErrAuditIntegrity", status, err)
+	}
+}
+
+func TestEnsureInstallStateAtomicallyInitializesPreinstallAuditHead(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	if _, err := environment.db.Exec(`CREATE TRIGGER reject_initial_audit_head BEFORE INSERT ON m1_audit_head BEGIN SELECT RAISE(ABORT, 'storage failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.manager.EnsureInstallState(context.Background()); !errors.Is(err, ErrAudit) {
+		t.Fatalf("EnsureInstallState(rejected head) error = %v, want ErrAudit", err)
+	}
+	for _, table := range []string{"m1_install_state", "m1_audit_head"} {
+		var count int64
+		if err := environment.db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s rows after rollback = %d, %v; want 0", table, count, err)
+		}
+	}
+	if _, err := environment.db.Exec(`DROP TRIGGER reject_initial_audit_head`); err != nil {
+		t.Fatal(err)
+	}
+	state, err := environment.manager.EnsureInstallState(context.Background())
+	if err != nil || state.InstalledAt != nil || state.GlobalEpoch != 0 {
+		t.Fatalf("EnsureInstallState() = %+v, %v", state, err)
+	}
+	var headID int64
+	var headHash, anchor []byte
+	if err := environment.db.QueryRow(`SELECT last_event_id, last_event_hash, anchor_hmac FROM m1_audit_head WHERE id = 1`).Scan(&headID, &headHash, &anchor); err != nil {
+		t.Fatal(err)
+	}
+	if headID != 0 || !bytes.Equal(headHash, make([]byte, 32)) || !bytes.Equal(anchor, environment.manager.auditAnchor(0, headHash)) {
+		t.Fatal("EnsureInstallState created an invalid preinstall audit head")
+	}
+	if _, err := environment.db.Exec(`DELETE FROM m1_audit_head`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.manager.EnsureInstallState(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("EnsureInstallState(missing existing head) error = %v, want ErrAuditIntegrity", err)
+	}
+	var heads int64
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_head`).Scan(&heads); err != nil || heads != 0 {
+		t.Fatalf("audit heads after failed reentry = %d, %v; want 0", heads, err)
+	}
 }
 
 func TestBootstrapDenialsDoNotCreatePreinstallAuthority(t *testing.T) {

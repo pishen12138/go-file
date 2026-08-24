@@ -5,6 +5,7 @@ package secureapp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -26,12 +27,13 @@ import (
 
 // AuthService is the complete authentication boundary used by the adapter.
 type AuthService interface {
+	InstallationStatus(context.Context) (authn.InstallationStatus, error)
 	BootstrapNetwork(context.Context, authn.BootstrapNetworkRequest) (authn.User, error)
-	BeginLogin(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error)
+	BeginLogin(context.Context, authn.AuditMetadata, ...authn.BrowserBinding) (authn.SessionCredentials, error)
 	Login(context.Context, authn.LoginRequest) (authn.SessionCredentials, error)
 	RecordAuthenticationDenial(context.Context, authn.AuthenticationDenialRequest) error
-	AuthenticateSession(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error)
-	VerifyCSRF(context.Context, authn.Actor, string) error
+	AuthenticateSession(context.Context, string, authn.AuditMetadata, ...authn.BrowserBinding) (authn.SessionPrincipal, error)
+	VerifyCSRF(context.Context, authn.Actor, string, ...authn.BrowserBinding) error
 	Logout(context.Context, authn.Actor, authn.AuditMetadata) error
 	ChangePassword(context.Context, authn.Actor, authn.ChangePasswordRequest) (authn.SessionCredentials, error)
 	CreateUser(context.Context, authn.Actor, authn.CreateUserRequest) (authn.User, error)
@@ -41,16 +43,30 @@ type AuthService interface {
 	SetUserStatus(context.Context, authn.Actor, authn.SetUserStatusRequest) (authn.SessionCredentials, error)
 	RequirePasswordReset(context.Context, authn.Actor, authn.UserMutationRequest) error
 	InvalidateAllSessions(context.Context, authn.Actor, authn.AuditMetadata) (int64, error)
+	HTTPListenerControlState(context.Context, authn.Actor) (authn.HTTPListenerState, error)
+	SetHTTPListenerControl(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error)
 	AuthenticateToken(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error)
 	CreateToken(context.Context, authn.Actor, authn.CreateTokenRequest) (authn.TokenCredentials, error)
 	RevokeToken(context.Context, authn.Actor, int64, authn.AuditMetadata) error
 	ListResources(context.Context, authn.Actor, int64, int) (authn.ResourcePage, error)
 	GetResource(context.Context, authn.Actor, int64) (authn.Resource, error)
 	DeleteResource(context.Context, authn.Actor, int64, authn.AuditMetadata) error
-	ListShares(context.Context, authn.Actor, int64) ([]authn.Share, error)
+	ListShares(context.Context, authn.Actor, int64, int64, int) (authn.SharePage, error)
 	CreateShare(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error)
 	RevokeShare(context.Context, authn.Actor, int64, authn.AuditMetadata) error
 	ResolveShare(context.Context, string) (authn.Resource, error)
+}
+
+// HTTPListenerRuntimeControl applies durable listener intent to the live process.
+type HTTPListenerRuntimeControl interface {
+	EffectiveState() authn.HTTPListenerDesiredState
+	Prepare(context.Context, authn.HTTPListenerDesiredState) (HTTPListenerRuntimeTransition, error)
+}
+
+// HTTPListenerRuntimeTransition coordinates a prepared live listener change.
+type HTTPListenerRuntimeTransition interface {
+	Commit() error
+	Abort()
 }
 
 // IntakeService is the complete private upload boundary used by the adapter.
@@ -60,11 +76,6 @@ type IntakeService interface {
 	OpenVerifiedBlob(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error)
 }
 
-type OriginValidator interface {
-	Validate(*http.Request) error
-	ExpectedOrigin() string
-}
-
 type TrustedProxyEvaluator interface {
 	Evaluate(*http.Request) (httpsecurity.ClientInfo, error)
 }
@@ -72,31 +83,41 @@ type TrustedProxyEvaluator interface {
 type Options struct {
 	Auth                  AuthService
 	Intake                IntakeService
-	OriginValidator       OriginValidator
+	HostPolicy            *httpsecurity.HostPolicy
 	TrustedProxyEvaluator TrustedProxyEvaluator
 	RequireTrustedProxy   bool
 	RateLimiter           RateLimiter
 	Clock                 func() time.Time
 	RequestIDRandom       io.Reader
 	MaxUploadBytes        int64
-	PublicOrigin          string
+	HTTPAccessFull        bool
+	HSTSEnabled           bool
 	Ready                 func(context.Context) error
+	HTTPListenerControl   HTTPListenerRuntimeControl
 }
 
 type app struct {
-	auth         AuthService
-	intake       IntakeService
-	origin       OriginValidator
-	proxy        TrustedProxyEvaluator
-	requireProxy bool
-	limiter      RateLimiter
-	maxUpload    int64
-	clock        func() time.Time
-	publicOrigin string
-	ready        func(context.Context) error
-	webUI        http.Handler
-	ginHandler   http.Handler
-	requestGuard http.Handler
+	auth           AuthService
+	intake         IntakeService
+	hostPolicy     *httpsecurity.HostPolicy
+	proxy          TrustedProxyEvaluator
+	requireProxy   bool
+	limiter        RateLimiter
+	requests       *requestRateLimiter
+	capabilityKey  []byte
+	downloads      *downloadAdmission
+	hashSlots      chan struct{}
+	bandwidth      *aggregateBandwidthLimiter
+	maxUpload      int64
+	clock          func() time.Time
+	httpAccessFull bool
+	hstsEnabled    bool
+	ready          func(context.Context) error
+	httpListener   HTTPListenerRuntimeControl
+	webUI          http.Handler
+	ginHandler     http.Handler
+	requestGuard   http.Handler
+	probeGuard     http.Handler
 }
 
 var ginReleaseMode sync.Once
@@ -105,6 +126,8 @@ const (
 	shortBodyReadTimeout          = 10 * time.Second
 	uploadBodyReadTimeout         = 30 * time.Minute
 	defaultConcurrentRequestLimit = 128
+	defaultConcurrentProbeLimit   = 8
+	capabilityPseudonymKeyLength  = 32
 )
 
 type routeSpec struct {
@@ -119,6 +142,7 @@ var routeInventory = []routeSpec{
 	{method: http.MethodGet, path: "/assets/app.js", handler: (*app).ui},
 	{method: http.MethodGet, path: "/healthz", handler: (*app).health},
 	{method: http.MethodGet, path: "/readyz", handler: (*app).readiness},
+	{method: http.MethodGet, path: "/setup/status", handler: (*app).setupStatus},
 	{method: http.MethodGet, path: "/auth/session", handler: (*app).session},
 	{method: http.MethodPost, path: "/bootstrap", handler: (*app).bootstrap},
 	{method: http.MethodPost, path: "/auth/login/begin", handler: (*app).beginLogin},
@@ -126,6 +150,8 @@ var routeInventory = []routeSpec{
 	{method: http.MethodPost, path: "/auth/logout", handler: (*app).logout},
 	{method: http.MethodPut, path: "/auth/password", handler: (*app).changePassword},
 	{method: http.MethodPost, path: "/auth/sessions/invalidate-all", handler: (*app).invalidateAllSessions},
+	{method: http.MethodGet, path: "/admin/listeners/http", handler: (*app).getHTTPListenerControl},
+	{method: http.MethodPut, path: "/admin/listeners/http", handler: (*app).putHTTPListenerControl},
 	{method: http.MethodPost, path: "/auth/tokens", handler: (*app).createToken},
 	{method: http.MethodDelete, path: "/auth/tokens/:tokenID", handler: (*app).revokeToken},
 	{method: http.MethodPost, path: "/users", handler: (*app).createUser},
@@ -147,18 +173,15 @@ var routeInventory = []routeSpec{
 
 // New constructs the exact M1 route inventory and returns it as net/http.
 func New(options Options) (http.Handler, error) {
-	if nilInterface(options.Auth) || nilInterface(options.Intake) || nilInterface(options.OriginValidator) ||
+	if nilInterface(options.Auth) || nilInterface(options.Intake) || options.HostPolicy == nil ||
 		nilInterface(options.TrustedProxyEvaluator) || nilInterface(options.RequestIDRandom) || options.Ready == nil {
-		return nil, fmt.Errorf("secureapp: auth, intake, origin validator, proxy evaluator, request ID random, and readiness callback are required")
-	}
-	if err := validatePublicOrigin(options.PublicOrigin); err != nil {
-		return nil, err
-	}
-	if options.OriginValidator.ExpectedOrigin() != options.PublicOrigin {
-		return nil, fmt.Errorf("secureapp: public origin must match the configured browser origin")
+		return nil, fmt.Errorf("secureapp: auth, intake, host policy, proxy evaluator, request ID random, and readiness callback are required")
 	}
 	if options.RateLimiter != nil && nilInterface(options.RateLimiter) {
 		return nil, fmt.Errorf("secureapp: rate limiter must not be a typed nil")
+	}
+	if options.HTTPListenerControl != nil && nilInterface(options.HTTPListenerControl) {
+		return nil, fmt.Errorf("secureapp: HTTP listener control must not be a typed nil")
 	}
 	if options.Clock == nil {
 		options.Clock = time.Now
@@ -179,12 +202,23 @@ func New(options Options) (http.Handler, error) {
 	if options.MaxUploadBytes < 1 || options.MaxUploadBytes > intake.HardMaxFileSize {
 		return nil, fmt.Errorf("secureapp: max upload bytes must be between 1 and %d", intake.HardMaxFileSize)
 	}
+	requests, err := newRequestRateLimiter(options.Clock, defaultRateLimitEntries)
+	if err != nil {
+		return nil, fmt.Errorf("secureapp: construct request rate limiter: %w", err)
+	}
+	capabilityKey := make([]byte, capabilityPseudonymKeyLength)
+	if _, err := io.ReadFull(rand.Reader, capabilityKey); err != nil {
+		return nil, fmt.Errorf("secureapp: construct capability pseudonym key: %w", err)
+	}
 
 	a := &app{
-		auth: options.Auth, intake: options.Intake, origin: options.OriginValidator,
+		auth: options.Auth, intake: options.Intake, hostPolicy: options.HostPolicy,
 		proxy: options.TrustedProxyEvaluator, requireProxy: options.RequireTrustedProxy,
-		limiter: options.RateLimiter, maxUpload: options.MaxUploadBytes, clock: options.Clock,
-		publicOrigin: options.PublicOrigin, ready: options.Ready, webUI: webui.Handler(),
+		limiter: options.RateLimiter, requests: requests, capabilityKey: capabilityKey,
+		downloads: newDownloadAdmission(), hashSlots: make(chan struct{}, maxConcurrentBlobHashes),
+		bandwidth: newAggregateBandwidthLimiter(), maxUpload: options.MaxUploadBytes, clock: options.Clock,
+		httpAccessFull: options.HTTPAccessFull, hstsEnabled: options.HSTSEnabled,
+		ready: options.Ready, httpListener: options.HTTPListenerControl, webUI: webui.Handler(),
 	}
 	router, err := newRouter(a)
 	if err != nil {
@@ -192,17 +226,10 @@ func New(options Options) (http.Handler, error) {
 	}
 	a.ginHandler = router
 	a.requestGuard = limitConcurrentRequests(http.HandlerFunc(a.serveEvaluatedHTTP), defaultConcurrentRequestLimit)
+	a.probeGuard = limitConcurrentRequests(http.HandlerFunc(a.serveEvaluatedHTTP), defaultConcurrentProbeLimit)
 
 	requestIDs := httpsecurity.RequestIDMiddleware(options.RequestIDRandom)(http.HandlerFunc(a.serveHTTP))
-	return scopedReadDeadline(routeAwareRecovery(requestIDs)), nil
-}
-
-func validatePublicOrigin(origin string) error {
-	validator, err := httpsecurity.NewOriginValidator(origin)
-	if err != nil || validator.ExpectedOrigin() != origin {
-		return fmt.Errorf("secureapp: public origin must be an exact HTTPS origin")
-	}
-	return nil
+	return scopedReadDeadline(routeAwareRecovery(requestIDs, options.HSTSEnabled)), nil
 }
 
 func limitConcurrentRequests(next http.Handler, maximum int) http.Handler {
@@ -330,13 +357,105 @@ func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "request metadata is not valid", false)
 		return
 	}
-	if client.Scheme == "https" {
+	if client.Scheme == "http" && a.httpAccessFull {
+		w.Header().Set("X-GFP-Insecure-Transport", "true")
+	}
+	authority, err := a.hostPolicy.Evaluate(r, client)
+	if errors.Is(err, httpsecurity.ErrHostNotAllowed) {
+		writeError(w, r, http.StatusMisdirectedRequest, "misdirected_request", "request host is not served here", false)
+		return
+	}
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "request authority is not valid", false)
+		return
+	}
+	if client.Scheme == "https" && a.hstsEnabled {
 		w.Header().Set("Strict-Transport-Security", httpsecurity.StrictTransportPolicy)
 	} else {
 		w.Header().Del("Strict-Transport-Security")
 	}
-	r = r.WithContext(context.WithValue(r.Context(), clientInfoContextKey{}, client))
+	ctx := context.WithValue(r.Context(), clientInfoContextKey{}, client)
+	ctx = context.WithValue(ctx, requestAuthorityContextKey{}, authority)
+	r = r.WithContext(ctx)
+	var capability *[32]byte
+	if token, share := anonymousShareToken(r); share {
+		pseudonym := capabilityPseudonym(a.capabilityKey, token)
+		capability = &pseudonym
+	}
+	if allowed, retryAfter := a.requests.Allow(client.ClientIP, capability); !allowed {
+		if retryAfter <= 0 {
+			retryAfter = time.Second
+		}
+		writeMappedError(w, r, rateLimitError{retryAfter: retryAfter}, false)
+		return
+	}
+	if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+		// Probes are rate-limited but do not compete with request or download
+		// slots, so a public Share flood cannot hide process health.
+		a.probeGuard.ServeHTTP(w, r)
+		return
+	}
+	if isStreamingRoute(r) {
+		releaseDownload, allowed := a.downloads.TryAcquire(client.ClientIP, capability)
+		if !allowed {
+			writeCapacityError(w, r)
+			return
+		}
+		defer releaseDownload()
+		releaseHash, allowed := tryAcquire(a.hashSlots)
+		if !allowed {
+			writeCapacityError(w, r)
+			return
+		}
+		permit := &hashPermit{release: releaseHash}
+		defer permit.Release()
+		r = r.WithContext(context.WithValue(r.Context(), hashPermitContextKey{}, permit))
+	}
 	a.requestGuard.ServeHTTP(w, r)
+}
+
+func anonymousShareToken(r *http.Request) (string, bool) {
+	if r.Method != http.MethodGet {
+		return "", false
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	if len(parts) != 3 || parts[0] != "" || parts[1] != "s" || parts[2] == "" {
+		return "", false
+	}
+	return parts[2], true
+}
+
+func tryAcquire(slots chan struct{}) (func(), bool) {
+	select {
+	case slots <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-slots }) }, true
+	default:
+		return nil, false
+	}
+}
+
+func writeCapacityError(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", "1")
+	writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "service is at request capacity", false)
+}
+
+type hashPermitContextKey struct{}
+
+type hashPermit struct {
+	once    sync.Once
+	release func()
+}
+
+func (p *hashPermit) Release() {
+	if p != nil {
+		p.once.Do(p.release)
+	}
+}
+
+func requestHashPermit(r *http.Request) (*hashPermit, bool) {
+	permit, ok := r.Context().Value(hashPermitContextKey{}).(*hashPermit)
+	return permit, ok && permit != nil
 }
 
 func (a *app) serveEvaluatedHTTP(w http.ResponseWriter, r *http.Request) {
@@ -345,15 +464,16 @@ func (a *app) serveEvaluatedHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
 		return
 	}
-	if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && client.Scheme != "https" {
+	httpListenerControl := (r.Method == http.MethodGet || r.Method == http.MethodPut) && r.URL.Path == "/admin/listeners/http"
+	if !httpListenerControl && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && client.Scheme != "https" && !a.httpAccessFull {
 		writeError(w, r, http.StatusUpgradeRequired, "https_required", "HTTPS is required", false)
 		return
 	}
-	if r.URL.RawPath != "" || (r.URL.RawQuery != "" || r.URL.ForceQuery) && (r.Method != http.MethodGet || r.URL.Path != "/resources") {
+	if !httpListenerControl && (r.URL.RawPath != "" || (r.URL.RawQuery != "" || r.URL.ForceQuery) && !allowsPageQuery(r)) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
 		return
 	}
-	if _, present := headerValues(r.Header, "Range"); present {
+	if _, present := headerValues(r.Header, "Range"); present && !httpListenerControl {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
 		return
 	}
@@ -368,6 +488,17 @@ func (a *app) serveEvaluatedHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.ginHandler.ServeHTTP(w, r)
+}
+
+func allowsPageQuery(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	if r.URL.Path == "/resources" {
+		return true
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	return len(parts) == 4 && parts[0] == "" && parts[1] == "resources" && parts[2] != "" && parts[3] == "shares"
 }
 
 func isUIPath(path string) bool {
@@ -385,9 +516,16 @@ func isStreamingRoute(r *http.Request) bool {
 
 type clientInfoContextKey struct{}
 
+type requestAuthorityContextKey struct{}
+
 func trustedClientInfo(r *http.Request) (httpsecurity.ClientInfo, bool) {
 	client, ok := r.Context().Value(clientInfoContextKey{}).(httpsecurity.ClientInfo)
 	return client, ok && client.ClientIP != nil
+}
+
+func requestAuthority(r *http.Request) (httpsecurity.RequestAuthority, bool) {
+	authority, ok := r.Context().Value(requestAuthorityContextKey{}).(httpsecurity.RequestAuthority)
+	return authority, ok && authority.ClientIP != nil && authority.Origin != ""
 }
 
 type bufferedWriter struct {
@@ -446,6 +584,7 @@ func (w *bufferedWriter) Write(value []byte) (int, error) {
 func (w *bufferedWriter) resetPanic() {
 	requestID := w.header.Get(httpsecurity.RequestIDHeader)
 	strictTransport := w.header.Get("Strict-Transport-Security")
+	insecureTransport := w.header.Get("X-GFP-Insecure-Transport")
 	w.header = make(http.Header)
 	w.header.Set("Cache-Control", "no-store")
 	w.header.Set("Content-Type", "application/json; charset=utf-8")
@@ -458,6 +597,9 @@ func (w *bufferedWriter) resetPanic() {
 	}
 	if strictTransport != "" {
 		w.header.Set("Strict-Transport-Security", strictTransport)
+	}
+	if insecureTransport != "" {
+		w.header.Set("X-GFP-Insecure-Transport", insecureTransport)
 	}
 	w.status = http.StatusInternalServerError
 	w.wroteHeader = true
@@ -497,11 +639,12 @@ func (w *bufferedWriter) commit(destination http.ResponseWriter) {
 	}
 }
 
-func bufferedRecovery(next http.Handler) http.Handler {
+func bufferedRecovery(next http.Handler, hstsPolicy ...bool) http.Handler {
+	hstsEnabled := configuredHSTS(hstsPolicy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		buffer := newBufferedWriter()
 		setJSONSecurityHeaders(buffer.Header())
-		if r.TLS != nil {
+		if hstsEnabled && r.TLS != nil {
 			buffer.Header().Set("Strict-Transport-Security", httpsecurity.StrictTransportPolicy)
 		}
 		var body *trackedRequestBody
@@ -528,6 +671,9 @@ func bufferedRecovery(next http.Handler) http.Handler {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 		}
 		setJSONSecurityHeaders(buffer.Header())
+		if !hstsEnabled {
+			buffer.Header().Del("Strict-Transport-Security")
+		}
 		stripCORS(buffer.Header())
 		buffer.normalize()
 		buffer.commit(w)
@@ -538,6 +684,7 @@ type directWriter struct {
 	http.ResponseWriter
 	request     *http.Request
 	body        *trackedRequestBody
+	hstsEnabled bool
 	wroteHeader bool
 }
 
@@ -548,6 +695,9 @@ func (w *directWriter) WriteHeader(status int) {
 	if w.body.unread(w.request.ContentLength) && w.request.ProtoMajor < 2 {
 		w.request.Close = true
 		w.Header().Set("Connection", "close")
+	}
+	if !w.hstsEnabled {
+		w.Header().Del("Strict-Transport-Security")
 	}
 	stripCORS(w.Header())
 	w.wroteHeader = true
@@ -567,6 +717,7 @@ func (w *directWriter) resetPanic(r *http.Request) {
 		requestID = w.Header().Get(httpsecurity.RequestIDHeader)
 	}
 	strictTransport := w.Header().Get("Strict-Transport-Security")
+	insecureTransport := w.Header().Get("X-GFP-Insecure-Transport")
 	for key := range w.Header() {
 		delete(w.Header(), key)
 	}
@@ -575,21 +726,25 @@ func (w *directWriter) resetPanic(r *http.Request) {
 	if requestID != "" {
 		w.Header().Set(httpsecurity.RequestIDHeader, requestID)
 	}
-	if strictTransport != "" {
+	if w.hstsEnabled && strictTransport != "" {
 		w.Header().Set("Strict-Transport-Security", strictTransport)
+	}
+	if insecureTransport != "" {
+		w.Header().Set("X-GFP-Insecure-Transport", insecureTransport)
 	}
 	w.WriteHeader(http.StatusInternalServerError)
 	writeErrorPayload(w.ResponseWriter, "internal_error", "request could not be completed", requestID)
 }
 
-func directRecovery(next http.Handler, apiSecurity bool) http.Handler {
+func directRecovery(next http.Handler, apiSecurity bool, hstsPolicy ...bool) http.Handler {
+	hstsEnabled := configuredHSTS(hstsPolicy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body *trackedRequestBody
 		if r.Body != nil && r.Body != http.NoBody {
 			body = &trackedRequestBody{ReadCloser: r.Body}
 			r.Body = body
 		}
-		writer := &directWriter{ResponseWriter: w, request: r, body: body}
+		writer := &directWriter{ResponseWriter: w, request: r, body: body, hstsEnabled: hstsEnabled}
 		if apiSecurity {
 			setJSONSecurityHeaders(writer.Header())
 		}
@@ -605,6 +760,9 @@ func directRecovery(next http.Handler, apiSecurity bool) http.Handler {
 			completed = true
 		}()
 		stripCORS(writer.Header())
+		if !hstsEnabled {
+			writer.Header().Del("Strict-Transport-Security")
+		}
 		if body.unread(r.ContentLength) {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 		}
@@ -616,6 +774,7 @@ type streamWriter struct {
 	buffer      *bufferedWriter
 	request     *http.Request
 	body        *trackedRequestBody
+	hstsEnabled bool
 	streaming   bool
 }
 
@@ -634,6 +793,9 @@ func (w *streamWriter) WriteHeader(status int) {
 		w.buffer.Header().Set("Connection", "close")
 	}
 	setJSONSecurityHeaders(w.buffer.Header())
+	if !w.hstsEnabled {
+		w.buffer.Header().Del("Strict-Transport-Security")
+	}
 	stripCORS(w.buffer.Header())
 	stripCORS(w.destination.Header())
 	w.destination.Header().Del("Strict-Transport-Security")
@@ -656,11 +818,12 @@ func (w *streamWriter) Write(value []byte) (int, error) {
 	return w.buffer.body.Write(value)
 }
 
-func streamRecovery(next http.Handler) http.Handler {
+func streamRecovery(next http.Handler, hstsPolicy ...bool) http.Handler {
+	hstsEnabled := configuredHSTS(hstsPolicy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		buffer := newBufferedWriter()
 		setJSONSecurityHeaders(buffer.Header())
-		if r.TLS != nil {
+		if hstsEnabled && r.TLS != nil {
 			buffer.Header().Set("Strict-Transport-Security", httpsecurity.StrictTransportPolicy)
 		}
 		var body *trackedRequestBody
@@ -668,7 +831,7 @@ func streamRecovery(next http.Handler) http.Handler {
 			body = &trackedRequestBody{ReadCloser: r.Body}
 			r.Body = body
 		}
-		writer := &streamWriter{destination: w, buffer: buffer, request: r, body: body}
+		writer := &streamWriter{destination: w, buffer: buffer, request: r, body: body, hstsEnabled: hstsEnabled}
 		completed := false
 		abortStream := false
 		func() {
@@ -699,19 +862,25 @@ func streamRecovery(next http.Handler) http.Handler {
 			return
 		}
 		setJSONSecurityHeaders(buffer.Header())
+		if !hstsEnabled {
+			buffer.Header().Del("Strict-Transport-Security")
+		}
 		stripCORS(buffer.Header())
 		buffer.normalize()
 		buffer.commit(w)
 	})
 }
 
-func routeAwareRecovery(next http.Handler) http.Handler {
-	jsonHandler := bufferedRecovery(next)
-	uiHandler := directRecovery(next, true)
-	streamHandler := streamRecovery(next)
+func routeAwareRecovery(next http.Handler, hstsPolicy ...bool) http.Handler {
+	hstsEnabled := configuredHSTS(hstsPolicy)
+	jsonHandler := bufferedRecovery(next, hstsEnabled)
+	uiHandler := directRecovery(next, true, hstsEnabled)
+	streamHandler := streamRecovery(next, hstsEnabled)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS != nil {
+		if hstsEnabled && r.TLS != nil {
 			w.Header().Set("Strict-Transport-Security", httpsecurity.StrictTransportPolicy)
+		} else {
+			w.Header().Del("Strict-Transport-Security")
 		}
 		switch {
 		case isUIPath(r.URL.Path):
@@ -722,6 +891,10 @@ func routeAwareRecovery(next http.Handler) http.Handler {
 			jsonHandler.ServeHTTP(w, r)
 		}
 	})
+}
+
+func configuredHSTS(policy []bool) bool {
+	return len(policy) == 0 || policy[0]
 }
 
 func requestBodyUnread(r *http.Request) bool {

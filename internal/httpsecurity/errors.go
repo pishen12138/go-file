@@ -18,4 +18,7 @@ var (
 	ErrInvalidProxyCIDR      = errors.New("invalid trusted proxy CIDR")
 	ErrRemoteAddress         = errors.New("invalid remote address")
 	ErrForwardedHeader       = errors.New("invalid forwarded header")
+	ErrInvalidAuthority      = errors.New("invalid request authority")
+	ErrHostNotAllowed        = errors.New("request host is not allowed")
+	ErrInvalidHostPolicy     = errors.New("invalid host policy")
 )

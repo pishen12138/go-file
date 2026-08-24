@@ -6,7 +6,7 @@ The live test is excluded unless the `mysql84integration` build tag is set. From
 go test -tags=mysql84integration ./internal/liveproof -run '^TestOracleMySQL84M1$'
 ```
 
-The test reads `GFP_MYSQL_DSN`, `GFP_MYSQL_CA_FILE`, `GFP_MYSQL_CONTAINER_ID`, `GFP_MYSQL_EXPECTED_IMAGE_DIGEST`, and `GFP_MYSQL_EXPECTED_PARTIAL_REVOKES`. It never logs their values. `GFP_MYSQL_EXPECTED_PARTIAL_REVOKES` must be exactly `0` or `1`, and the live server value must match it. `GFP_MYSQL_EXPECTED_IMAGE_DIGEST` must equal:
+The test reads `GFP_MYSQL_DSN_FILE`, `GFP_MYSQL_CA_FILE`, `GFP_MYSQL_CONTAINER_ID`, `GFP_MYSQL_EXPECTED_IMAGE_DIGEST`, and `GFP_MYSQL_EXPECTED_PARTIAL_REVOKES`. It never logs their values. `GFP_MYSQL_DSN` must be unset. The DSN file must use an absolute canonical non-link path, be a root-owned mode `0400` regular file without additional hard links, and have only root-owned ancestor directories that are not writable by group or other. `GFP_MYSQL_EXPECTED_PARTIAL_REVOKES` must be exactly `0` or `1`, and the live server value must match it. `GFP_MYSQL_EXPECTED_IMAGE_DIGEST` must equal:
 
 ```text
 mysql@sha256:8dbcf531a03aade657e181b9cf2f1d1803ce621a1d55610cb44cb531ab7d7db6

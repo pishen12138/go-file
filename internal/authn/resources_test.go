@@ -3,6 +3,7 @@ package authn
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -10,10 +11,12 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"go-file/internal/intake"
+	"go-file/internal/migrate"
 )
 
 func TestResourceAccessPaginationAndSessionOnlyListing(t *testing.T) {
@@ -85,6 +88,112 @@ func TestResourceAccessPaginationAndSessionOnlyListing(t *testing.T) {
 	}
 }
 
+func TestSharePaginationAndCreationCaps(t *testing.T) {
+	t.Run("cursor pagination", func(t *testing.T) {
+		environment := newTestEnvironment(t, 4)
+		owner := bootstrapAdmin(t, environment)
+		session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+		resource := insertStagedResource(t, environment, owner.ID, 4)
+		created := make([]ShareCredentials, 3)
+		for index := range created {
+			credentials, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, nil, requestAudit(SourceWeb))
+			if err != nil {
+				t.Fatalf("CreateShare(%d) error = %v", index, err)
+			}
+			created[index] = credentials
+		}
+
+		first, err := environment.manager.ListShares(context.Background(), session.Session.Actor, resource.ID, 0, 2)
+		if err != nil {
+			t.Fatalf("ListShares(first) error = %v", err)
+		}
+		if got := shareIDs(first.Shares); fmt.Sprint(got) != fmt.Sprint([]int64{created[2].Metadata.ID, created[1].Metadata.ID}) || !first.HasMore || first.NextBeforeID != created[1].Metadata.ID {
+			t.Fatalf("first Share page = %+v", first)
+		}
+		second, err := environment.manager.ListShares(context.Background(), session.Session.Actor, resource.ID, first.NextBeforeID, 2)
+		if err != nil {
+			t.Fatalf("ListShares(second) error = %v", err)
+		}
+		if got := shareIDs(second.Shares); fmt.Sprint(got) != fmt.Sprint([]int64{created[0].Metadata.ID}) || second.HasMore || second.NextBeforeID != 0 {
+			t.Fatalf("second Share page = %+v", second)
+		}
+		for _, page := range []struct {
+			before int64
+			limit  int
+		}{{before: -1, limit: 20}, {limit: 0}, {limit: maxResourcePageSize + 1}} {
+			if _, err := environment.manager.ListShares(context.Background(), session.Session.Actor, resource.ID, page.before, page.limit); !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("ListShares(before=%d, limit=%d) error = %v, want ErrInvalidInput", page.before, page.limit, err)
+			}
+		}
+	})
+
+	t.Run("current cap is atomic", func(t *testing.T) {
+		environment := newTestEnvironment(t, 4)
+		owner := bootstrapAdmin(t, environment)
+		session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+		resource := insertStagedResource(t, environment, owner.ID, 5)
+		insertShareCapacityRows(t, environment, resource.ID, owner.ID, maxCurrentResourceShares-1, nil)
+
+		start := make(chan struct{})
+		errorsByCall := make(chan error, 2)
+		var wait sync.WaitGroup
+		for index := 0; index < 2; index++ {
+			wait.Add(1)
+			go func() {
+				defer wait.Done()
+				<-start
+				_, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, nil, requestAudit(SourceWeb))
+				errorsByCall <- err
+			}()
+		}
+		close(start)
+		wait.Wait()
+		close(errorsByCall)
+		successes, capacityErrors := 0, 0
+		for err := range errorsByCall {
+			switch {
+			case err == nil:
+				successes++
+			case errors.Is(err, ErrShareCapacity):
+				capacityErrors++
+			default:
+				t.Fatalf("concurrent CreateShare() error = %v", err)
+			}
+		}
+		var total, current int64
+		if err := environment.db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) THEN 1 ELSE 0 END) FROM m2_resource_shares WHERE resource_id = ?`, environment.clock.Now().UnixMicro(), resource.ID).Scan(&total, &current); err != nil {
+			t.Fatal(err)
+		}
+		if successes != 1 || capacityErrors != 1 || total != maxCurrentResourceShares || current != maxCurrentResourceShares {
+			t.Fatalf("atomic cap results successes=%d capacity=%d total=%d current=%d", successes, capacityErrors, total, current)
+		}
+	})
+
+	t.Run("expired rows do not consume current cap", func(t *testing.T) {
+		environment := newTestEnvironment(t, 3)
+		owner := bootstrapAdmin(t, environment)
+		session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+		resource := insertStagedResource(t, environment, owner.ID, 6)
+		expired := environment.clock.Now().Add(-time.Microsecond)
+		insertShareCapacityRows(t, environment, resource.ID, owner.ID, maxCurrentResourceShares, &expired)
+		if _, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, nil, requestAudit(SourceWeb)); err != nil {
+			t.Fatalf("CreateShare() with expired history error = %v", err)
+		}
+	})
+
+	t.Run("historical cap", func(t *testing.T) {
+		environment := newTestEnvironment(t, 3)
+		owner := bootstrapAdmin(t, environment)
+		session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+		resource := insertStagedResource(t, environment, owner.ID, 7)
+		expired := environment.clock.Now().Add(-time.Microsecond)
+		insertShareCapacityRows(t, environment, resource.ID, owner.ID, maxHistoricalResourceShares, &expired)
+		if _, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, nil, requestAudit(SourceWeb)); !errors.Is(err, ErrShareCapacity) {
+			t.Fatalf("CreateShare() at historical cap error = %v, want ErrShareCapacity", err)
+		}
+	})
+}
+
 func TestDeleteResourceAuditFailureRollsBackResourceAndShares(t *testing.T) {
 	environment := newTestEnvironment(t, 3)
 	owner := bootstrapAdmin(t, environment)
@@ -110,6 +219,256 @@ func TestDeleteResourceAuditFailureRollsBackResourceAndShares(t *testing.T) {
 	}
 	if status != ResourceStatusActive || revoked.Valid {
 		t.Fatalf("failed audited delete persisted resource/share state = %q/%v", status, revoked)
+	}
+}
+
+func TestDeleteResourceRejectsClockRollback(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	owner := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	environment.clock.Set(environment.clock.Now().Add(time.Minute))
+	resource := insertStagedResource(t, environment, owner.ID, 21)
+	auditsBefore := auditEventCount(t, environment.db)
+
+	environment.clock.Set(resource.CreatedAt.Add(-time.Microsecond))
+	if err := environment.manager.DeleteResource(context.Background(), session.Session.Actor, resource.ID, requestAudit(SourceWeb)); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("DeleteResource(clock rollback) error = %v, want ErrAuditIntegrity", err)
+	}
+
+	var status string
+	var deletedAt sql.NullInt64
+	if err := environment.db.QueryRow(`SELECT status, deleted_at FROM m2_resources WHERE id = ?`, resource.ID).Scan(&status, &deletedAt); err != nil {
+		t.Fatal(err)
+	}
+	if status != ResourceStatusActive || deletedAt.Valid {
+		t.Fatalf("rejected delete persisted resource state = %q/%v", status, deletedAt)
+	}
+	if auditsAfter := auditEventCount(t, environment.db); auditsAfter != auditsBefore {
+		t.Fatalf("rejected delete appended %d audit events", auditsAfter-auditsBefore)
+	}
+}
+
+func TestAdministratorDeleteResourceHasAuditedAuthority(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	admin := bootstrapAdmin(t, environment)
+	owner, ownerPassword := addUser(t, environment, "admin-delete-owner", RoleUser)
+	replacement, replacementPassword := addUser(t, environment, "admin-delete-replacement", RoleAdmin)
+	adminSession := beginAndLogin(t, environment, admin.Username, testPassword, SourceWeb)
+	ownerSession := beginAndLogin(t, environment, owner.Username, ownerPassword, SourceWeb)
+	service := newIntakeService(t, environment)
+	resource := uploadAuditedResource(t, environment, service, ownerSession.Session.Actor, "admin-delete.bin")
+
+	if err := environment.manager.DeleteResource(context.Background(), adminSession.Session.Actor, resource.ID, requestAudit(SourceWeb)); err != nil {
+		t.Fatalf("DeleteResource(admin) error = %v", err)
+	}
+	var actorID int64
+	if err := environment.db.QueryRow(`SELECT actor_user_id FROM m1_audit_events WHERE target_type = 'resource' AND target_id = ? AND action = 'resource.delete'`, strconv.FormatInt(resource.ID, 10)).Scan(&actorID); err != nil {
+		t.Fatal(err)
+	}
+	if actorID != admin.ID || actorID == owner.ID {
+		t.Fatalf("resource.delete actor = %d, want administrator %d", actorID, admin.ID)
+	}
+	replacementSession := beginAndLogin(t, environment, replacement.Username, replacementPassword, SourceWeb)
+	if _, err := environment.manager.SetUserRole(context.Background(), replacementSession.Session.Actor, SetUserRoleRequest{UserID: admin.ID, Role: RoleUser, Audit: requestAudit(SourceWeb)}); err != nil {
+		t.Fatalf("SetUserRole(delete actor after event) error = %v", err)
+	}
+	if err := environment.manager.VerifyCommittedResourceProjection(context.Background()); err != nil {
+		t.Fatalf("VerifyCommittedResourceProjection(historical admin delete) error = %v", err)
+	}
+}
+
+func TestDeleteResourcePostMutationVerificationRollsBack(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	owner := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	resource := insertStagedResource(t, environment, owner.ID, 22)
+	auditsBefore := auditEventCount(t, environment.db)
+	if _, err := environment.db.Exec(`CREATE TRIGGER corrupt_deleted_resource_projection AFTER INSERT ON m1_audit_events WHEN NEW.action = 'resource.delete' BEGIN UPDATE m2_resources SET updated_at = updated_at + 1 WHERE id = CAST(NEW.target_id AS INTEGER); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.manager.DeleteResource(context.Background(), session.Session.Actor, resource.ID, requestAudit(SourceWeb)); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("DeleteResource(post-mutation mismatch) error = %v, want ErrAuditIntegrity", err)
+	}
+	var status string
+	var deletedAt sql.NullInt64
+	var updatedAt int64
+	if err := environment.db.QueryRow(`SELECT status, deleted_at, updated_at FROM m2_resources WHERE id = ?`, resource.ID).Scan(&status, &deletedAt, &updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if status != ResourceStatusActive || deletedAt.Valid || updatedAt != resource.UpdatedAt.UnixMicro() || auditEventCount(t, environment.db) != auditsBefore {
+		t.Fatalf("post-verification rollback state status=%q deleted=%v updated=%d audit delta=%d", status, deletedAt, updatedAt, auditEventCount(t, environment.db)-auditsBefore)
+	}
+}
+
+func TestResourceAuthorityTransitionInspectMismatchAndApply(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	owner := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	service := newIntakeService(t, environment)
+	resource := uploadAuditedResource(t, environment, service, session.Session.Actor, "transition.bin")
+
+	active, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, ptrTime(environment.clock.Now().Add(4*time.Hour)), requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, nil, requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.manager.RevokeShare(context.Background(), session.Session.Actor, revoked.Metadata.ID, requestAudit(SourceWeb)); err != nil {
+		t.Fatal(err)
+	}
+	var originalRevokedAt int64
+	if err := environment.db.QueryRow(`SELECT revoked_at FROM m2_resource_shares WHERE id = ?`, revoked.Metadata.ID).Scan(&originalRevokedAt); err != nil {
+		t.Fatal(err)
+	}
+	expired, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, ptrTime(environment.clock.Now().Add(time.Hour)), requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment.clock.Set(environment.clock.Now().Add(2 * time.Hour))
+	appendResourceArtifactSeal(t, environment, resource)
+	downgradeResourceAuthorityFixtureToV4(t, environment)
+
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.Close()
+	inspect, err := maintenance.ResourceAuthorityTransitionOperation("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditsBefore := auditEventCount(t, environment.db)
+	digest, err := migrate.InspectResourceAuthorityTransition(context.Background(), environment.db, migrate.SQLite, inspect)
+	if err != nil {
+		t.Fatalf("InspectResourceAuthorityTransition() error = %v", err)
+	}
+	second, err := migrate.InspectResourceAuthorityTransition(context.Background(), environment.db, migrate.SQLite, inspect)
+	if err != nil || second != digest || !validResourceAuthorityDigest(digest) {
+		t.Fatalf("second inspection = %q, %v; want deterministic %q", second, err, digest)
+	}
+	assertV4TransitionUnchanged(t, environment, auditsBefore)
+
+	mismatch, err := maintenance.ResourceAuthorityTransitionOperation(strings.Repeat("0", sha256.Size*2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate.ApplyResourceAuthorityTransition(context.Background(), environment.db, migrate.SQLite, mismatch); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("ApplyResourceAuthorityTransition(mismatch) error = %v, want ErrInvalidInput", err)
+	}
+	assertV4TransitionUnchanged(t, environment, auditsBefore)
+
+	seal, err := maintenance.ResourceAuthorityTransitionOperation(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate.ApplyResourceAuthorityTransition(context.Background(), environment.db, migrate.SQLite, seal); err != nil {
+		t.Fatalf("ApplyResourceAuthorityTransition() error = %v", err)
+	}
+	if err := environment.manager.VerifyCommittedResourceProjection(context.Background()); err != nil {
+		t.Fatalf("VerifyCommittedResourceProjection(transitioned) error = %v", err)
+	}
+	for name, credential := range map[string]ShareCredentials{"active": active, "revoked": revoked, "expired": expired} {
+		if _, err := environment.manager.ResolveShare(context.Background(), credential.Token); !errors.Is(err, ErrNotFound) {
+			t.Errorf("ResolveShare(%s legacy credential) error = %v, want ErrNotFound", name, err)
+		}
+	}
+	if err := environment.manager.VerifyCommittedResourceProjection(context.Background()); err != nil {
+		t.Fatalf("VerifyCommittedResourceProjection(after resolves) error = %v", err)
+	}
+	var activeRevoked, retainedRevoked, expiredRevoked sql.NullInt64
+	if err := environment.db.QueryRow(`SELECT revoked_at FROM m2_resource_shares WHERE id = ?`, active.Metadata.ID).Scan(&activeRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT revoked_at FROM m2_resource_shares WHERE id = ?`, revoked.Metadata.ID).Scan(&retainedRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT revoked_at FROM m2_resource_shares WHERE id = ?`, expired.Metadata.ID).Scan(&expiredRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if !activeRevoked.Valid || !retainedRevoked.Valid || !expiredRevoked.Valid || retainedRevoked.Int64 != originalRevokedAt {
+		t.Fatalf("transitioned Share revocations active=%v retained=%v expired=%v", activeRevoked, retainedRevoked, expiredRevoked)
+	}
+	if err := migrate.ApplyResourceAuthorityTransition(context.Background(), environment.db, migrate.SQLite, seal); !errors.Is(err, migrate.ErrResourceAuthorityTransitionComplete) {
+		t.Fatalf("second ApplyResourceAuthorityTransition() error = %v, want complete", err)
+	}
+}
+
+func TestResourceAuthorityTransitionAcceptsAuditedAdoption(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	owner := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	service := newIntakeService(t, environment)
+	resource := uploadAuditedResource(t, environment, service, session.Session.Actor, "adopted-transition.bin")
+	rewriteResourceLifecycleTail(t, environment, resource, "resource.adopt")
+	appendResourceArtifactSeal(t, environment, resource)
+	downgradeResourceAuthorityFixtureToV4(t, environment)
+
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.Close()
+	inspect, _ := maintenance.ResourceAuthorityTransitionOperation("")
+	digest, err := migrate.InspectResourceAuthorityTransition(context.Background(), environment.db, migrate.SQLite, inspect)
+	if err != nil {
+		t.Fatalf("InspectResourceAuthorityTransition(adopt) error = %v", err)
+	}
+	seal, _ := maintenance.ResourceAuthorityTransitionOperation(digest)
+	if err := migrate.ApplyResourceAuthorityTransition(context.Background(), environment.db, migrate.SQLite, seal); err != nil {
+		t.Fatalf("ApplyResourceAuthorityTransition(adopt) error = %v", err)
+	}
+	if err := environment.manager.VerifyCommittedResourceProjection(context.Background()); err != nil {
+		t.Fatalf("VerifyCommittedResourceProjection(adopt) error = %v", err)
+	}
+}
+
+func TestResourceAuthorityTransitionRejectsArtifactBindingTamperWithoutMutation(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	owner := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	resource := uploadAuditedResource(t, environment, newIntakeService(t, environment), session.Session.Actor, "artifact-tamper.bin")
+	appendResourceArtifactSeal(t, environment, resource)
+	downgradeResourceAuthorityFixtureToV4(t, environment)
+	if _, err := environment.db.Exec(`UPDATE m1_upload_intakes SET artifact_identity = ? WHERE id = ?`, strings.Repeat("d", 48), resource.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.Close()
+	operation, err := maintenance.ResourceAuthorityTransitionOperation("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditsBefore := auditEventCount(t, environment.db)
+	if _, err := migrate.InspectResourceAuthorityTransition(context.Background(), environment.db, migrate.SQLite, operation); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("InspectResourceAuthorityTransition(artifact binding tamper) error = %v, want ErrAuditIntegrity", err)
+	}
+	assertV4TransitionUnchanged(t, environment, auditsBefore)
+}
+
+func appendResourceArtifactSeal(t *testing.T, environment testEnvironment, resource Resource) {
+	t.Helper()
+	tx, err := environment.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(tx)
+	record := intake.RestoreArtifactRecord{ResourceID: resource.ID, OwnerID: resource.OwnerID, StorageKey: resource.StorageKey, ArtifactID: resource.ArtifactID,
+		PriorIdentity: resource.ArtifactIdentity, Size: resource.Size, SHA256: resource.SHA256}
+	if err := environment.manager.appendAuditTx(context.Background(), tx, environment.clock.Now(), auditRecord{AuthMethod: AuthMethodSystem,
+		Metadata: AuditMetadata{RequestID: "system-resource-sealer", Source: SourceSystem}, Event: auditEvent{
+			TargetType: "resource", TargetID: strconv.FormatInt(resource.ID, 10), Action: "resource.seal", Result: "success", Reason: "resource_projection_authenticated",
+			After: map[string]interface{}{"binding": hex.EncodeToString(environment.manager.resourceArtifactBinding(record))},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := commit(tx); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -147,11 +506,11 @@ func TestShareLifecycleExpirationDeletionAndAuditRedaction(t *testing.T) {
 		t.Fatalf("stored share credential = %x/%q", storedMAC, keyID)
 	}
 
-	shares, err := environment.manager.ListShares(context.Background(), ownerSession.Session.Actor, resource.ID)
-	if err != nil || len(shares) != 1 || shares[0].ID != credentials.Metadata.ID || shares[0].RevokedAt != nil {
-		t.Fatalf("ListShares(owner) = %+v, %v", shares, err)
+	page, err := environment.manager.ListShares(context.Background(), ownerSession.Session.Actor, resource.ID, 0, 20)
+	if err != nil || len(page.Shares) != 1 || page.Shares[0].ID != credentials.Metadata.ID || page.Shares[0].RevokedAt != nil {
+		t.Fatalf("ListShares(owner) = %+v, %v", page, err)
 	}
-	if _, err := environment.manager.ListShares(context.Background(), otherSession.Session.Actor, resource.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := environment.manager.ListShares(context.Background(), otherSession.Session.Actor, resource.ID, 0, 20); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ListShares(non-owner) error = %v, want ErrNotFound", err)
 	}
 	if resolved, err := environment.manager.ResolveShare(context.Background(), credentials.Token); err != nil || resolved != resource {
@@ -237,13 +596,19 @@ func TestShareLifecycleExpirationDeletionAndAuditRedaction(t *testing.T) {
 	if _, err := environment.manager.ResolveShare(context.Background(), deleteCredentials.Token); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ResolveShare(resource deleted) error = %v, want ErrNotFound", err)
 	}
-	if _, err := environment.manager.ListShares(context.Background(), ownerSession.Session.Actor, resource.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := environment.manager.ListShares(context.Background(), ownerSession.Session.Actor, resource.ID, 0, 20); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ListShares(resource deleted) error = %v, want ErrNotFound", err)
 	}
 
 	assertResourceAuditRedaction(t, environment, resource, storedMAC, credentials.Token, revokeCredentials.Token, deleteCredentials.Token)
 	if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("VerifyAuditChain() error = %v", err)
+	}
+	if err := environment.manager.VerifyCommittedResourceProjection(context.Background()); err != nil {
+		t.Fatalf("VerifyCommittedResourceProjection(deleted) error = %v", err)
+	}
+	if err := environment.manager.ReconcileResources(context.Background()); err != nil {
+		t.Fatalf("ReconcileResources(deleted) error = %v", err)
 	}
 }
 
@@ -431,7 +796,7 @@ func TestReconcileResourcesDisablesAndSealsLegacyShares(t *testing.T) {
 	}
 }
 
-func TestReconcileResourcesAdoptsLegacyCommittedIntakesIdempotently(t *testing.T) {
+func TestReconcileResourcesRejectsUnauthenticatedLegacyMetadata(t *testing.T) {
 	environment := newTestEnvironment(t, 3)
 	owner := bootstrapAdmin(t, environment)
 	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
@@ -439,40 +804,12 @@ func TestReconcileResourcesAdoptsLegacyCommittedIntakesIdempotently(t *testing.T
 	appendLegacyCommitAudit(t, environment, session.Session.Actor, resource)
 
 	before := auditEventCount(t, environment.db)
-	if err := environment.manager.ReconcileResources(context.Background()); err != nil {
-		t.Fatalf("ReconcileResources() error = %v", err)
+	if err := environment.manager.ReconcileResources(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("ReconcileResources() error = %v, want ErrAuditIntegrity", err)
 	}
-	var adoptedOwner, created, updated int64
-	var status, authMethod, source, requestID, after string
-	if err := environment.db.QueryRow(`SELECT owner_id, status, created_at, updated_at FROM m2_resources WHERE id = ?`, resource.ID).Scan(&adoptedOwner, &status, &created, &updated); err != nil {
-		t.Fatal(err)
-	}
-	if adoptedOwner != owner.ID || status != ResourceStatusActive || created != resource.CreatedAt.UnixMicro() || updated != environment.clock.Now().UnixMicro() {
-		t.Fatalf("adopted resource = owner %d status %q times %d/%d", adoptedOwner, status, created, updated)
-	}
-	if err := environment.db.QueryRow(`SELECT auth_method, source_channel, request_id, after_json FROM m1_audit_events WHERE action = 'resource.adopt' AND target_id = ?`, strconv.FormatInt(resource.ID, 10)).Scan(&authMethod, &source, &requestID, &after); err != nil {
-		t.Fatal(err)
-	}
-	wantAfter := fmt.Sprintf(`{"owner_id":%d,"sha256":"%s","size":%d}`, owner.ID, resource.SHA256, resource.Size)
-	if authMethod != string(AuthMethodSystem) || source != string(SourceSystem) || requestID != "system-resource-reconciler" || after != wantAfter {
-		t.Fatalf("adoption audit = method %q source %q request %q after %s", authMethod, source, requestID, after)
-	}
-	if count, err := environment.manager.VerifyAuditChain(context.Background()); err != nil || count != before+2 {
-		t.Fatalf("VerifyAuditChain() = %d, %v; want %d events", count, err, before+2)
-	}
-
-	if err := environment.manager.ReconcileResources(context.Background()); err != nil {
-		t.Fatalf("second ReconcileResources() error = %v", err)
-	}
-	var resources, adoptionAudits int64
-	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m2_resources WHERE id = ?`, resource.ID).Scan(&resources); err != nil {
-		t.Fatal(err)
-	}
-	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'resource.adopt' AND target_id = ?`, strconv.FormatInt(resource.ID, 10)).Scan(&adoptionAudits); err != nil {
-		t.Fatal(err)
-	}
-	if resources != 1 || adoptionAudits != 1 || auditEventCount(t, environment.db) != before+2 {
-		t.Fatalf("idempotent adoption left resources=%d audits=%d events=%d", resources, adoptionAudits, auditEventCount(t, environment.db))
+	assertResourceWasNotAdopted(t, environment.db, resource.ID)
+	if auditEventCount(t, environment.db) != before {
+		t.Fatalf("failed reconciliation appended audit events: before=%d after=%d", before, auditEventCount(t, environment.db))
 	}
 }
 
@@ -496,6 +833,119 @@ func TestResourceArtifactIDTamperingFailsClosed(t *testing.T) {
 	}
 }
 
+func TestResourceProjectionFieldTamperingFailsClosed(t *testing.T) {
+	tests := []struct {
+		name      string
+		deleted   bool
+		needsUser bool
+		mutate    func(*testing.T, testEnvironment, Resource, User)
+	}{
+		{name: "original filename", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET original_filename = 'tampered.bin' WHERE id = ?`, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "content type", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET content_type = 'text/html' WHERE id = ?`, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "owner", needsUser: true, mutate: func(t *testing.T, environment testEnvironment, resource Resource, other User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET user_id = ? WHERE id = ?`, other.ID, resource.ID)
+			mustExec(t, err)
+			_, err = environment.db.Exec(`UPDATE m2_resources SET owner_id = ? WHERE id = ?`, other.ID, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "storage key", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET storage_key = ? WHERE id = ?`, strings.Repeat("e", 64), resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "artifact ID", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET artifact_id = ? WHERE id = ?`, strings.Repeat("d", 64), resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "artifact identity", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET artifact_identity = ? WHERE id = ?`, strings.Repeat("c", 48), resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "artifact size", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET expected_size = expected_size + 1, received_size = received_size + 1 WHERE id = ?`, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "artifact SHA256", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET content_sha256 = ? WHERE id = ?`, bytes.Repeat([]byte{0xab}, sha256.Size), resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "intake status", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET status = 'reserved' WHERE id = ?`, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "artifact expected", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m1_upload_intakes SET artifact_expected = '0' WHERE id = ?`, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "resource status", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			deleted := resource.CreatedAt.Add(time.Microsecond).UnixMicro()
+			_, err := environment.db.Exec(`UPDATE m2_resources SET status = 'deleted', deleted_at = ?, updated_at = ? WHERE id = ?`, deleted, deleted, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "created time", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m2_resources SET created_at = created_at - 1, updated_at = updated_at - 1 WHERE id = ?`, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "updated time", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m2_resources SET updated_at = updated_at + 1 WHERE id = ?`, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "deleted time", deleted: true, mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`UPDATE m2_resources SET deleted_at = deleted_at + 1, updated_at = updated_at + 1 WHERE id = ?`, resource.ID)
+			mustExec(t, err)
+		}},
+		{name: "binding version marker", mutate: func(t *testing.T, environment testEnvironment, resource Resource, _ User) {
+			_, err := environment.db.Exec(`DELETE FROM m2_resource_projection_versions WHERE resource_id = ?`, resource.ID)
+			mustExec(t, err)
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			environment := newTestEnvironment(t, 4)
+			owner := bootstrapAdmin(t, environment)
+			session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+			service := newIntakeService(t, environment)
+			resource := uploadAuditedResource(t, environment, service, session.Session.Actor, "projection.bin")
+			share, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, nil, requestAudit(SourceWeb))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var other User
+			if test.needsUser {
+				other, _ = addUser(t, environment, "projection-other", RoleUser)
+			}
+			if test.deleted {
+				environment.clock.Set(environment.clock.Now().Add(time.Minute))
+				if err := environment.manager.DeleteResource(context.Background(), session.Session.Actor, resource.ID, requestAudit(SourceWeb)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			test.mutate(t, environment, resource, other)
+
+			if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
+				t.Fatalf("audit chain changed with SQL projection tamper: %v", err)
+			}
+			if _, err := environment.manager.GetResource(context.Background(), session.Session.Actor, resource.ID); !errors.Is(err, ErrAuditIntegrity) {
+				t.Errorf("GetResource() error = %v, want ErrAuditIntegrity", err)
+			}
+			if _, err := environment.manager.ListResources(context.Background(), session.Session.Actor, 0, 20); !errors.Is(err, ErrAuditIntegrity) {
+				t.Errorf("ListResources() error = %v, want ErrAuditIntegrity", err)
+			}
+			if _, err := environment.manager.ResolveShare(context.Background(), share.Token); !errors.Is(err, ErrAuditIntegrity) {
+				t.Errorf("ResolveShare() error = %v, want ErrAuditIntegrity", err)
+			}
+			if err := environment.manager.ReconcileResources(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+				t.Errorf("ReconcileResources() error = %v, want ErrAuditIntegrity", err)
+			}
+		})
+	}
+}
+
 func TestReconcileResourcesFailsClosedAndRollsBack(t *testing.T) {
 	t.Run("missing commit audit", func(t *testing.T) {
 		environment := newTestEnvironment(t, 2)
@@ -507,17 +957,36 @@ func TestReconcileResourcesFailsClosedAndRollsBack(t *testing.T) {
 		assertResourceWasNotAdopted(t, environment.db, resource.ID)
 	})
 
-	t.Run("adoption audit failure", func(t *testing.T) {
+	t.Run("resource and intake rows removed", func(t *testing.T) {
+		environment := newTestEnvironment(t, 3)
+		owner := bootstrapAdmin(t, environment)
+		session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+		resource := insertStagedResource(t, environment, owner.ID, 35)
+		if _, err := environment.db.Exec(`DELETE FROM m2_resources WHERE id = ?`, resource.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := environment.db.Exec(`DELETE FROM m1_upload_intakes WHERE id = ?`, resource.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := environment.manager.VerifyCommittedResourceProjection(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+			t.Fatalf("VerifyCommittedResourceProjection(removed projection) error = %v, want ErrAuditIntegrity", err)
+		}
+		if _, err := environment.manager.ListResources(context.Background(), session.Session.Actor, 0, 20); !errors.Is(err, ErrAuditIntegrity) {
+			t.Fatalf("ListResources(removed projection) error = %v, want ErrAuditIntegrity", err)
+		}
+		if err := environment.manager.ReconcileResources(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+			t.Fatalf("ReconcileResources(removed projection) error = %v, want ErrAuditIntegrity", err)
+		}
+	})
+
+	t.Run("legacy metadata is not accepted even when commit audit exists", func(t *testing.T) {
 		environment := newTestEnvironment(t, 2)
 		owner := bootstrapAdmin(t, environment)
 		session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
 		resource := insertLegacyStagedIntake(t, environment, owner.ID, 32)
 		appendLegacyCommitAudit(t, environment, session.Session.Actor, resource)
-		if _, err := environment.db.Exec(`CREATE TRIGGER fail_resource_adopt_audit BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'resource.adopt' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`); err != nil {
-			t.Fatal(err)
-		}
-		if err := environment.manager.ReconcileResources(context.Background()); !errors.Is(err, ErrAudit) {
-			t.Fatalf("ReconcileResources() error = %v, want ErrAudit", err)
+		if err := environment.manager.ReconcileResources(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+			t.Fatalf("ReconcileResources() error = %v, want ErrAuditIntegrity", err)
 		}
 		assertResourceWasNotAdopted(t, environment.db, resource.ID)
 	})
@@ -564,11 +1033,8 @@ func TestBeginRestoreRollsBackLegacyReconciliationWhenMarkerFails(t *testing.T) 
 	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := environment.db.Exec(`CREATE TRIGGER fail_restore_begin_audit BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'operator.restore_begin' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if err := maintenance.BeginRestore(context.Background()); !errors.Is(err, ErrAudit) {
-		t.Fatalf("BeginRestore() error = %v, want ErrAudit", err)
+	if err := maintenance.BeginRestore(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("BeginRestore() error = %v, want ErrAuditIntegrity", err)
 	}
 	assertResourceWasNotAdopted(t, environment.db, resource.ID)
 	var restoreBegins int64
@@ -586,7 +1052,7 @@ func TestBeginRestoreRollsBackLegacyReconciliationWhenMarkerFails(t *testing.T) 
 	}
 }
 
-func TestBeginRestoreAtomicallyReconcilesLegacyResourceAndMarksPending(t *testing.T) {
+func TestBeginRestoreRejectsUnauthenticatedLegacyResource(t *testing.T) {
 	environment := newTestEnvironment(t, 3)
 	owner := bootstrapAdmin(t, environment)
 	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
@@ -600,30 +1066,18 @@ func TestBeginRestoreAtomicallyReconcilesLegacyResourceAndMarksPending(t *testin
 	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := maintenance.BeginRestore(context.Background()); err != nil {
-		t.Fatalf("BeginRestore() error = %v", err)
+	if err := maintenance.BeginRestore(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("BeginRestore() error = %v, want ErrAuditIntegrity", err)
 	}
-	var resources, adoptionID, beginID, headID int64
+	var resources, begins int64
 	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m2_resources WHERE id = ?`, resource.ID).Scan(&resources); err != nil {
 		t.Fatal(err)
 	}
-	if err := environment.db.QueryRow(`SELECT event_id FROM m1_audit_events WHERE action = 'resource.adopt' AND target_id = ?`, strconv.FormatInt(resource.ID, 10)).Scan(&adoptionID); err != nil {
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events WHERE action = 'operator.restore_begin'`).Scan(&begins); err != nil {
 		t.Fatal(err)
 	}
-	if err := environment.db.QueryRow(`SELECT event_id FROM m1_audit_events WHERE action = 'operator.restore_begin'`).Scan(&beginID); err != nil {
-		t.Fatal(err)
-	}
-	if err := environment.db.QueryRow(`SELECT last_event_id FROM m1_audit_head WHERE id = 1`).Scan(&headID); err != nil {
-		t.Fatal(err)
-	}
-	if resources != 1 || adoptionID <= 0 || beginID != adoptionID+1 || headID != beginID {
-		t.Fatalf("atomic restore state = resources %d events %d/%d head %d", resources, adoptionID, beginID, headID)
-	}
-	if err := maintenance.VerifyRestoreComplete(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
-		t.Fatalf("VerifyRestoreComplete() error = %v, want ErrAuditIntegrity", err)
-	}
-	if _, err := environment.manager.VerifyAuditChain(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
-		t.Fatalf("VerifyAuditChain() error = %v, want ErrAuditIntegrity", err)
+	if resources != 0 || begins != 0 {
+		t.Fatalf("failed restore persisted resources=%d begin events=%d", resources, begins)
 	}
 }
 
@@ -648,6 +1102,9 @@ func insertStagedResource(t *testing.T, environment testEnvironment, ownerID int
 	if _, err := environment.db.Exec(`INSERT INTO m2_resources (id, owner_id, status, deleted_at, created_at, updated_at) VALUES (?, ?, 'active', NULL, ?, ?)`, id, ownerID, now.UnixMicro(), now.UnixMicro()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := environment.db.Exec(`INSERT INTO m2_resource_projection_versions (resource_id, binding_version) VALUES (?, ?)`, id, resourceBindingVersion); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := environment.db.Exec(`INSERT INTO m1_quota_reservations (intake_id, user_id, reserved_bytes, expires_at, released_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`, id, ownerID, size, now.Add(time.Hour).UnixMicro(), now.UnixMicro(), now.UnixMicro()); err != nil {
 		t.Fatal(err)
 	}
@@ -657,11 +1114,13 @@ func insertStagedResource(t *testing.T, environment testEnvironment, ownerID int
 	}
 	defer rollback(tx)
 	actorID := ownerID
-	resourceRecord := intake.RestoreArtifactRecord{ResourceID: id, OwnerID: ownerID, StorageKey: storageKey, ArtifactID: artifactID, PriorIdentity: identity, Size: size, SHA256: hex.EncodeToString(checksum)}
+	projection := resourceProjection{ResourceID: id, IntakeOwnerID: ownerID, OwnerID: ownerID, OriginalFilename: fmt.Sprintf("resource-%d.txt", seed), ContentType: "text/plain",
+		StorageKey: storageKey, ArtifactID: artifactID, ArtifactIdentity: sql.NullString{String: identity, Valid: true}, ExpectedSize: size, ReceivedSize: size, SHA256: checksum,
+		IntakeStatus: "staged", ArtifactExpected: 1, Status: ResourceStatusActive, CreatedAt: now.UnixMicro(), UpdatedAt: now.UnixMicro(), BindingVersion: sql.NullInt64{Int64: resourceBindingVersion, Valid: true}}
 	for _, record := range []auditRecord{
 		{ActorUserID: &actorID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "upload", TargetID: storageKey, Action: "upload.reserved", Result: "success", Reason: "upload_reservation_created", After: map[string]interface{}{"owner_id": ownerID, "storage_key": storageKey, "size": size}}},
 		{ActorUserID: &actorID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "upload", TargetID: storageKey, Action: "upload.committed", Result: "success", Reason: "upload_committed", After: map[string]interface{}{"owner_id": ownerID, "size": size, "sha256": hex.EncodeToString(checksum), "durability": "file_and_directory_synced"}}},
-		{ActorUserID: &actorID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "resource", TargetID: strconv.FormatInt(id, 10), Action: "resource.create", Result: "success", Reason: "resource_created", After: map[string]interface{}{"binding": hex.EncodeToString(environment.manager.resourceArtifactBinding(resourceRecord)), "owner_id": ownerID, "size": size, "sha256": hex.EncodeToString(checksum)}}},
+		{ActorUserID: &actorID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "resource", TargetID: strconv.FormatInt(id, 10), Action: "resource.create", Result: "success", Reason: "resource_created", After: environment.manager.resourceCreateAuditState(projection)}},
 	} {
 		if err := environment.manager.appendAuditTx(context.Background(), tx, now, record); err != nil {
 			t.Fatal(err)
@@ -783,6 +1242,92 @@ func rewriteShareCreateAsLegacyTail(t *testing.T, environment testEnvironment, s
 	}
 }
 
+func rewriteResourceLifecycleTail(t *testing.T, environment testEnvironment, resource Resource, action string) {
+	t.Helper()
+	var eventID, occurred int64
+	var previousHash []byte
+	if err := environment.db.QueryRow(`SELECT event_id, occurred_at, previous_hash FROM m1_audit_events WHERE target_type = 'resource' AND target_id = ? AND action = 'resource.create'`, strconv.FormatInt(resource.ID, 10)).Scan(&eventID, &occurred, &previousHash); err != nil {
+		t.Fatal(err)
+	}
+	actorID := resource.OwnerID
+	record := auditRecord{ActorUserID: &actorID, Event: auditEvent{TargetType: "resource", TargetID: strconv.FormatInt(resource.ID, 10), Result: "success"}}
+	switch action {
+	case "resource.create":
+		record.AuthMethod = AuthMethodSession
+		record.Metadata = requestAudit(SourceWeb)
+		record.Event.Action = action
+		record.Event.Reason = "resource_created"
+		record.Event.After = map[string]interface{}{
+			"binding": hex.EncodeToString(environment.manager.resourceArtifactBinding(intake.RestoreArtifactRecord{
+				ResourceID: resource.ID, OwnerID: resource.OwnerID, StorageKey: resource.StorageKey, ArtifactID: resource.ArtifactID,
+				PriorIdentity: resource.ArtifactIdentity, Size: resource.Size, SHA256: resource.SHA256,
+			})),
+			"owner_id": resource.OwnerID, "sha256": resource.SHA256, "size": resource.Size,
+		}
+	case "resource.adopt":
+		record.AuthMethod = AuthMethodSystem
+		record.Metadata = AuditMetadata{RequestID: "system-resource-reconciler", Source: SourceSystem}
+		record.Event.Action = action
+		record.Event.Reason = "resource_adopted"
+		record.Event.After = map[string]interface{}{"owner_id": resource.OwnerID, "sha256": resource.SHA256, "size": resource.Size}
+	default:
+		t.Fatalf("unsupported lifecycle rewrite %q", action)
+	}
+	_, beforeJSON, afterJSON, canonical, err := canonicalHistoricalAuditEvent(eventID, fromMicros(occurred), record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventHash := keyedHMAC(environment.keys.Audit, "audit-event", previousHash, canonical)
+	anchor := environment.manager.auditAnchor(eventID, eventHash)
+	result, err := environment.db.Exec(`UPDATE m1_audit_events SET auth_method = ?, action = ?, reason = ?, request_id = ?, source_channel = ?, before_json = ?, after_json = ?, event_hash = ? WHERE event_id = ?`,
+		record.AuthMethod, record.Event.Action, record.Event.Reason, record.Metadata.RequestID, record.Metadata.Source, beforeJSON, afterJSON, eventHash, eventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		t.Fatalf("lifecycle rewrite rows = %d, %v", changed, err)
+	}
+	if _, err := environment.db.Exec(`UPDATE m1_audit_head SET last_event_hash = ?, anchor_hmac = ? WHERE id = 1 AND last_event_id = ?`, eventHash, anchor, eventID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func downgradeResourceAuthorityFixtureToV4(t *testing.T, environment testEnvironment) {
+	t.Helper()
+	if _, err := environment.db.Exec(`DROP TABLE m1_http_listener_control`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.db.Exec(`DROP TABLE m2_resource_projection_versions`); err != nil {
+		t.Fatal(err)
+	}
+	result, err := environment.db.Exec(`DELETE FROM schema_migrations WHERE version IN (5, 6)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 2 {
+		t.Fatalf("delete v5-v6 ledger rows = %d, %v", changed, err)
+	}
+	if err := migrate.VerifyCatalogPrefixSchema(context.Background(), environment.db, migrate.SQLite, 4); err != nil {
+		t.Fatalf("VerifyCatalogPrefixSchema(v4 fixture) error = %v", err)
+	}
+}
+
+func assertV4TransitionUnchanged(t *testing.T, environment testEnvironment, audits int64) {
+	t.Helper()
+	var migrations, markers int64
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'm2_resource_projection_versions'`).Scan(&markers); err != nil {
+		t.Fatal(err)
+	}
+	if migrations != 4 || markers != 0 || auditEventCount(t, environment.db) != audits {
+		t.Fatalf("rejected/inspected transition changed ledger=%d markers=%d audits=%d", migrations, markers, auditEventCount(t, environment.db)-audits)
+	}
+}
+
+func ptrTime(value time.Time) *time.Time { return &value }
+
 func mustExec(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -796,6 +1341,29 @@ func resourceIDs(resources []Resource) []int64 {
 		ids[index] = resources[index].ID
 	}
 	return ids
+}
+
+func shareIDs(shares []Share) []int64 {
+	ids := make([]int64, len(shares))
+	for index := range shares {
+		ids[index] = shares[index].ID
+	}
+	return ids
+}
+
+func insertShareCapacityRows(t *testing.T, environment testEnvironment, resourceID, creatorID int64, count int, expiresAt *time.Time) {
+	t.Helper()
+	created := environment.clock.Now().Add(-2 * time.Hour)
+	if expiresAt == nil {
+		created = environment.clock.Now()
+	}
+	for index := 0; index < count; index++ {
+		mac := sha256.Sum256([]byte(fmt.Sprintf("capacity-share-%d-%d", resourceID, index)))
+		if _, err := environment.db.Exec(`INSERT INTO m2_resource_shares (resource_id, creator_user_id, token_hmac, key_id, expires_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+			resourceID, creatorID, mac[:], shareHMACKeyID, nullableTimeMicros(expiresAt), created.UnixMicro(), created.UnixMicro()); err != nil {
+			t.Fatalf("insert Share capacity row %d: %v", index, err)
+		}
+	}
 }
 
 func auditEventCount(t *testing.T, db *sql.DB) int64 {

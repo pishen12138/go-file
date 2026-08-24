@@ -18,21 +18,24 @@ import (
 )
 
 const (
-	sharePrefix         = "gfs_v1_"
-	shareHMACKeyID      = "share-hmac-v1"
-	maxResourcePageSize = 100
+	sharePrefix                 = "gfs_v1_"
+	shareHMACKeyID              = "share-hmac-v1"
+	maxResourcePageSize         = 100
+	maxCurrentResourceShares    = 32
+	maxHistoricalResourceShares = 1000
+	resourceBindingVersion      = 1
 )
 
 const resourceColumns = `r.id, r.owner_id, i.original_filename, i.content_type, i.received_size, i.content_sha256, r.status, r.created_at, r.updated_at, r.deleted_at, i.storage_key, i.artifact_id, i.artifact_identity`
 
-// ReconcileResources adopts committed M1 uploads created before the Resource
-// schema existed, then verifies the one-to-one committed projection. It is
+// ReconcileResources verifies the one-to-one committed projection and rejects
+// legacy staged metadata that lacks a versioned Resource binding. It is
 // idempotent and must complete before the HTTP listener opens.
 func (m *Manager) ReconcileResources(ctx context.Context) error {
-	return m.reconcileResources(ctx, true)
+	return m.reconcileResources(ctx)
 }
 
-func (m *Manager) reconcileResources(ctx context.Context, authenticateLegacy bool) error {
+func (m *Manager) reconcileResources(ctx context.Context) error {
 	if err := validateContext(ctx); err != nil {
 		return err
 	}
@@ -48,13 +51,13 @@ func (m *Manager) reconcileResources(ctx context.Context, authenticateLegacy boo
 	if err := m.lockAuditAppendTx(ctx, tx); err != nil {
 		return err
 	}
-	if err := m.reconcileResourcesTx(ctx, tx, authenticateLegacy); err != nil {
+	if err := m.reconcileResourcesTx(ctx, tx); err != nil {
 		return err
 	}
 	return commit(tx)
 }
 
-func (m *Manager) reconcileResourcesTx(ctx context.Context, tx *sql.Tx, authenticateLegacy bool) error {
+func (m *Manager) reconcileResourcesTx(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT i.id, i.user_id, i.storage_key, i.artifact_id, i.expected_size, i.received_size, i.content_sha256, i.created_at, CASE WHEN i.artifact_expected = '1' THEN 1 ELSE 0 END
 FROM m1_upload_intakes i
 LEFT JOIN m2_resources r ON r.id = i.id
@@ -92,24 +95,9 @@ ORDER BY i.id`)
 		return ErrInternal
 	}
 	if len(pending) != 0 {
-		if err := m.verifyAuditPresence(ctx, tx); err != nil {
-			return err
-		}
-	}
-	for _, item := range pending {
-		if err := m.verifyLegacyResourceAdoptionTx(ctx, tx, item.id, item.ownerID, item.storageKey, item.expectedSize, item.checksum); err != nil {
-			return ErrAuditIntegrity
-		}
-		now := m.now()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO m2_resources (id, owner_id, status, deleted_at, created_at, updated_at) VALUES (?, ?, 'active', NULL, ?, ?)`, item.id, item.ownerID, item.created, now.UnixMicro()); err != nil {
-			return ErrInternal
-		}
-		if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &item.ownerID, AuthMethod: AuthMethodSystem, Metadata: AuditMetadata{RequestID: "system-resource-reconciler", Source: SourceSystem}, Event: auditEvent{
-			TargetType: "resource", TargetID: strconv.FormatInt(item.id, 10), Action: "resource.adopt", Result: "success", Reason: "resource_adopted",
-			After: map[string]interface{}{"owner_id": item.ownerID, "size": item.expectedSize, "sha256": hex.EncodeToString(item.checksum)},
-		}}); err != nil {
-			return err
-		}
+		// Filename and MIME were not authenticated by the legacy intake audit.
+		// Never turn those database values into trusted Resource metadata online.
+		return ErrAuditIntegrity
 	}
 	var missing, unexplained int64
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_upload_intakes i LEFT JOIN m2_resources r ON r.id = i.id WHERE i.status = 'staged' AND r.id IS NULL`).Scan(&missing); err != nil {
@@ -124,95 +112,8 @@ ORDER BY i.id`)
 	if err := m.reconcileLegacySharesTx(ctx, tx); err != nil {
 		return err
 	}
-	if authenticateLegacy {
-		if err := m.sealLegacyResourceArtifactsTx(ctx, tx); err != nil {
-			return err
-		}
-	}
-	if err := m.verifyCommittedResourceProjectionModeTx(ctx, tx, !authenticateLegacy); err != nil {
+	if err := m.verifyCommittedResourceProjectionTx(ctx, tx); err != nil {
 		return err
-	}
-	return nil
-}
-
-func (m *Manager) sealLegacyResourceArtifactsTx(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT `+restoreArtifactSelect(m.dialect)+`
-		FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id
-		WHERE i.status = 'staged' AND i.artifact_expected = '1' ORDER BY i.storage_key`)
-	if err != nil {
-		return ErrInternal
-	}
-	records := make([]intake.RestoreArtifactRecord, 0)
-	for rows.Next() {
-		record, err := scanRestoreArtifact(rows)
-		if err != nil {
-			_ = rows.Close()
-			return err
-		}
-		records = append(records, record)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return ErrInternal
-	}
-	if err := rows.Close(); err != nil {
-		return ErrInternal
-	}
-	for _, record := range records {
-		if err := m.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
-			return err
-		}
-		if err := m.verifyResourceArtifactAuthorityTx(ctx, tx, record, true); err != nil {
-			return err
-		}
-		resourceID := strconv.FormatInt(record.ResourceID, 10)
-		if err := m.verifyResourceArtifactAuthorityTx(ctx, tx, record, false); err == nil {
-			continue
-		}
-		if err := m.appendAuditTx(ctx, tx, m.now(), auditRecord{AuthMethod: AuthMethodSystem, Metadata: AuditMetadata{RequestID: "system-resource-sealer", Source: SourceSystem}, Event: auditEvent{
-			TargetType: "resource", TargetID: resourceID, Action: "resource.seal", Result: "success", Reason: "resource_projection_authenticated",
-			After: map[string]interface{}{"binding": hex.EncodeToString(m.resourceArtifactBinding(record))},
-		}}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (m *Manager) verifyLegacyResourceAdoptionTx(ctx context.Context, tx *sql.Tx, id, ownerID int64, storageKey string, size int64, checksum []byte) error {
-	if _, err := validateStorageKey(storageKey); err != nil {
-		return ErrAuditIntegrity
-	}
-	resourceID := strconv.FormatInt(id, 10)
-	var lifecycleAudits int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE target_type = 'resource' AND target_id = ? AND action IN ('resource.create', 'resource.adopt', 'resource.delete')`, resourceID).Scan(&lifecycleAudits); err != nil || lifecycleAudits != 0 {
-		return ErrAuditIntegrity
-	}
-	const predicate = `target_type = 'upload' AND target_id = ? AND action = 'upload.committed' AND result = 'success' AND reason = 'upload_committed'`
-	var count int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE `+predicate, storageKey).Scan(&count); err != nil || count != 1 {
-		return ErrAuditIntegrity
-	}
-	var actor sql.NullInt64
-	var afterJSON sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT actor_user_id, after_json FROM m1_audit_events WHERE `+predicate, storageKey).Scan(&actor, &afterJSON); err != nil || !actor.Valid || actor.Int64 != ownerID || !afterJSON.Valid {
-		return ErrAuditIntegrity
-	}
-	var after map[string]interface{}
-	if decodeCanonicalObject(afterJSON.String, &after) != nil || !auditExactFields(after, "durability", "owner_id", "sha256", "size") {
-		return ErrAuditIntegrity
-	}
-	auditOwner, ownerOK := auditIntegerField(after, "owner_id")
-	auditSize, sizeOK := auditIntegerField(after, "size")
-	auditChecksum, checksumOK := auditStringField(after, "sha256")
-	durability, durabilityOK := auditStringField(after, "durability")
-	if !ownerOK || auditOwner != ownerID || !sizeOK || auditSize != size || !checksumOK || auditChecksum != hex.EncodeToString(checksum) || !durabilityOK ||
-		!auditReasonIn(durability, "file_and_directory_synced", "file_synced_directory_unsupported") {
-		return ErrAuditIntegrity
-	}
-	row := tx.QueryRowContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE `+predicate, storageKey)
-	if _, _, _, err := m.verifyAuditEventRow(row); err != nil {
-		return ErrAuditIntegrity
 	}
 	return nil
 }
@@ -236,6 +137,9 @@ func (m *Manager) ListResources(ctx context.Context, actor Actor, beforeID int64
 	validated, err := m.validateActorTx(ctx, tx, actor, actorRequirements{sessionOnly: true})
 	if err != nil {
 		return ResourcePage{}, finishActorValidation(tx, err, ErrUnauthenticated)
+	}
+	if err := m.verifyCommittedResourceProjectionTx(ctx, tx); err != nil {
+		return ResourcePage{}, err
 	}
 
 	where := `r.status = 'active' AND i.status = 'staged' AND i.user_id = r.owner_id AND i.artifact_expected = '1' AND i.expected_size = i.received_size`
@@ -340,6 +244,13 @@ func (m *Manager) DeleteResource(ctx context.Context, actor Actor, id int64, met
 	if err != nil {
 		return err
 	}
+	before, err := m.readResourceProjectionTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if now.UnixMicro() < before.CreatedAt {
+		return ErrAuditIntegrity
+	}
 	shares, err := m.readShareProjectionsTx(ctx, tx, id, true)
 	if err != nil {
 		return err
@@ -356,6 +267,10 @@ func (m *Manager) DeleteResource(ctx context.Context, actor Actor, id int64, met
 	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
 		return ErrNotFound
 	}
+	after := before
+	after.Status = ResourceStatusDeleted
+	after.DeletedAt = sql.NullInt64{Int64: now.UnixMicro(), Valid: true}
+	after.UpdatedAt = now.UnixMicro()
 	for _, share := range shares {
 		if share.RevokedAt.Valid {
 			continue
@@ -379,49 +294,82 @@ func (m *Manager) DeleteResource(ctx context.Context, actor Actor, id int64, met
 	}
 	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{
 		TargetType: "resource", TargetID: strconv.FormatInt(id, 10), Action: "resource.delete", Result: "success", Reason: "resource_deleted",
-		Before: map[string]interface{}{"status": ResourceStatusActive}, After: map[string]interface{}{"status": ResourceStatusDeleted},
+		Before: resourceTransitionAuditState(m.resourceProjectionBinding(before), ResourceStatusActive),
+		After:  resourceTransitionAuditState(m.resourceProjectionBinding(after), ResourceStatusDeleted),
 	}}); err != nil {
+		return err
+	}
+	if err := m.verifyCommittedResourceProjectionTx(ctx, tx); err != nil {
 		return err
 	}
 	return commit(tx)
 }
 
-// ListShares returns all current and historical share metadata for an active
-// resource to its owner or an administrator.
-func (m *Manager) ListShares(ctx context.Context, actor Actor, resourceID int64) ([]Share, error) {
+// ListShares returns current and historical share metadata in descending ID
+// order. beforeID is an exclusive cursor; zero starts at the newest share.
+func (m *Manager) ListShares(ctx context.Context, actor Actor, resourceID, beforeID int64, limit int) (SharePage, error) {
 	if err := validateContext(ctx); err != nil {
-		return nil, err
+		return SharePage{}, err
 	}
-	if resourceID <= 0 {
-		return nil, fmt.Errorf("%w: invalid resource ID", ErrInvalidInput)
+	if resourceID <= 0 || beforeID < 0 || limit < 1 || limit > maxResourcePageSize {
+		return SharePage{}, fmt.Errorf("%w: invalid share page", ErrInvalidInput)
 	}
 	m.usageMu.Lock()
 	defer m.usageMu.Unlock()
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, ErrInternal
+		return SharePage{}, ErrInternal
 	}
 	defer rollback(tx)
 	validated, err := m.validateActorTx(ctx, tx, actor, actorRequirements{sessionOnly: true})
 	if err != nil {
-		return nil, finishActorValidation(tx, err, ErrUnauthenticated)
+		return SharePage{}, finishActorValidation(tx, err, ErrUnauthenticated)
 	}
 	_, err = m.resourceTx(ctx, tx, resourceID, validated.UserID, validated.Role == RoleAdmin, false)
 	if err != nil {
-		return nil, err
+		return SharePage{}, err
 	}
-	projections, err := m.readShareProjectionsTx(ctx, tx, resourceID, false)
+	query := `SELECT id, resource_id, creator_user_id, token_hmac, key_id, expires_at, revoked_at, created_at, updated_at FROM m2_resource_shares WHERE resource_id = ?`
+	arguments := []interface{}{resourceID}
+	if beforeID > 0 {
+		query += ` AND id < ?`
+		arguments = append(arguments, beforeID)
+	}
+	query += ` ORDER BY id DESC LIMIT ?`
+	arguments = append(arguments, limit+1)
+	rows, err := tx.QueryContext(ctx, query, arguments...)
 	if err != nil {
-		return nil, err
+		return SharePage{}, ErrInternal
 	}
-	shares := make([]Share, 0, len(projections))
+	defer rows.Close()
+	projections := make([]shareProjection, 0, limit+1)
+	for rows.Next() {
+		projection, err := scanShareProjection(rows)
+		if err != nil {
+			return SharePage{}, err
+		}
+		projections = append(projections, projection)
+	}
+	if err := rows.Err(); err != nil {
+		return SharePage{}, ErrInternal
+	}
+	if err := rows.Close(); err != nil {
+		return SharePage{}, ErrInternal
+	}
 	for _, projection := range projections {
 		if err := m.verifyShareProjectionRecordTx(ctx, tx, projection, ResourceStatusActive); err != nil {
-			return nil, err
+			return SharePage{}, err
 		}
-		shares = append(shares, projection.metadata())
 	}
-	return shares, nil
+	page := SharePage{Shares: make([]Share, 0, min(len(projections), limit))}
+	for _, projection := range projections[:min(len(projections), limit)] {
+		page.Shares = append(page.Shares, projection.metadata())
+	}
+	if len(projections) > limit {
+		page.HasMore = true
+		page.NextBeforeID = page.Shares[len(page.Shares)-1].ID
+	}
+	return page, nil
 }
 
 // CreateShare creates a share credential. Only its keyed HMAC is persisted.
@@ -441,13 +389,6 @@ func (m *Manager) CreateShare(ctx context.Context, actor Actor, resourceID int64
 		value := fromMicros(expiresAt.UTC().UnixMicro())
 		expiry = &value
 	}
-	secret, err := m.randomBytes(secretLength)
-	if err != nil {
-		return ShareCredentials{}, err
-	}
-	token := sharePrefix + base64.RawURLEncoding.EncodeToString(secret)
-	mac := m.shareTokenHMAC(secret)
-
 	m.mutationMu.Lock()
 	defer m.mutationMu.Unlock()
 	m.usageMu.Lock()
@@ -465,10 +406,36 @@ func (m *Manager) CreateShare(ctx context.Context, actor Actor, resourceID int64
 	if err != nil {
 		return ShareCredentials{}, finishActorValidation(tx, err, ErrUnauthenticated)
 	}
+	if m.dialect == migrate.SQLite {
+		// SQLite has no row-level SELECT FOR UPDATE. This no-op write obtains its
+		// database writer lock before the Resource lock/check and Share counts.
+		if _, err := tx.ExecContext(ctx, `UPDATE m2_resources SET updated_at = updated_at WHERE id = ? AND status = 'active'`, resourceID); err != nil {
+			return ShareCredentials{}, ErrInternal
+		}
+	}
 	_, err = m.resourceTx(ctx, tx, resourceID, validated.UserID, validated.Role == RoleAdmin, true)
 	if err != nil {
 		return ShareCredentials{}, err
 	}
+	shares, err := m.readShareCapacityProjectionsTx(ctx, tx, resourceID)
+	if err != nil {
+		return ShareCredentials{}, err
+	}
+	current := 0
+	for _, share := range shares {
+		if !share.RevokedAt.Valid && (!share.ExpiresAt.Valid || share.ExpiresAt.Int64 > now.UnixMicro()) {
+			current++
+		}
+	}
+	if len(shares) >= maxHistoricalResourceShares || current >= maxCurrentResourceShares {
+		return ShareCredentials{}, ErrShareCapacity
+	}
+	secret, err := m.randomBytes(secretLength)
+	if err != nil {
+		return ShareCredentials{}, err
+	}
+	token := sharePrefix + base64.RawURLEncoding.EncodeToString(secret)
+	mac := m.shareTokenHMAC(secret)
 	result, err := tx.ExecContext(ctx, `INSERT INTO m2_resource_shares (resource_id, creator_user_id, token_hmac, key_id, expires_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
 		resourceID, validated.UserID, mac, shareHMACKeyID, nullableTimeMicros(expiry), now.UnixMicro(), now.UnixMicro())
 	if err != nil {
@@ -568,7 +535,10 @@ func (m *Manager) RevokeShare(ctx context.Context, actor Actor, shareID int64, m
 }
 
 // ResolveShare anonymously resolves a canonical, active share credential. Bad
-// guesses are deliberately not audited.
+// guesses are deliberately not audited. A revocation commit blocks requests
+// that begin authorization afterward; callers that already received Resource
+// authorization may finish their in-flight download without a cancellation
+// lease.
 func (m *Manager) ResolveShare(ctx context.Context, token string) (Resource, error) {
 	if err := validateContext(ctx); err != nil {
 		return Resource{}, err
@@ -583,7 +553,7 @@ func (m *Manager) ResolveShare(ctx context.Context, token string) (Resource, err
 	m.usageMu.Lock()
 	defer m.usageMu.Unlock()
 	now := m.now().UnixMicro()
-	query := `SELECT ` + resourceColumns + `, s.id, s.resource_id, s.creator_user_id, s.token_hmac, s.key_id, s.expires_at, s.revoked_at, s.created_at, s.updated_at FROM m2_resource_shares s JOIN m2_resources r ON r.id = s.resource_id JOIN m1_upload_intakes i ON i.id = r.id WHERE s.token_hmac = ? AND s.key_id = ? AND r.status = 'active' AND i.status = 'staged' AND i.user_id = r.owner_id AND i.artifact_expected = '1' AND i.expected_size = i.received_size`
+	query := `SELECT ` + resourceColumns + `, s.id, s.resource_id, s.creator_user_id, s.token_hmac, s.key_id, s.expires_at, s.revoked_at, s.created_at, s.updated_at FROM m2_resource_shares s JOIN m2_resources r ON r.id = s.resource_id JOIN m1_upload_intakes i ON i.id = r.id WHERE s.token_hmac = ? AND s.key_id = ?`
 	if m.dialect == migrate.MySQL {
 		query += ` FOR UPDATE`
 	}
@@ -606,7 +576,7 @@ func (m *Manager) ResolveShare(ctx context.Context, token string) (Resource, err
 	if err != nil {
 		return Resource{}, ErrInternal
 	}
-	if err := m.verifyShareProjectionRecordTx(ctx, tx, share, ResourceStatusActive); err != nil {
+	if err := m.verifyShareProjectionRecordTx(ctx, tx, share, resource.Status); err != nil {
 		return Resource{}, err
 	}
 	record, err := m.verifiedResourceRecordTx(ctx, tx, resource.ID)
@@ -615,6 +585,9 @@ func (m *Manager) ResolveShare(ctx context.Context, token string) (Resource, err
 	}
 	if record.ResourceID != resource.ID || record.OwnerID != resource.OwnerID || record.StorageKey != resource.StorageKey || record.ArtifactID != resource.ArtifactID || record.PriorIdentity != resource.ArtifactIdentity || record.Size != resource.Size || record.SHA256 != resource.SHA256 {
 		return Resource{}, ErrAuditIntegrity
+	}
+	if resource.Status == ResourceStatusDeleted {
+		return Resource{}, ErrNotFound
 	}
 	if share.KeyID != shareHMACKeyID || len(share.TokenHMAC) != 32 || subtle.ConstantTimeCompare(share.TokenHMAC, mac) != 1 {
 		return Resource{}, ErrNotFound
@@ -683,14 +656,19 @@ func scanResource(scanner rowScanner) (Resource, error) {
 	if err := scanner.Scan(&resource.ID, &resource.OwnerID, &resource.OriginalFilename, &resource.ContentType, &resource.Size, &checksum, &resource.Status, &created, &updated, &deleted, &resource.StorageKey, &resource.ArtifactID, &identity); err != nil {
 		return Resource{}, err
 	}
-	if resource.ID <= 0 || resource.OwnerID <= 0 || resource.OriginalFilename == "" || resource.ContentType == "" || resource.Size < 0 || len(checksum) != 32 || resource.Status != ResourceStatusActive || deleted.Valid ||
+	if resource.ID <= 0 || resource.OwnerID <= 0 || resource.OriginalFilename == "" || resource.ContentType == "" || resource.Size < 0 || len(checksum) != 32 ||
+		resource.Status != ResourceStatusActive && resource.Status != ResourceStatusDeleted || resource.Status == ResourceStatusActive && deleted.Valid || resource.Status == ResourceStatusDeleted && !deleted.Valid ||
 		validateStorageDescriptor(resource.StorageKey, resource.ArtifactID, identity) != nil {
-		return Resource{}, ErrInternal
+		return Resource{}, ErrAuditIntegrity
 	}
 	resource.SHA256 = hex.EncodeToString(checksum)
 	resource.CreatedAt = fromMicros(created)
 	resource.UpdatedAt = fromMicros(updated)
 	resource.ArtifactIdentity = identity.String
+	if deleted.Valid {
+		value := fromMicros(deleted.Int64)
+		resource.DeletedAt = &value
+	}
 	return resource, nil
 }
 
@@ -705,15 +683,129 @@ func scanResolvedResource(scanner rowScanner) (Resource, shareProjection, error)
 		&share.ID, &share.ResourceID, &share.CreatorUserID, &share.TokenHMAC, &share.KeyID, &share.ExpiresAt, &share.RevokedAt, &share.CreatedAt, &share.UpdatedAt); err != nil {
 		return Resource{}, shareProjection{}, err
 	}
-	if resource.ID <= 0 || resource.OwnerID <= 0 || resource.OriginalFilename == "" || resource.ContentType == "" || resource.Size < 0 || len(checksum) != 32 || resource.Status != ResourceStatusActive || deleted.Valid ||
+	if resource.ID <= 0 || resource.OwnerID <= 0 || resource.OriginalFilename == "" || resource.ContentType == "" || resource.Size < 0 || len(checksum) != 32 ||
+		resource.Status != ResourceStatusActive && resource.Status != ResourceStatusDeleted || resource.Status == ResourceStatusActive && deleted.Valid || resource.Status == ResourceStatusDeleted && !deleted.Valid ||
 		validateStorageDescriptor(resource.StorageKey, resource.ArtifactID, identity) != nil {
-		return Resource{}, shareProjection{}, ErrInternal
+		return Resource{}, shareProjection{}, ErrAuditIntegrity
 	}
 	resource.SHA256 = hex.EncodeToString(checksum)
 	resource.CreatedAt = fromMicros(created)
 	resource.UpdatedAt = fromMicros(updated)
 	resource.ArtifactIdentity = identity.String
+	if deleted.Valid {
+		value := fromMicros(deleted.Int64)
+		resource.DeletedAt = &value
+	}
 	return resource, share, nil
+}
+
+type resourceProjection struct {
+	ResourceID, IntakeOwnerID, OwnerID int64
+	OriginalFilename, ContentType      string
+	StorageKey, ArtifactID             string
+	ArtifactIdentity                   sql.NullString
+	ExpectedSize, ReceivedSize         int64
+	SHA256                             []byte
+	IntakeStatus, Status               string
+	ArtifactExpected                   int64
+	CreatedAt, UpdatedAt               int64
+	DeletedAt                          sql.NullInt64
+	BindingVersion                     sql.NullInt64
+}
+
+func (m *Manager) readResourceProjectionTx(ctx context.Context, tx *sql.Tx, resourceID int64) (resourceProjection, error) {
+	projection, err := m.readRawResourceProjectionTx(ctx, tx, resourceID)
+	if err != nil {
+		return resourceProjection{}, err
+	}
+	if !validResourceProjection(projection) {
+		return resourceProjection{}, ErrAuditIntegrity
+	}
+	return projection, nil
+}
+
+func (m *Manager) readRawResourceProjectionTx(ctx context.Context, tx *sql.Tx, resourceID int64) (resourceProjection, error) {
+	var projection resourceProjection
+	err := tx.QueryRowContext(ctx, `SELECT i.id, i.user_id, r.owner_id, i.original_filename, i.content_type, i.storage_key, i.artifact_id, i.artifact_identity, i.expected_size, i.received_size, i.content_sha256, i.status, CASE WHEN i.artifact_expected = '1' THEN 1 ELSE 0 END, r.status, r.created_at, r.updated_at, r.deleted_at, v.binding_version
+		FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id LEFT JOIN m2_resource_projection_versions v ON v.resource_id = r.id WHERE r.id = ?`, resourceID).
+		Scan(&projection.ResourceID, &projection.IntakeOwnerID, &projection.OwnerID, &projection.OriginalFilename, &projection.ContentType,
+			&projection.StorageKey, &projection.ArtifactID, &projection.ArtifactIdentity, &projection.ExpectedSize, &projection.ReceivedSize,
+			&projection.SHA256, &projection.IntakeStatus, &projection.ArtifactExpected, &projection.Status, &projection.CreatedAt,
+			&projection.UpdatedAt, &projection.DeletedAt, &projection.BindingVersion)
+	if err == sql.ErrNoRows {
+		return resourceProjection{}, ErrNotFound
+	}
+	if err != nil {
+		return resourceProjection{}, ErrAuditIntegrity
+	}
+	return projection, nil
+}
+
+func (m *Manager) readLegacyResourceProjectionTx(ctx context.Context, tx *sql.Tx, resourceID int64) (resourceProjection, error) {
+	var projection resourceProjection
+	err := tx.QueryRowContext(ctx, `SELECT i.id, i.user_id, r.owner_id, i.original_filename, i.content_type, i.storage_key, i.artifact_id, i.artifact_identity, i.expected_size, i.received_size, i.content_sha256, i.status, CASE WHEN i.artifact_expected = '1' THEN 1 ELSE 0 END, r.status, r.created_at, r.updated_at, r.deleted_at
+		FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id WHERE r.id = ?`, resourceID).
+		Scan(&projection.ResourceID, &projection.IntakeOwnerID, &projection.OwnerID, &projection.OriginalFilename, &projection.ContentType,
+			&projection.StorageKey, &projection.ArtifactID, &projection.ArtifactIdentity, &projection.ExpectedSize, &projection.ReceivedSize,
+			&projection.SHA256, &projection.IntakeStatus, &projection.ArtifactExpected, &projection.Status, &projection.CreatedAt,
+			&projection.UpdatedAt, &projection.DeletedAt)
+	if err == sql.ErrNoRows {
+		return resourceProjection{}, ErrNotFound
+	}
+	if err != nil {
+		return resourceProjection{}, ErrAuditIntegrity
+	}
+	return projection, nil
+}
+
+func validResourceProjection(projection resourceProjection) bool {
+	return projection.BindingVersion.Valid && projection.BindingVersion.Int64 == resourceBindingVersion && validResourceProjectionState(projection)
+}
+
+func validResourceProjectionState(projection resourceProjection) bool {
+	if projection.ResourceID <= 0 || projection.IntakeOwnerID <= 0 || projection.IntakeOwnerID != projection.OwnerID ||
+		projection.OriginalFilename == "" || projection.ContentType == "" || projection.ExpectedSize < 0 || projection.ReceivedSize != projection.ExpectedSize ||
+		len(projection.SHA256) != sha256.Size || projection.IntakeStatus != "staged" || projection.ArtifactExpected != 1 ||
+		!projection.ArtifactIdentity.Valid || validateStorageDescriptor(projection.StorageKey, projection.ArtifactID, projection.ArtifactIdentity) != nil ||
+		projection.CreatedAt <= 0 {
+		return false
+	}
+	if projection.Status == ResourceStatusActive {
+		return !projection.DeletedAt.Valid && projection.UpdatedAt >= projection.CreatedAt
+	}
+	return projection.Status == ResourceStatusDeleted && projection.DeletedAt.Valid && projection.DeletedAt.Int64 >= projection.CreatedAt && projection.UpdatedAt == projection.DeletedAt.Int64
+}
+
+func (projection resourceProjection) restoreRecord() intake.RestoreArtifactRecord {
+	return intake.RestoreArtifactRecord{ResourceID: projection.ResourceID, OwnerID: projection.OwnerID, StorageKey: projection.StorageKey,
+		ArtifactID: projection.ArtifactID, PriorIdentity: projection.ArtifactIdentity.String, Size: projection.ExpectedSize, SHA256: hex.EncodeToString(projection.SHA256)}
+}
+
+func (m *Manager) resourceProjectionBinding(projection resourceProjection) []byte {
+	return keyedHMAC(m.keys.Audit, "resource-projection-v1", encodeInt64(projection.BindingVersion.Int64), encodeInt64(projection.ResourceID),
+		encodeInt64(projection.OwnerID), []byte(projection.OriginalFilename), []byte(projection.ContentType), []byte(projection.StorageKey),
+		[]byte(projection.ArtifactID), []byte(projection.ArtifactIdentity.String), encodeInt64(projection.ExpectedSize), encodeInt64(projection.ReceivedSize),
+		projection.SHA256, []byte(projection.IntakeStatus), encodeInt64(projection.ArtifactExpected), []byte(projection.Status),
+		encodeInt64(projection.CreatedAt), encodeInt64(projection.UpdatedAt), encodeNullableInt64(projection.DeletedAt))
+}
+
+func (m *Manager) legacyResourceArtifactBinding(record intake.RestoreArtifactRecord) []byte {
+	return keyedHMAC(m.keys.Audit, "resource-artifact-v1", encodeInt64(record.ResourceID), encodeInt64(record.OwnerID),
+		[]byte(record.StorageKey), []byte(record.ArtifactID), encodeInt64(record.Size), []byte(record.SHA256))
+}
+
+func (m *Manager) resourceArtifactBinding(record intake.RestoreArtifactRecord) []byte {
+	return keyedHMAC(m.keys.Audit, "resource-artifact-v2", encodeInt64(record.ResourceID), encodeInt64(record.OwnerID),
+		[]byte(record.StorageKey), []byte(record.ArtifactID), []byte(record.PriorIdentity), encodeInt64(record.Size), []byte(record.SHA256))
+}
+
+func (m *Manager) resourceCreateAuditState(projection resourceProjection) map[string]interface{} {
+	return map[string]interface{}{"binding": hex.EncodeToString(m.resourceProjectionBinding(projection)), "binding_version": int64(resourceBindingVersion),
+		"owner_id": projection.OwnerID, "size": projection.ExpectedSize, "sha256": hex.EncodeToString(projection.SHA256)}
+}
+
+func resourceTransitionAuditState(binding []byte, status string) map[string]interface{} {
+	return map[string]interface{}{"binding": hex.EncodeToString(binding), "binding_version": int64(resourceBindingVersion), "status": status}
 }
 
 func validateStorageDescriptor(storageKey, artifactID string, identity sql.NullString) error {
@@ -735,8 +827,9 @@ type shareProjection struct {
 }
 
 type auditedShareEvent struct {
-	eventID int64
-	record  auditRecord
+	eventID  int64
+	occurred int64
+	record   auditRecord
 }
 
 func scanShareProjection(scanner rowScanner) (shareProjection, error) {
@@ -818,6 +911,29 @@ func (m *Manager) restoreShareRevokeAuditRecord(before, after shareProjection) a
 	}}
 }
 
+func (m *Manager) resourceAuthorityShareRevokeAuditRecord(before, after shareProjection) auditRecord {
+	return auditRecord{AuthMethod: AuthMethodSystem, Metadata: AuditMetadata{RequestID: resourceAuthorityRequestID, Source: SourceCLI}, Event: auditEvent{
+		TargetType: "share", TargetID: strconv.FormatInt(before.ID, 10), Action: "share.authority_transition_revoke", Result: "success", Reason: "share_revoked",
+		Before: map[string]interface{}{"binding": hex.EncodeToString(m.shareProjectionBinding(before)), "resource_id": before.ResourceID, "revoked_at": nil},
+		After:  map[string]interface{}{"binding": hex.EncodeToString(m.shareProjectionBinding(after)), "resource_id": after.ResourceID, "revoked_at": after.RevokedAt.Int64},
+	}}
+}
+
+func (m *Manager) resourceAuthorityShareTransitionAuditRecord(share shareProjection, disposition string) auditRecord {
+	revokedAt := interface{}(nil)
+	if share.RevokedAt.Valid {
+		revokedAt = share.RevokedAt.Int64
+	}
+	return auditRecord{AuthMethod: AuthMethodSystem, Metadata: AuditMetadata{RequestID: resourceAuthorityRequestID, Source: SourceCLI}, Event: auditEvent{
+		TargetType: "share", TargetID: strconv.FormatInt(share.ID, 10), Action: "share.authority_transition", Result: "success", Reason: "operator_accepted_legacy_unauthenticated_metadata",
+		Before: map[string]interface{}{"binding_version": nil},
+		After: map[string]interface{}{
+			"binding": hex.EncodeToString(m.shareProjectionBinding(share)), "credential_disposition": disposition,
+			"resource_id": share.ResourceID, "revoked_at": revokedAt,
+		},
+	}}
+}
+
 func (m *Manager) shareExpireAuditRecord(before, after shareProjection) auditRecord {
 	return auditRecord{AuthMethod: AuthMethodSystem, Metadata: AuditMetadata{RequestID: "system-share-expiry", Source: SourceSystem}, Event: auditEvent{
 		TargetType: "share", TargetID: strconv.FormatInt(before.ID, 10), Action: "share.expire", Result: "success", Reason: "share_expired",
@@ -837,6 +953,33 @@ func (m *Manager) readShareProjectionsTx(ctx context.Context, tx *sql.Tx, resour
 	}
 	defer rows.Close()
 	shares := make([]shareProjection, 0)
+	for rows.Next() {
+		share, err := scanShareProjection(rows)
+		if err != nil {
+			return nil, err
+		}
+		shares = append(shares, share)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, ErrInternal
+	}
+	if err := rows.Close(); err != nil {
+		return nil, ErrInternal
+	}
+	return shares, nil
+}
+
+func (m *Manager) readShareCapacityProjectionsTx(ctx context.Context, tx *sql.Tx, resourceID int64) ([]shareProjection, error) {
+	query := `SELECT id, resource_id, creator_user_id, token_hmac, key_id, expires_at, revoked_at, created_at, updated_at FROM m2_resource_shares WHERE resource_id = ? ORDER BY id LIMIT ?`
+	if m.dialect == migrate.MySQL {
+		query += ` FOR UPDATE`
+	}
+	rows, err := tx.QueryContext(ctx, query, resourceID, maxHistoricalResourceShares+1)
+	if err != nil {
+		return nil, ErrInternal
+	}
+	defer rows.Close()
+	shares := make([]shareProjection, 0, maxHistoricalResourceShares+1)
 	for rows.Next() {
 		share, err := scanShareProjection(rows)
 		if err != nil {
@@ -898,11 +1041,11 @@ func (m *Manager) loadShareAuditEvents(ctx context.Context, query shareAuditQuer
 	defer rows.Close()
 	events := make([]auditedShareEvent, 0, 3)
 	for rows.Next() {
-		eventID, _, _, record, err := m.verifyStoredAuditEventRow(rows)
+		eventID, occurred, _, _, record, err := m.verifyStoredAuditEventRowAt(rows)
 		if err != nil {
 			return nil, ErrAuditIntegrity
 		}
-		events = append(events, auditedShareEvent{eventID: eventID, record: record})
+		events = append(events, auditedShareEvent{eventID: eventID, occurred: occurred, record: record})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, ErrInternal
@@ -920,6 +1063,10 @@ func (m *Manager) verifyShareProjectionRecord(ctx context.Context, share sharePr
 }
 
 func (m *Manager) verifyShareProjectionRecordTx(ctx context.Context, tx *sql.Tx, share shareProjection, resourceStatus string) error {
+	return m.verifyShareProjectionRecordModeTx(ctx, tx, share, resourceStatus, false)
+}
+
+func (m *Manager) verifyShareProjectionRecordModeTx(ctx context.Context, tx *sql.Tx, share shareProjection, resourceStatus string, allowPendingLegacyDisable bool) error {
 	if !validShareProjection(share) || resourceStatus != ResourceStatusActive && resourceStatus != ResourceStatusDeleted || resourceStatus == ResourceStatusDeleted && !share.RevokedAt.Valid {
 		return ErrAuditIntegrity
 	}
@@ -937,17 +1084,22 @@ func (m *Manager) verifyShareProjectionRecordTx(ctx context.Context, tx *sql.Tx,
 	if err != nil {
 		return err
 	}
-	return m.verifyShareProjectionEvents(share, events)
+	return m.verifyShareProjectionEventsMode(share, events, allowPendingLegacyDisable)
 }
 
 func (m *Manager) verifyShareProjectionEvents(share shareProjection, events []auditedShareEvent) error {
+	return m.verifyShareProjectionEventsMode(share, events, false)
+}
+
+func (m *Manager) verifyShareProjectionEventsMode(share shareProjection, events []auditedShareEvent, allowPendingLegacyDisable bool) error {
 	initial := share
 	initial.RevokedAt = sql.NullInt64{}
 	initial.UpdatedAt = initial.CreatedAt
 	initialBinding := hex.EncodeToString(m.shareProjectionBinding(initial))
 	currentBinding := hex.EncodeToString(m.shareProjectionBinding(share))
-	var modernCreate, legacyCreate, modernRevoke, legacyRevoke, legacyDisable int
-	var createEventID, revokeEventID, disableEventID int64
+	var modernCreate, legacyCreate, modernRevoke, legacyRevoke, legacyDisable, authorityTransition int
+	var createEventID, revokeEventID, disableEventID, transitionEventID int64
+	var transitionDisposition string
 	for _, event := range events {
 		switch event.record.Event.Action {
 		case "share.create":
@@ -973,7 +1125,7 @@ func (m *Manager) verifyShareProjectionEvents(share shareProjection, events []au
 					return ErrAuditIntegrity
 				}
 			}
-		case "share.revoke", "share.restore_revoke", "share.expire":
+		case "share.revoke", "share.restore_revoke", "share.authority_transition_revoke", "share.expire":
 			if _, modern := event.record.Event.After["binding"]; modern {
 				modernRevoke++
 				revokeEventID = event.eventID
@@ -1004,7 +1156,31 @@ func (m *Manager) verifyShareProjectionEvents(share shareProjection, events []au
 			resourceID, resourceOK := auditIntegerField(event.record.Event.After, "resource_id")
 			revokedAt, revokedOK := auditIntegerField(event.record.Event.After, "revoked_at")
 			if !bindingOK || binding != currentBinding || !resourceOK || resourceID != share.ResourceID || !revokedOK || !share.RevokedAt.Valid || revokedAt != share.RevokedAt.Int64 ||
-				event.record.ActorUserID != nil || event.record.AuthMethod != AuthMethodSystem || event.record.Metadata.Source != SourceSystem || event.record.Metadata.RequestID != "system-share-reconciler" {
+				event.record.ActorUserID != nil || event.record.AuthMethod != AuthMethodSystem ||
+				event.record.Metadata.Source != SourceSystem || event.record.Metadata.RequestID != "system-share-reconciler" {
+				return ErrAuditIntegrity
+			}
+		case "share.authority_transition":
+			authorityTransition++
+			transitionEventID = event.eventID
+			binding, bindingOK := auditStringField(event.record.Event.After, "binding")
+			disposition, dispositionOK := auditStringField(event.record.Event.After, "credential_disposition")
+			transitionDisposition = disposition
+			resourceID, resourceOK := auditIntegerField(event.record.Event.After, "resource_id")
+			revokedAt, revokedOK := auditNullableIntegerField(event.record.Event.After, "revoked_at")
+			expectedBinding := currentBinding
+			expectedRevokedAt := share.RevokedAt
+			if disposition == "expired" {
+				expectedBinding = initialBinding
+				expectedRevokedAt = sql.NullInt64{}
+			}
+			if !auditExactFields(event.record.Event.Before, "binding_version") || event.record.Event.Before["binding_version"] != nil ||
+				!auditExactFields(event.record.Event.After, "binding", "credential_disposition", "resource_id", "revoked_at") ||
+				!bindingOK || binding != expectedBinding || !resourceOK || resourceID != share.ResourceID || !revokedOK || !sameNullableInt64(revokedAt, expectedRevokedAt) ||
+				event.record.ActorUserID != nil || event.record.AuthMethod != AuthMethodSystem || event.record.Metadata.Source != SourceCLI || event.record.Metadata.RequestID != resourceAuthorityRequestID ||
+				!dispositionOK || disposition == "revoked_by_transition" && (!share.RevokedAt.Valid || share.RevokedAt.Int64 != event.occurred) ||
+				disposition == "already_revoked" && (!share.RevokedAt.Valid || share.RevokedAt.Int64 > event.occurred) || disposition == "expired" && (share.RevokedAt.Valid || !share.ExpiresAt.Valid || share.ExpiresAt.Int64 > event.occurred) ||
+				!auditReasonIn(disposition, "already_revoked", "expired", "revoked_by_transition") {
 				return ErrAuditIntegrity
 			}
 		default:
@@ -1012,13 +1188,23 @@ func (m *Manager) verifyShareProjectionEvents(share shareProjection, events []au
 		}
 	}
 	if modernCreate == 1 && legacyCreate == 0 {
-		if legacyRevoke != 0 || legacyDisable != 0 || modernRevoke > 1 || modernRevoke == 1 != share.RevokedAt.Valid || modernRevoke == 1 && revokeEventID <= createEventID {
+		if legacyRevoke != 0 || legacyDisable != 0 || authorityTransition != 0 || modernRevoke > 1 || modernRevoke == 1 != share.RevokedAt.Valid || modernRevoke == 1 && revokeEventID <= createEventID {
 			return ErrAuditIntegrity
 		}
 		return nil
 	}
 	if legacyCreate == 1 && modernCreate == 0 {
-		if modernRevoke != 0 || legacyRevoke > 1 || legacyDisable != 1 || !share.RevokedAt.Valid || legacyRevoke == 1 && revokeEventID <= createEventID || disableEventID <= createEventID || legacyRevoke == 1 && disableEventID <= revokeEventID {
+		if allowPendingLegacyDisable && legacyDisable == 0 && authorityTransition == 0 {
+			if modernRevoke != 0 || legacyRevoke > 1 || legacyRevoke == 1 != share.RevokedAt.Valid || legacyRevoke == 1 && revokeEventID <= createEventID {
+				return ErrAuditIntegrity
+			}
+			return nil
+		}
+		modernAfterExpiredTransition := authorityTransition == 1 && transitionDisposition == "expired" && modernRevoke <= 1 && modernRevoke == 1 == share.RevokedAt.Valid &&
+			(modernRevoke == 0 || revokeEventID > transitionEventID)
+		if modernRevoke != 0 && !modernAfterExpiredTransition || legacyRevoke > 1 || legacyDisable+authorityTransition != 1 || legacyRevoke == 1 && revokeEventID <= createEventID ||
+			legacyDisable == 1 && (!share.RevokedAt.Valid || disableEventID <= createEventID || legacyRevoke == 1 && disableEventID <= revokeEventID) ||
+			authorityTransition == 1 && (transitionEventID <= createEventID || legacyRevoke == 1 && transitionEventID <= revokeEventID) {
 			return ErrAuditIntegrity
 		}
 		return nil
@@ -1031,7 +1217,7 @@ func sameNullableInt64(value *int64, stored sql.NullInt64) bool {
 }
 
 func legacyShareNeedsDisable(events []auditedShareEvent) (bool, error) {
-	var modernCreate, legacyCreate, disable int
+	var modernCreate, legacyCreate, disable, authorityTransition int
 	for _, event := range events {
 		switch event.record.Event.Action {
 		case "share.create":
@@ -1040,18 +1226,20 @@ func legacyShareNeedsDisable(events []auditedShareEvent) (bool, error) {
 			} else {
 				legacyCreate++
 			}
-		case "share.revoke", "share.restore_revoke", "share.expire":
+		case "share.revoke", "share.restore_revoke", "share.authority_transition_revoke", "share.expire":
 		case "share.legacy_disable":
 			disable++
+		case "share.authority_transition":
+			authorityTransition++
 		default:
 			return false, ErrAuditIntegrity
 		}
 	}
-	if modernCreate == 1 && legacyCreate == 0 && disable == 0 {
+	if modernCreate == 1 && legacyCreate == 0 && disable == 0 && authorityTransition == 0 {
 		return false, nil
 	}
-	if legacyCreate == 1 && modernCreate == 0 && disable <= 1 {
-		return disable == 0, nil
+	if legacyCreate == 1 && modernCreate == 0 && disable+authorityTransition <= 1 {
+		return disable+authorityTransition == 0, nil
 	}
 	return false, ErrAuditIntegrity
 }
@@ -1186,7 +1374,7 @@ func (m *Manager) beginRestore(ctx context.Context) error {
 	if begins == finalizes+1 {
 		return nil
 	}
-	if err := m.reconcileResourcesTx(ctx, tx, false); err != nil {
+	if err := m.reconcileResourcesTx(ctx, tx); err != nil {
 		return err
 	}
 	now := m.now()
@@ -1229,6 +1417,9 @@ func (m *Manager) finalizeRestore(ctx context.Context) error {
 		return ErrInvalidInput
 	}
 	nowMicros := now.UnixMicro()
+	if err := m.restoreDisableHTTPListenerTx(ctx, tx, now); err != nil {
+		return err
+	}
 	var anonymousSessionsDeleted, sessionsRevoked, tokensRevoked, sharesRevoked int64
 	var sessionCutoff, tokenCutoff int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM m1_sessions`).Scan(&sessionCutoff); err != nil || sessionCutoff < 0 {

@@ -452,4 +452,53 @@ SELECT id, lookup_id, secret_hmac, key_id, user_id, auth_version, name, scopes, 
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
 		},
 	},
+	{
+		version: 5,
+		name:    "m2_resource_projection_binding_versions",
+		sqlite: []string{
+			`CREATE TABLE m2_resource_projection_versions (
+    resource_id INTEGER NOT NULL PRIMARY KEY,
+    binding_version INTEGER NOT NULL CHECK (binding_version = 1),
+    FOREIGN KEY (resource_id) REFERENCES m2_resources(id) ON DELETE CASCADE
+)`,
+		},
+		mysql: []string{
+			`CREATE TABLE m2_resource_projection_versions (
+    resource_id BIGINT NOT NULL PRIMARY KEY,
+    binding_version BIGINT NOT NULL,
+    CONSTRAINT m2_resource_projection_versions_binding_ck CHECK (binding_version = 1),
+    CONSTRAINT m2_resource_projection_versions_resource_fk FOREIGN KEY (resource_id) REFERENCES m2_resources(id) ON DELETE CASCADE
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
+		},
+	},
+	{
+		version: 6,
+		name:    "m1_http_listener_control",
+		sqlite: []string{
+			`CREATE TABLE m1_http_listener_control (
+    id INTEGER NOT NULL PRIMARY KEY CHECK (typeof(id) = 'integer' AND id = 1),
+    contract_version INTEGER NOT NULL CHECK (typeof(contract_version) = 'integer' AND contract_version = 1),
+    operator_binding BLOB NOT NULL CHECK (typeof(operator_binding) = 'blob' AND length(operator_binding) = 32),
+    desired_state TEXT NOT NULL COLLATE BINARY CHECK (typeof(desired_state) = 'text' AND desired_state IN ('enabled', 'disabled')),
+    state_version INTEGER NOT NULL CHECK (typeof(state_version) = 'integer' AND state_version > 0),
+    projection_binding BLOB NOT NULL CHECK (typeof(projection_binding) = 'blob' AND length(projection_binding) = 32),
+    updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer' AND updated_at > 0)
+)`,
+		},
+		mysql: []string{
+			`CREATE TABLE m1_http_listener_control (
+    id ENUM('1') CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY DEFAULT '1',
+    contract_version ENUM('1') CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '1',
+    operator_binding VARBINARY(32) NOT NULL,
+    desired_state ENUM('enabled', 'disabled') CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    state_version BIGINT NOT NULL,
+    projection_binding VARBINARY(32) NOT NULL,
+    updated_at BIGINT NOT NULL,
+    CONSTRAINT m1_http_listener_control_operator_binding_ck CHECK (OCTET_LENGTH(operator_binding) = 32),
+    CONSTRAINT m1_http_listener_control_state_version_ck CHECK (state_version > 0),
+    CONSTRAINT m1_http_listener_control_projection_binding_ck CHECK (OCTET_LENGTH(projection_binding) = 32),
+    CONSTRAINT m1_http_listener_control_updated_at_ck CHECK (updated_at > 0)
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`,
+		},
+	},
 }

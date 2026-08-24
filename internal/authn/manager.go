@@ -45,6 +45,7 @@ type Options struct {
 	AuthenticationDenialSink func(AuthenticationDenialRequest)
 	SessionIdle              time.Duration
 	SessionAbsolute          time.Duration
+	OperatorHTTPListener     *OperatorHTTPListenerConfig
 }
 
 // MaintenanceOptions constructs the narrow audit and intake coordinator used
@@ -76,17 +77,18 @@ type Maintenance struct {
 // Manager is safe for concurrent use. Access to the injected random reader
 // and the one-time bootstrap state is serialized.
 type Manager struct {
-	db              *sql.DB
-	dialect         migrate.Dialect
-	clock           func() time.Time
-	random          io.Reader
-	password        *password.Hasher
-	keys            KeySet
-	shareHMACKey    []byte
-	dummyHash       []byte
-	denialSink      func(AuthenticationDenialRequest)
-	sessionIdle     time.Duration
-	sessionAbsolute time.Duration
+	db                          *sql.DB
+	dialect                     migrate.Dialect
+	clock                       func() time.Time
+	random                      io.Reader
+	password                    *password.Hasher
+	keys                        KeySet
+	shareHMACKey                []byte
+	operatorHTTPListenerBinding []byte
+	dummyHash                   []byte
+	denialSink                  func(AuthenticationDenialRequest)
+	sessionIdle                 time.Duration
+	sessionAbsolute             time.Duration
 
 	randomMu          sync.Mutex
 	bootstrapMu       sync.Mutex
@@ -132,6 +134,10 @@ func NewManager(options Options) (*Manager, error) {
 	if len(options.BootstrapSecret) > 0 && subtle.ConstantTimeCompare(options.ShareHMACKey, options.BootstrapSecret) == 1 {
 		return nil, fmt.Errorf("%w: share HMAC key material must be dedicated", ErrInvalidKey)
 	}
+	operatorHTTPListenerBinding, err := configuredHTTPListenerBinding(options.Keys.Audit, options.OperatorHTTPListener)
+	if err != nil {
+		return nil, err
+	}
 	sessionIdle, sessionAbsolute, err := validatedSessionLifetimes(options.SessionIdle, options.SessionAbsolute)
 	if err != nil {
 		return nil, err
@@ -149,13 +155,14 @@ func NewManager(options Options) (*Manager, error) {
 		db: options.DB, dialect: options.Dialect, clock: options.Clock,
 		random: options.Random, password: options.PasswordHasher,
 		keys: cloneKeys(options.Keys), mutationMu: &coordinator.mutation,
-		shareHMACKey:    append([]byte(nil), options.ShareHMACKey...),
-		usageMu:         &coordinator.usage,
-		denialSink:      options.AuthenticationDenialSink,
-		denialLast:      make(map[authenticationDenialKey]time.Time),
-		loginSlots:      make(chan struct{}, MaxPendingPasswordVerifications),
-		sessionIdle:     sessionIdle,
-		sessionAbsolute: sessionAbsolute,
+		shareHMACKey:                append([]byte(nil), options.ShareHMACKey...),
+		operatorHTTPListenerBinding: append([]byte(nil), operatorHTTPListenerBinding...),
+		usageMu:                     &coordinator.usage,
+		denialSink:                  options.AuthenticationDenialSink,
+		denialLast:                  make(map[authenticationDenialKey]time.Time),
+		loginSlots:                  make(chan struct{}, MaxPendingPasswordVerifications),
+		sessionIdle:                 sessionIdle,
+		sessionAbsolute:             sessionAbsolute,
 	}
 	constructed := false
 	defer func() {
@@ -247,6 +254,7 @@ func (m *Manager) Close() error {
 			m.keys.Audit.Material,
 			m.keys.CSRF.Material,
 			m.shareHMACKey,
+			m.operatorHTTPListenerBinding,
 			m.bootstrapMAC,
 			m.dummyHash,
 		} {
@@ -257,6 +265,7 @@ func (m *Manager) Close() error {
 		m.keys.Audit.Material = nil
 		m.keys.CSRF.Material = nil
 		m.shareHMACKey = nil
+		m.operatorHTTPListenerBinding = nil
 		m.bootstrapMAC = nil
 		m.dummyHash = nil
 		m.bootstrapConsumed = true
@@ -320,8 +329,8 @@ func (maintenance *Maintenance) VerifyRestoreComplete(ctx context.Context) error
 	return err
 }
 
-// ReconcileLegacyResources adopts only authenticated pre-Resource uploads and
-// conservatively disables pre-binding Share capabilities before normal use.
+// ReconcileLegacyResources rejects unauthenticated legacy Resource metadata
+// and conservatively disables pre-binding Share capabilities before normal use.
 func (maintenance *Maintenance) ReconcileLegacyResources(ctx context.Context) error {
 	if maintenance == nil || maintenance.manager == nil {
 		return ErrInvalidOptions
@@ -335,7 +344,7 @@ func (maintenance *Maintenance) ReconcileLegacyResources(ctx context.Context) er
 	if !verified {
 		return ErrAuditIntegrity
 	}
-	return maintenance.manager.reconcileResources(ctx, false)
+	return maintenance.manager.reconcileResources(ctx)
 }
 
 // RestorePending reports whether the authenticated history contains an
@@ -723,6 +732,35 @@ func validBoundedASCII(value string, maximum int) bool {
 	return true
 }
 
+// InstallationStatus reads installation state without creating or updating
+// install or audit records. Installed state is returned only after the full
+// audit authority has been verified in the same database snapshot.
+func (m *Manager) InstallationStatus(ctx context.Context) (InstallationStatus, error) {
+	if err := validateContext(ctx); err != nil {
+		return InstallationStatus{}, err
+	}
+	m.bootstrapMu.Lock()
+	defer m.bootstrapMu.Unlock()
+
+	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return InstallationStatus{}, ErrInternal
+	}
+	defer rollback(tx)
+	state, stateErr := m.installState(ctx, tx)
+	if stateErr != nil && stateErr != ErrNotInstalled {
+		return InstallationStatus{}, stateErr
+	}
+	if _, err := m.verifyAuditChainTx(ctx, tx, false); err != nil {
+		return InstallationStatus{}, err
+	}
+	installed := stateErr == nil && state.InstalledAt != nil
+	return InstallationStatus{
+		Installed:      installed,
+		SetupAvailable: !installed && !m.bootstrapConsumed && len(m.bootstrapMAC) == sha256.Size,
+	}, nil
+}
+
 func (m *Manager) EnsureInstallState(ctx context.Context) (InstallState, error) {
 	if err := validateContext(ctx); err != nil {
 		return InstallState{}, err
@@ -731,22 +769,30 @@ func (m *Manager) EnsureInstallState(ctx context.Context) (InstallState, error) 
 	defer m.mutationMu.Unlock()
 	m.usageMu.Lock()
 	defer m.usageMu.Unlock()
-	now := m.now().UnixMicro()
-	statement := `INSERT OR IGNORE INTO m1_install_state (id, installed_at, global_epoch, created_at, updated_at) VALUES (1, NULL, 0, ?, ?)`
-	if m.dialect == migrate.MySQL {
-		statement = `INSERT IGNORE INTO m1_install_state (id, installed_at, global_epoch, created_at, updated_at) VALUES (1, NULL, 0, ?, ?)`
-	}
-	if _, err := m.db.ExecContext(ctx, statement, now, now); err != nil {
+	now := m.now()
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
 		return InstallState{}, ErrInternal
 	}
-	state, err := m.installState(ctx, m.db)
+	defer rollback(tx)
+	created, err := m.ensureInstallStateTx(ctx, tx, now.UnixMicro())
 	if err != nil {
 		return InstallState{}, err
 	}
-	if state.InstalledAt != nil {
-		if _, err := m.VerifyAuditChain(ctx); err != nil {
+	if created {
+		if err := m.initializeAuditHead(ctx, tx, now); err != nil {
 			return InstallState{}, err
 		}
+	}
+	state, err := m.installState(ctx, tx)
+	if err != nil {
+		return InstallState{}, err
+	}
+	if _, err := m.verifyAuditChainTx(ctx, tx, false); err != nil {
+		return InstallState{}, err
+	}
+	if err := commit(tx); err != nil {
+		return InstallState{}, err
 	}
 	return state, nil
 }
@@ -792,12 +838,14 @@ func (m *Manager) lockOnlineAuthorityTx(ctx context.Context, tx *sql.Tx) error {
 		`SELECT id FROM m1_install_state ORDER BY id FOR UPDATE`,
 		`SELECT id FROM m1_audit_head ORDER BY id FOR UPDATE`,
 		`SELECT event_id FROM m1_audit_events ORDER BY event_id FOR UPDATE`,
+		`SELECT id FROM m1_http_listener_control ORDER BY id FOR UPDATE`,
 		`SELECT id FROM m1_users ORDER BY id FOR UPDATE`,
 		`SELECT id FROM m1_sessions ORDER BY id FOR UPDATE`,
 		`SELECT id FROM m1_api_tokens ORDER BY id FOR UPDATE`,
 		`SELECT id FROM m1_upload_intakes ORDER BY id FOR UPDATE`,
 		`SELECT id FROM m2_resources ORDER BY id FOR UPDATE`,
 		`SELECT id FROM m2_resource_shares ORDER BY id FOR UPDATE`,
+		`SELECT resource_id FROM m2_resource_projection_versions ORDER BY resource_id FOR UPDATE`,
 	} {
 		rows, err := tx.QueryContext(ctx, query)
 		if err != nil {
@@ -849,15 +897,19 @@ func encodeInt64(value int64) []byte {
 	return encoded[:]
 }
 
-func (m *Manager) newActor(kind actorKind, credentialID, userID int64, lookup, credentialMAC []byte, metadata AuditMetadata) Actor {
-	actor := Actor{manager: m, kind: kind, credentialID: credentialID, userID: userID, lookup: append([]byte(nil), lookup...), credentialMAC: append([]byte(nil), credentialMAC...), source: metadata.Source, requestID: metadata.RequestID}
+func (m *Manager) newActor(kind actorKind, credentialID, userID int64, lookup, credentialMAC []byte, metadata AuditMetadata, browserOrigin ...string) Actor {
+	origin := ""
+	if len(browserOrigin) == 1 {
+		origin = browserOrigin[0]
+	}
+	actor := Actor{manager: m, kind: kind, credentialID: credentialID, userID: userID, lookup: append([]byte(nil), lookup...), credentialMAC: append([]byte(nil), credentialMAC...), source: metadata.Source, requestID: metadata.RequestID, browserOrigin: origin}
 	key := m.keys.Sessions
 	domain := "session-actor"
 	if kind == actorToken {
 		key = m.keys.Tokens
 		domain = "token-actor"
 	}
-	actor.proof = keyedHMAC(key, domain, encodeInt64(credentialID), encodeInt64(userID), lookup, credentialMAC, []byte(metadata.Source), []byte(metadata.RequestID))
+	actor.proof = keyedHMAC(key, domain, encodeInt64(credentialID), encodeInt64(userID), lookup, credentialMAC, []byte(metadata.Source), []byte(metadata.RequestID), []byte(origin))
 	return actor
 }
 
@@ -873,7 +925,7 @@ func (m *Manager) actorProofValid(actor Actor) bool {
 	if !validBoundedASCII(actor.requestID, maxRequestIDLength) {
 		return false
 	}
-	expected := m.newActor(actor.kind, actor.credentialID, actor.userID, actor.lookup, actor.credentialMAC, AuditMetadata{Source: actor.source, RequestID: actor.requestID})
+	expected := m.newActor(actor.kind, actor.credentialID, actor.userID, actor.lookup, actor.credentialMAC, AuditMetadata{Source: actor.source, RequestID: actor.requestID}, actor.browserOrigin)
 	return subtle.ConstantTimeCompare(expected.proof, actor.proof) == 1
 }
 
@@ -897,7 +949,23 @@ func (m *Manager) BindActor(ctx context.Context, actor Actor, metadata AuditMeta
 	if _, err := m.validateActorTx(ctx, tx, actor, actorRequirements{}); err != nil {
 		return Actor{}, finishActorValidation(tx, err, ErrUnauthenticated)
 	}
-	return m.newActor(actor.kind, actor.credentialID, actor.userID, actor.lookup, actor.credentialMAC, metadata), nil
+	return m.newActor(actor.kind, actor.credentialID, actor.userID, actor.lookup, actor.credentialMAC, metadata, actor.browserOrigin), nil
+}
+
+func normalizeBrowserBinding(bindings []BrowserBinding) (string, error) {
+	// Package-level non-HTTP integrations retain a fixed origin when omitted.
+	// Network adapters always provide the request's verified origin explicitly.
+	if len(bindings) == 0 {
+		return "https://authn.invalid", nil
+	}
+	if len(bindings) != 1 {
+		return "", ErrInvalidInput
+	}
+	origin, err := httpsecurity.CanonicalOrigin(bindings[0].Origin)
+	if err != nil || origin != bindings[0].Origin {
+		return "", ErrInvalidInput
+	}
+	return origin, nil
 }
 
 func rollback(tx *sql.Tx) { _ = tx.Rollback() }

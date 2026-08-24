@@ -54,6 +54,7 @@ func TestTrustedProxyXForwardedValues(t *testing.T) {
 	req.RemoteAddr = "10.1.2.3:443"
 	req.Header.Set("X-Forwarded-For", "203.0.113.7")
 	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-Forwarded-Host", "evil.example")
 	info, err := evaluator.Evaluate(req)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +64,30 @@ func TestTrustedProxyXForwardedValues(t *testing.T) {
 	}
 	if info.Scheme != "https" || !info.ViaTrustedProxy {
 		t.Fatalf("info = %+v", info)
+	}
+}
+
+func TestRequestAuthorityNeverUsesForwardedHost(t *testing.T) {
+	evaluator, err := NewTrustedProxyEvaluator([]string{"10.0.0.0/8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := NewHostPolicy(HostPolicyAllowlist, []string{"app.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://app.example/", nil)
+	req.RemoteAddr = "10.1.2.3:443"
+	req.Header.Set("X-Forwarded-For", "203.0.113.7")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-Forwarded-Host", "evil.example")
+	client, err := evaluator.Evaluate(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := policy.Evaluate(req, client)
+	if err != nil || authority.Origin != "https://app.example" || !authority.ViaTrustedProxy {
+		t.Fatalf("authority = %+v, %v", authority, err)
 	}
 }
 

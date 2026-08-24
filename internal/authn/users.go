@@ -168,7 +168,7 @@ func (m *Manager) ChangePassword(ctx context.Context, actor Actor, request Chang
 		return SessionCredentials{}, err
 	}
 	user := User{ID: validated.UserID, Username: validated.Username, Role: validated.Role, Status: afterUser.Status, AuthVersion: afterUser.AuthVersion}
-	credentials, err := m.insertAuthenticatedSessionTx(ctx, tx, now, fromMicros(created), fromMicros(absolute), user, raw, lookup, secret, csrf)
+	credentials, err := m.insertAuthenticatedSessionTx(ctx, tx, now, fromMicros(created), fromMicros(absolute), user, raw, lookup, secret, csrf, actor.browserOrigin)
 	if err != nil {
 		return SessionCredentials{}, err
 	}
@@ -185,7 +185,7 @@ func (m *Manager) ChangePassword(ctx context.Context, actor Actor, request Chang
 	if err := commit(tx); err != nil {
 		return SessionCredentials{}, err
 	}
-	credentials.Session.Actor = m.newActor(actorSession, credentials.Session.SessionID, user.ID, lookup, keyedHMAC(m.keys.Sessions, "session-secret", lookup, secret), metadata)
+	credentials.Session.Actor = m.newActor(actorSession, credentials.Session.SessionID, user.ID, lookup, m.sessionSecretHMAC(actor.browserOrigin, lookup, secret), metadata, actor.browserOrigin)
 	return credentials, nil
 }
 
@@ -414,7 +414,7 @@ func (m *Manager) mutateUserCredentials(ctx context.Context, actor Actor, reques
 			return SessionCredentials{}, ErrUnauthenticated
 		}
 		user := User{ID: request.UserID, Username: username, Role: value, Status: status, ResetRequired: reset, AuthVersion: authVersion + 1}
-		replacement, err = m.insertAuthenticatedSessionTx(ctx, tx, now, fromMicros(created), fromMicros(absolute), user, raw, lookup, secret, csrf)
+		replacement, err = m.insertAuthenticatedSessionTx(ctx, tx, now, fromMicros(created), fromMicros(absolute), user, raw, lookup, secret, csrf, actor.browserOrigin)
 		if err != nil {
 			return SessionCredentials{}, err
 		}
@@ -430,7 +430,7 @@ func (m *Manager) mutateUserCredentials(ctx context.Context, actor Actor, reques
 		return SessionCredentials{}, err
 	}
 	if replacement.Session.SessionID != 0 {
-		replacement.Session.Actor = m.newActor(actorSession, replacement.Session.SessionID, request.UserID, lookup, keyedHMAC(m.keys.Sessions, "session-secret", lookup, secret), metadata)
+		replacement.Session.Actor = m.newActor(actorSession, replacement.Session.SessionID, request.UserID, lookup, m.sessionSecretHMAC(actor.browserOrigin, lookup, secret), metadata, actor.browserOrigin)
 	}
 	return replacement, nil
 }

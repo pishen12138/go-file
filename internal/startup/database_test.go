@@ -417,6 +417,36 @@ func TestLeasedMySQLConnectorRequiresRuntimeLock(t *testing.T) {
 	}
 }
 
+func TestLeasedMySQLConnectorInitializesReadOnlySession(t *testing.T) {
+	base := &fakeLeaseConnector{version: "8.4.11", comment: "MySQL Community Server (GPL)"}
+	connector := &leasedMySQLConnector{Connector: base, readOnly: true}
+	connection, err := connector.Connect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if !containsString(base.execs, mysqlReadOnlySQL) {
+		t.Fatalf("execs = %q, want read-only session initialization", base.execs)
+	}
+	readOnlyIndex := stringIndex(base.events, "exec:"+mysqlReadOnlySQL)
+	lockIndex := stringIndex(base.events, "query:"+mysqlRuntimeOwnerSQL)
+	if readOnlyIndex < 0 || lockIndex < 0 || readOnlyIndex >= lockIndex {
+		t.Fatalf("events = %q, want read-only initialization before runtime lease inspection", base.events)
+	}
+	if containsString(base.queries, mysqlRuntimeLockSQL) {
+		t.Fatalf("queries = %q, doctor acquired a runtime lock", base.queries)
+	}
+}
+
+func TestLeasedMySQLConnectorReadOnlyRejectsHeldRuntimeLock(t *testing.T) {
+	base := &fakeLeaseConnector{version: "8.4.11", comment: "MySQL Community Server (GPL)", value: int64(42)}
+	connector := &leasedMySQLConnector{Connector: base, readOnly: true}
+	connection, err := connector.Connect(context.Background())
+	if !errors.Is(err, errDatabaseLeaseHeld) || connection != nil || !base.closed {
+		t.Fatalf("Connect(held runtime lock) connection/error/closed = %v/%v/%v", connection, err, base.closed)
+	}
+}
+
 func TestMySQLDriverIntegerRejectsUint64Overflow(t *testing.T) {
 	if value, ok := mysqlDriverInteger(uint64(1 << 63)); ok || value != 0 {
 		t.Fatalf("mysqlDriverInteger(uint64 overflow) = %d, %v; want 0, false", value, ok)
@@ -437,6 +467,7 @@ type fakeLeaseConnector struct {
 	version, comment string
 	value            driver.Value
 	queries, execs   []string
+	events           []string
 	closed           bool
 }
 
@@ -460,6 +491,7 @@ func (connection *fakeLeaseConn) Close() error {
 func (*fakeLeaseConn) Begin() (driver.Tx, error) { return nil, errors.New("not used") }
 func (connection *fakeLeaseConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	connection.connector.queries = append(connection.connector.queries, query)
+	connection.connector.events = append(connection.connector.events, "query:"+query)
 	var values []driver.Value
 	switch query {
 	case mysqlVersionSQL:
@@ -467,6 +499,8 @@ func (connection *fakeLeaseConn) QueryContext(_ context.Context, query string, _
 	case mysqlSessionSQL:
 		values = []driver.Value{[]byte("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"), int64(1), int64(1), []byte("+00:00"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4_bin"), uint64(1), int64(1), uint64(1), int64(1), []byte("fsync"), []byte("Linux")}
 	case mysqlRuntimeLockSQL:
+		values = []driver.Value{connection.connector.value}
+	case mysqlRuntimeOwnerSQL:
 		values = []driver.Value{connection.connector.value}
 	default:
 		return nil, errors.New("unexpected query")
@@ -476,6 +510,7 @@ func (connection *fakeLeaseConn) QueryContext(_ context.Context, query string, _
 
 func (connection *fakeLeaseConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
 	connection.connector.execs = append(connection.connector.execs, query)
+	connection.connector.events = append(connection.connector.events, "exec:"+query)
 	return driver.RowsAffected(0), nil
 }
 
@@ -502,12 +537,16 @@ func (rows *fakeLeaseRows) Next(values []driver.Value) error {
 }
 
 func containsString(values []string, expected string) bool {
-	for _, value := range values {
+	return stringIndex(values, expected) >= 0
+}
+
+func stringIndex(values []string, expected string) int {
+	for index, value := range values {
 		if value == expected {
-			return true
+			return index
 		}
 	}
-	return false
+	return -1
 }
 
 var _ driver.Connector = (*fakeLeaseConnector)(nil)

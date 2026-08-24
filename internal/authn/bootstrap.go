@@ -102,7 +102,7 @@ func (m *Manager) bootstrap(ctx context.Context, request BootstrapRequest, provi
 		return User{}, ErrInternal
 	}
 	defer rollback(tx)
-	if err := m.ensureInstallStateTx(ctx, tx, now.UnixMicro()); err != nil {
+	if _, err := m.ensureInstallStateTx(ctx, tx, now.UnixMicro()); err != nil {
 		return User{}, err
 	}
 	if err := m.initializeAuditHead(ctx, tx, now); err != nil {
@@ -146,6 +146,18 @@ func (m *Manager) bootstrap(ctx context.Context, request BootstrapRequest, provi
 	}}); err != nil {
 		return User{}, err
 	}
+	if len(m.operatorHTTPListenerBinding) != 0 {
+		listener, err := m.newHTTPListenerProjection(HTTPListenerDisabled, 1, now.UnixMicro())
+		if err != nil {
+			return User{}, err
+		}
+		if err := m.insertHTTPListenerProjectionTx(ctx, tx, listener); err != nil {
+			return User{}, err
+		}
+		if err := m.appendHTTPListenerBindAuditTx(ctx, tx, now, listener); err != nil {
+			return User{}, err
+		}
+	}
 	if err := commit(tx); err != nil {
 		return User{}, err
 	}
@@ -161,13 +173,18 @@ func (m *Manager) consumeBootstrapSecret() {
 	m.bootstrapMAC = nil
 }
 
-func (m *Manager) ensureInstallStateTx(ctx context.Context, tx *sql.Tx, now int64) error {
+func (m *Manager) ensureInstallStateTx(ctx context.Context, tx *sql.Tx, now int64) (bool, error) {
 	statement := `INSERT OR IGNORE INTO m1_install_state (id, installed_at, global_epoch, created_at, updated_at) VALUES (1, NULL, 0, ?, ?)`
 	if m.dialect == migrate.MySQL {
 		statement = `INSERT IGNORE INTO m1_install_state (id, installed_at, global_epoch, created_at, updated_at) VALUES (1, NULL, 0, ?, ?)`
 	}
-	if _, err := tx.ExecContext(ctx, statement, now, now); err != nil {
-		return ErrInternal
+	result, err := tx.ExecContext(ctx, statement, now, now)
+	if err != nil {
+		return false, ErrInternal
 	}
-	return nil
+	changed, err := result.RowsAffected()
+	if err != nil || changed < 0 || changed > 1 {
+		return false, ErrInternal
+	}
+	return changed == 1, nil
 }

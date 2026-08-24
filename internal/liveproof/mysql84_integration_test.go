@@ -75,13 +75,20 @@ type dockerContainerBinding struct {
 }
 
 func TestOracleMySQL84M1(t *testing.T) {
-	dsn, dsnSet := os.LookupEnv("GFP_MYSQL_DSN")
+	dsnFile, dsnFileSet := os.LookupEnv("GFP_MYSQL_DSN_FILE")
 	caFile, caSet := os.LookupEnv("GFP_MYSQL_CA_FILE")
 	expectedDigest, digestSet := os.LookupEnv("GFP_MYSQL_EXPECTED_IMAGE_DIGEST")
 	containerID, containerSet := os.LookupEnv("GFP_MYSQL_CONTAINER_ID")
 	expectedPartialRevokesText, partialRevokesSet := os.LookupEnv("GFP_MYSQL_EXPECTED_PARTIAL_REVOKES")
-	if !dsnSet || dsn == "" || !caSet || caFile == "" || !digestSet || expectedDigest == "" || !containerSet || containerID == "" || !partialRevokesSet || expectedPartialRevokesText == "" {
+	if !dsnFileSet || dsnFile == "" || !caSet || caFile == "" || !digestSet || expectedDigest == "" || !containerSet || containerID == "" || !partialRevokesSet || expectedPartialRevokesText == "" {
 		t.Skip("live Oracle MySQL proof requires all dedicated database and container identity inputs")
+	}
+	if _, legacyDSNSet := os.LookupEnv("GFP_MYSQL_DSN"); legacyDSNSet {
+		t.Fatal("GFP_MYSQL_DSN must be unset; provide the protected GFP_MYSQL_DSN_FILE instead")
+	}
+	dsn, err := readLiveProofDSN(dsnFile)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if expectedPartialRevokesText != "0" && expectedPartialRevokesText != "1" {
 		t.Fatal("GFP_MYSQL_EXPECTED_PARTIAL_REVOKES must be exactly 0 or 1")
@@ -342,7 +349,7 @@ func createMySQLCatalogPrefix(ctx context.Context, db *sql.DB, applied int) erro
 
 func resetMySQLProofDatabase(ctx context.Context, db *sql.DB) error {
 	for _, table := range []string{
-		"m2_resource_shares", "m2_resources", "m1_quota_reservations", "m1_sessions", "m1_api_tokens",
+		"m2_resource_projection_versions", "m2_resource_shares", "m2_resources", "m1_http_listener_control", "m1_quota_reservations", "m1_sessions", "m1_api_tokens",
 		"m1_upload_intakes", "m1_audit_events", "m1_audit_head", "m1_install_state", "m1_users", "schema_migrations",
 	} {
 		if _, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS `+table); err != nil {
@@ -587,6 +594,9 @@ func verifyAuthnAuditFoundation(ctx context.Context, db *sql.DB) error {
 	}
 	if state.InstalledAt != nil || state.GlobalEpoch != 0 || state.CreatedAt.IsZero() || state.UpdatedAt.IsZero() {
 		return errors.New("authn EnsureInstallState returned an unexpected temporary-database state")
+	}
+	if err := manager.ReconcileResources(ctx); err != nil {
+		return errors.New("authn pristine Resource reconciliation failed")
 	}
 	events, err := manager.VerifyAuditChain(ctx)
 	if err != nil || events != 0 {
