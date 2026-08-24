@@ -4,6 +4,7 @@ import "errors"
 
 var (
 	ErrInvalidRecord       = errors.New("backupartifact: invalid closed record")
+	ErrInvalidPayload      = errors.New("backupartifact: invalid application payload")
 	ErrNonCanonicalRecord  = errors.New("backupartifact: record is not canonical")
 	ErrInvalidKey          = errors.New("backupartifact: invalid key material")
 	ErrKeyNotActive        = errors.New("backupartifact: key is not active")

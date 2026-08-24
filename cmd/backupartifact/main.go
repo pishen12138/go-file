@@ -104,7 +104,8 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer) error {
 			return err
 		}
 		decoded, _ := backupartifact.DecodePolicy(policy)
-		return writeResult(stdout, result{ArtifactID: decoded.ArtifactID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "POLICY_VALID"})
+		status := legacyApplicationStatus(decoded, "POLICY_VALID")
+		return writeResult(stdout, result{ArtifactID: decoded.ArtifactID, ProductionCapable: false, ProductionGate: "NO_GO", Status: status})
 	case "reference init":
 		flags, err := parseFlags(arguments[2:], "root", "backend-id")
 		if err != nil {
@@ -244,6 +245,8 @@ func check(arguments []string, stdout io.Writer, claim bool) error {
 	if claim {
 		status = "VERIFIED_CLAIMED"
 	}
+	policyRecord, _ := backupartifact.DecodePolicy(policy)
+	status = legacyApplicationStatus(policyRecord, status)
 	output := result{
 		ArtifactID: verified.ArtifactID, Claimed: verified.Claimed, IdentityKeyID: verified.IdentityKeyID,
 		ProductionCapable: false, ProductionGate: "NO_GO", Status: status,
@@ -252,6 +255,13 @@ func check(arguments []string, stdout io.Writer, claim bool) error {
 		return writeDurableResult(stdout, output, backupartifact.ErrClaimUnknown)
 	}
 	return writeResult(stdout, output)
+}
+
+func legacyApplicationStatus(policy backupartifact.Policy, status string) string {
+	if policy.Schema == backupartifact.PolicySchemaV1 && policy.ArtifactKind == backupartifact.ArtifactKindApplication {
+		return "LEGACY_APPLICATION_" + status + "_REFERENCE_READBACK_ONLY"
+	}
+	return status
 }
 
 func parseFlags(arguments []string, names ...string) (parsedFlags, error) {

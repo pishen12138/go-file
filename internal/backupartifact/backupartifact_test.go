@@ -214,6 +214,69 @@ func TestPolicyRejectsPayloadAboveProtocolMaximum(t *testing.T) {
 	}
 }
 
+func TestApplicationPolicyRequiresCanonicalPayloadContract(t *testing.T) {
+	payload := bytes.Repeat([]byte("policy-contract"), 64)
+	fixture := newFixture(t, payload, 1)
+	spec := policySpec(payload, []string{fixture.identity.KeyID()}, fixture.signingKey.KeyID())
+	spec.ArtifactKind = ArtifactKindApplication
+	if _, err := NewPolicy(spec, fixture.registry); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("wrong application contract error = %v", err)
+	}
+	spec.PayloadContractSHA256 = ApplicationPayloadContractSHA256()
+	policyBytes, err := NewPolicy(spec, fixture.registry)
+	if err != nil {
+		t.Fatalf("canonical application contract rejected: %v", err)
+	}
+	policy, err := DecodePolicy(policyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.Schema != PolicySchemaV2 {
+		t.Fatalf("application policy schema = %q, want %q", policy.Schema, PolicySchemaV2)
+	}
+
+	transport, err := DecodePolicy(fixture.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport.Schema = PolicySchemaV2
+	if _, err := EncodePolicy(transport); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("V2 transport policy error = %v, want ErrInvalidRecord", err)
+	}
+
+	tooSmall := spec
+	tooSmall.PayloadSize = applicationPayloadMinimumBytes - 1
+	if _, err := NewPolicy(tooSmall, fixture.registry); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("undersized V2 policy error = %v, want ErrInvalidRecord", err)
+	}
+}
+
+func TestLegacyV1ApplicationPolicyRetainsOpaquePayloadSemantics(t *testing.T) {
+	payload := []byte("legacy-opaque-application-payload")
+	fixture := newFixture(t, payload, 1)
+	spec := policySpec(payload, []string{fixture.identity.KeyID()}, fixture.signingKey.KeyID())
+	spec.ArtifactKind = ArtifactKindApplication
+	spec.PayloadContractSHA256 = stringsOf("44", 32)
+	policyBytes := legacyV1ApplicationPolicy(t, spec, fixture.registry)
+	service, err := NewService(fixture.backend, fixture.registryBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Seal(context.Background(), policyBytes, bytes.NewReader(payload), fixture.signingKey); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("new legacy V1 application seal error = %v, want ErrInvalidRecord", err)
+	}
+	if _, err := service.Seal(context.Background(), fixture.policy, bytes.NewReader(payload), fixture.signingKey); err != nil {
+		t.Fatal(err)
+	}
+	rebindStoredArtifactPolicy(t, fixture, policyBytes)
+	if _, err := service.Check(context.Background(), policyBytes, fixture.identity); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := service.VerifyAndClaim(context.Background(), policyBytes, fixture.identity, testClaimID); err != nil || !result.Claimed {
+		t.Fatalf("legacy V1 claim = %+v, error = %v", result, err)
+	}
+}
+
 func newFixture(t *testing.T, payload []byte, recipientCount int) fixture {
 	t.Helper()
 	backend := newMemoryBackend()
@@ -398,11 +461,30 @@ var _ io.Reader = (*countedByteReader)(nil)
 func policySpec(payload []byte, recipientIDs []string, signingKeyID string) PolicySpec {
 	digest := sha256.Sum256(payload)
 	return PolicySpec{
-		ArtifactID: testArtifactID, ArtifactKind: ArtifactKindApplication, BackupPointID: testBackupPointID,
+		ArtifactID: testArtifactID, ArtifactKind: ArtifactKindTransport, BackupPointID: testBackupPointID,
 		CandidateSHA256: stringsOf("11", 32), CapturedAt: "2026-08-24T12:00:00Z",
 		PayloadContractSHA256: stringsOf("22", 32), PayloadSHA256: hex.EncodeToString(digest[:]), PayloadSize: uint64(len(payload)),
 		PolicyID: testPolicyID, RecipientKeyIDs: recipientIDs, SigningKeyID: signingKeyID, TransportMode: "direct-https",
 	}
+}
+
+func legacyV1ApplicationPolicy(t *testing.T, spec PolicySpec, registry KeyRegistry) []byte {
+	t.Helper()
+	spec.ArtifactKind = ArtifactKindTransport
+	policyBytes, err := NewPolicy(spec, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := DecodePolicy(policyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.ArtifactKind = ArtifactKindApplication
+	policyBytes, err = EncodePolicy(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return policyBytes
 }
 
 func stringsOf(value string, count int) string {

@@ -21,7 +21,8 @@ import (
 
 const (
 	RegistrySchema         = "GFP_BACKUP_KEY_REGISTRY_V1"
-	PolicySchema           = "GFP_BACKUP_POLICY_V1"
+	PolicySchemaV1         = "GFP_BACKUP_POLICY_V1"
+	PolicySchemaV2         = "GFP_BACKUP_POLICY_V2"
 	EnvelopeSchema         = "GFP_BACKUP_ENVELOPE_V1"
 	SignatureSchema        = "GFP_BACKUP_SIGNATURE_V1"
 	ReceiptSchema          = "GFP_BACKUP_REFERENCE_STORAGE_RECEIPT_V1"
@@ -271,12 +272,16 @@ func NewPolicy(spec PolicySpec, registry KeyRegistry) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	policySchema := PolicySchemaV1
+	if spec.ArtifactKind == ArtifactKindApplication {
+		policySchema = PolicySchemaV2
+	}
 	policy := Policy{
 		ArtifactID: spec.ArtifactID, ArtifactKind: spec.ArtifactKind, BackupPointID: spec.BackupPointID,
 		CandidateSHA256: spec.CandidateSHA256, CapturedAt: spec.CapturedAt,
 		PayloadContractSHA256: spec.PayloadContractSHA256, PayloadSHA256: spec.PayloadSHA256, PayloadSize: spec.PayloadSize,
 		PolicyID: spec.PolicyID, RecipientSetSHA256: hashDomain("gfp:backup-recipient-set:v1\n", recipientBytes),
-		Recipients: recipients, Schema: PolicySchema, SigningKeyID: spec.SigningKeyID, TransportMode: spec.TransportMode,
+		Recipients: recipients, Schema: policySchema, SigningKeyID: spec.SigningKeyID, TransportMode: spec.TransportMode,
 	}
 	return EncodePolicy(policy)
 }
@@ -556,11 +561,17 @@ func (key KeyRecord) validate() error {
 }
 
 func (policy Policy) validate() error {
-	if policy.Schema != PolicySchema || !validID(policy.ArtifactID) || !validID(policy.PolicyID) || !validID(policy.BackupPointID) ||
+	if (policy.Schema != PolicySchemaV1 && policy.Schema != PolicySchemaV2) || !validID(policy.ArtifactID) || !validID(policy.PolicyID) || !validID(policy.BackupPointID) ||
 		!validHash(policy.CandidateSHA256) || !validHash(policy.PayloadContractSHA256) || !validHash(policy.PayloadSHA256) ||
 		policy.PayloadSize == 0 || policy.PayloadSize > maxArtifactPayloadBytes || !validTimestamp(policy.CapturedAt) ||
 		(policy.ArtifactKind != ArtifactKindApplication && policy.ArtifactKind != ArtifactKindTransport) || !validTransportMode(policy.TransportMode) ||
 		!validSigningKeyID(policy.SigningKeyID) || len(policy.Recipients) == 0 {
+		return ErrInvalidRecord
+	}
+	if policy.Schema == PolicySchemaV2 && (policy.ArtifactKind != ArtifactKindApplication || policy.PayloadContractSHA256 != ApplicationPayloadContractSHA256()) {
+		return ErrInvalidRecord
+	}
+	if policy.Schema == PolicySchemaV2 && policy.PayloadSize < applicationPayloadMinimumBytes {
 		return ErrInvalidRecord
 	}
 	last := ""

@@ -72,6 +72,9 @@ func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io
 	if err != nil {
 		return SealResult{}, err
 	}
+	if policy.Schema == PolicySchemaV1 && policy.ArtifactKind == ArtifactKindApplication {
+		return SealResult{}, ErrInvalidRecord
+	}
 	if _, err := validateSigningKey(service.registry, signingKey, policy.SigningKeyID); err != nil {
 		return SealResult{}, err
 	}
@@ -122,9 +125,9 @@ func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io
 	payloadHash := sha256.New()
 	payloadCounter := &countingWriter{writer: io.MultiWriter(encrypted, payloadHash)}
 	boundedPayload := &io.LimitedReader{R: payload, N: int64(policy.PayloadSize) + 1}
-	if _, err := copyContext(ctx, payloadCounter, boundedPayload); err != nil {
+	if err := consumePayload(ctx, policy, boundedPayload, payloadCounter); err != nil {
 		_ = encrypted.Close()
-		return SealResult{}, fmt.Errorf("backupartifact: encrypt payload: %w", err)
+		return SealResult{}, err
 	}
 	if payloadCounter.count != policy.PayloadSize {
 		_ = encrypted.Close()
@@ -265,18 +268,28 @@ func (service *Service) verify(ctx context.Context, expectedPolicy []byte, ident
 	ciphertextHash := sha256.New()
 	boundedCiphertext := &io.LimitedReader{R: readback.Ciphertext, N: int64(envelope.CiphertextSize) + 1}
 	ciphertextCounter := &countingReader{reader: io.TeeReader(boundedCiphertext, ciphertextHash)}
-	headerBoundCiphertext := &ageHeaderBoundReader{reader: ciphertextCounter, remaining: maxAgeHeaderBytes, lineStart: true}
+	contextBoundCiphertext := contextReader{ctx: ctx, reader: ciphertextCounter}
+	headerBoundCiphertext := &ageHeaderBoundReader{reader: contextBoundCiphertext, remaining: maxAgeHeaderBytes, lineStart: true}
 	decrypted, err := age.Decrypt(headerBoundCiphertext, identity.identity)
 	if err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return VerifyResult{}, contextErr
+		}
 		return VerifyResult{}, ErrArtifactTampered
 	}
 	payloadHash := sha256.New()
 	payloadCounter := &countingWriter{writer: payloadHash}
 	boundedPayload := &io.LimitedReader{R: decrypted, N: int64(policy.PayloadSize) + 1}
-	if _, err := copyContext(ctx, payloadCounter, boundedPayload); err != nil {
+	if err := consumePayload(ctx, policy, boundedPayload, payloadCounter); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return VerifyResult{}, err
+		}
 		return VerifyResult{}, ErrArtifactTampered
 	}
 	if _, err := copyContext(ctx, io.Discard, ciphertextCounter); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return VerifyResult{}, err
+		}
 		return VerifyResult{}, ErrArtifactTampered
 	}
 	if ciphertextCounter.count != envelope.CiphertextSize || hex.EncodeToString(ciphertextHash.Sum(nil)) != envelope.CiphertextSHA256 ||
@@ -356,6 +369,8 @@ type contextReader struct {
 	reader io.Reader
 }
 
+const maxConsecutiveEmptyReads = 100
+
 type ageHeaderBoundReader struct {
 	reader    io.Reader
 	remaining uint64
@@ -399,16 +414,43 @@ func (reader *ageHeaderBoundReader) Read(data []byte) (int, error) {
 }
 
 func (reader contextReader) Read(data []byte) (int, error) {
-	select {
-	case <-reader.ctx.Done():
-		return 0, reader.ctx.Err()
-	default:
-		return reader.reader.Read(data)
+	for emptyReads := 0; ; emptyReads++ {
+		select {
+		case <-reader.ctx.Done():
+			return 0, reader.ctx.Err()
+		default:
+		}
+		read, err := reader.reader.Read(data)
+		if read != 0 || err != nil || len(data) == 0 {
+			return read, err
+		}
+		if emptyReads+1 == maxConsecutiveEmptyReads {
+			return 0, io.ErrNoProgress
+		}
 	}
 }
 
 func copyContext(ctx context.Context, destination io.Writer, source io.Reader) (int64, error) {
 	return io.CopyBuffer(destination, contextReader{ctx: ctx, reader: source}, make([]byte, 64<<10))
+}
+
+func consumePayload(ctx context.Context, policy Policy, source io.Reader, destination io.Writer) error {
+	if policy.Schema == PolicySchemaV2 {
+		if _, err := validateApplicationPayload(ctx, io.TeeReader(source, destination)); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			if errors.Is(err, ErrInvalidPayload) {
+				return ErrArtifactTampered
+			}
+			return fmt.Errorf("backupartifact: consume payload: %w", err)
+		}
+		return nil
+	}
+	if _, err := copyContext(ctx, destination, source); err != nil {
+		return fmt.Errorf("backupartifact: consume payload: %w", err)
+	}
+	return nil
 }
 
 func equalBytes(left, right []byte) bool {

@@ -21,7 +21,7 @@
 | Dockerfile | 已存在 | 构建、版本、非 root、镜像扫描和 digest 固定 |
 | Docker Compose 四 transport | 已实现 `direct-http`、`direct-https`、`direct-dual`、`trusted-proxy` | 用最终 immutable image 对所选模式重跑并绑定 endpoint/readback 证据 |
 | 无监听恢复、文件身份重绑、恢复 bearer 全失效 | 已实现 | 按 MVP clean-host unpublished restore/rollback 合同用最终候选演练 |
-| 备份、恢复和发布回滚 | age/Ed25519 reference helper 已实现并可作为独立正式 Linux 候选二进制构建，但尚未接线；现有脚本仍只有 schema-v6 明文 checksum-only test plumbing 且 production 固定拒绝 | 实现 canonical streaming producer 和脚本接线、production-capable off-host backend、clean-host restore、unpublished acceptance 和 rollback |
+| 备份、恢复和发布回滚 | age/Ed25519 reference helper 与 canonical application payload framing 已实现，helper 可作为独立正式 Linux 候选二进制构建，但确定性成员 producer 和脚本尚未接线；现有脚本仍只有 schema-v6 明文 checksum-only test plumbing 且 production 固定拒绝 | 实现确定性成员 producer、受控 reference profile 和脚本接线、production-capable off-host backend、clean-host restore、unpublished acceptance 和 rollback |
 
 ## 阶段 1：冻结接口与范围
 
@@ -80,7 +80,7 @@ go run -tags=mysql84integration ./internal/liveproof/cmd/mysql84evidence
 ## 阶段 5：运维演练
 
 - 在 fresh Compose 环境完成 bootstrap，随后移除 bootstrap secret 挂载并重启，确认服务仍就绪。
-- 停止唯一 app 副本，把包含同一点 MySQL、完整 intake 卷、五个 HMAC key、专用 CA、部署/transport 配置和镜像 digest 的 canonical payload 直接流式输入 encryption；不得先把完整明文生产归档写入持久介质。
+- 停止唯一 app 副本，在同一个 app/database/renewal lock 窗口内以确定性 member producer 对同一点 MySQL、完整 intake 卷、五个 HMAC key、专用 CA、部署/transport 配置和镜像 digest 执行 hash-only measurement，再重新生成并把逐字节一致的 canonical payload 直接流式输入 encryption；两遍均不得把完整明文生产归档或可重构分片写入持久介质。
 - 从独立 trusted control 使用一个或多个 age X25519 recipient 加密完整 payload，以用途独立的 Ed25519 backup signing key 生成 detached signature，并通过 closed backend adapter create-only 写入 off-host immutable storage。reference adapter 必须固定 `production_capable=false`。
 - `docs/backup-artifact-contract.md` 仅记录当前 helper/reference adapter 的从属 wire contract 和已实现边界；不得将其当作生产资格、脚本接线或发布授权。
 - 由独立 trusted control readback 并验证 policy、ciphertext digest/size、recipient set、detached signature、storage receipt、key state 和 replay state；缺少经验收的 production-capable backend 时不得进入生产恢复。

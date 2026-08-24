@@ -45,8 +45,9 @@ The following scalar notation is used:
 - `AGE_KEY_ID` is `age-x25519:` followed by `H64`.
 - `ED25519_KEY_ID` is `ed25519:` followed by `H64`.
 
-The implementation rejects any record over 1 MiB. A payload must be in
-`1..1099511627776` bytes (1 TiB). Ciphertext must be no larger than the payload
+The implementation rejects any record over 1 MiB. A V1 opaque payload must be
+in `1..1099511627776` bytes (1 TiB); a V2 canonical application payload must be
+in `577..1099511627776` bytes. Ciphertext must be no larger than the payload
 protocol maximum plus age chunk authentication overhead and 1 MiB of bounded
 header allowance.
 
@@ -100,7 +101,7 @@ artifact verification accept only an active `backup-signing` key. A
 
 ## Policy And Signature
 
-`GFP_BACKUP_POLICY_V1`:
+`GFP_BACKUP_POLICY_V1` and `GFP_BACKUP_POLICY_V2` have the same closed fields:
 
 ```text
 {
@@ -111,11 +112,11 @@ artifact verification accept only an active `backup-signing` key. A
   "captured_at": UTC,
   "payload_contract_sha256": H64,
   "payload_sha256": H64,
-  "payload_size": 1..1099511627776,
+  "payload_size": 1..1099511627776 (V1) | 577..1099511627776 (V2),
   "policy_id": ID,
   "recipient_set_sha256": H64,
   "recipients": [RecipientRecord, ...],
-  "schema": "GFP_BACKUP_POLICY_V1",
+  "schema": "GFP_BACKUP_POLICY_V1" | "GFP_BACKUP_POLICY_V2",
   "signing_key_id": ED25519_KEY_ID,
   "transport_mode": "direct-http" | "direct-https" | "direct-dual" | "trusted-proxy"
 }
@@ -126,6 +127,17 @@ The array is nonempty, strictly ordered by key ID, and contains no duplicate
 recipient. `recipient_set_sha256` is SHA-256 over ASCII
 `gfp:backup-recipient-set:v1\n` followed by the canonical recipient-array
 bytes.
+
+`GFP_BACKUP_POLICY_V1` retains the original opaque-payload semantics for
+`transport-identity` and previously created reference-only
+`application-backup` artifacts. `GFP_BACKUP_POLICY_V2` is accepted only for
+`application-backup`, requires the canonical application payload contract
+below, and enables framing validation during both seal and independent
+readback. `NewPolicy` emits V1 for `transport-identity` and V2 for
+`application-backup`. A V1 reference artifact is not V2 evidence and cannot be
+used as release-candidate backup proof. New V1 application seals are rejected;
+V1 application policy validation, readback, and claim CLI results use an
+explicit `LEGACY_APPLICATION_*_REFERENCE_READBACK_ONLY` status.
 
 `GFP_BACKUP_ENVELOPE_V1`:
 
@@ -156,6 +168,125 @@ bytes.
 
 The Ed25519 input is the exact ASCII domain
 `gfp:backup-artifact-envelope:v1\n` followed by the canonical envelope bytes.
+
+## Canonical Application Payload
+
+A `GFP_BACKUP_POLICY_V2` `application-backup` policy must set
+`payload_contract_sha256` to
+`8619826ca54cad1403dec639bfc20939f9fd1415ad9c05fd54db37a80b17fa27`.
+This is lowercase SHA-256 over the exact ASCII preimage below, with no BOM,
+LF line endings, and the shown final LF. The two occurrences of `\n` are two
+literal ASCII characters, backslash and lowercase `n`, not embedded line
+feeds.
+
+```text
+contract=GFP_APPLICATION_BACKUP_PAYLOAD_CONTRACT_V1
+contract-bytes=ASCII:no-BOM:LF-lines:final-LF
+payload-schema=GFP_APPLICATION_BACKUP_PAYLOAD_V1
+integer-encoding=unsigned-big-endian
+escape-notation=backslash-n-means-one-line-feed-octet
+octet-notation=two-lowercase-hex-digits-for-one-octet
+magic=GFP_APPLICATION_BACKUP_PAYLOAD_V1\n
+minimum-encoded-size=577
+maximum-encoded-size=1099511627776
+chunk-size=1048576
+stream=magic:member-0:member-1:member-2:member-3:member-4:member-5:member-6:member-7:global-end:EOF
+member-0=mysql.sql
+member-1=app-data.tar
+member-2=secrets.tar
+member-3=mysql-tls.tar
+member-4=deploy-config.tar
+member-5=environment.env
+member-6=images.txt
+member-7=bind-files.txt
+member-name-encoding=ASCII
+member-grammar=member-begin:zero-or-more-member-chunk:member-end
+member-begin=01:uint8-ordinal:uint8-name-length:name
+member-begin-rules=ordinal-fixed-by-stream:name-length-exact:name-exact
+member-chunk=02:uint8-ordinal:uint32-sequence:uint32-length:data
+member-chunk-rules=ordinal-fixed-by-stream:sequence-starts-0:sequence-increments-1:length-1..1048576:each-nonfinal-chunk-length-1048576
+empty-member=zero-chunks:chunk-count-0:size-0:sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+member-end=03:uint8-ordinal:uint32-chunk-count:uint64-size:sha256-32
+member-end-rules=ordinal-fixed-by-stream:chunk-count-exact:size-exact:sha256-over-member-data
+global-end=04:uint8-member-count:uint64-member-data-size:uint64-encoded-size:manifest-sha256-32
+global-end-rules=exactly-once:member-count-8:member-data-size-sum-exact:encoded-size-includes-magic-all-frames-and-global-end-and-equals-stream-size
+manifest-domain=gfp:application-backup-payload-manifest:v1\n
+manifest-entry=name:00:uint64-size:sha256-32
+manifest-rules=one-entry-per-member-in-fixed-stream-order:sha256-over-domain-and-all-entries
+sha256-encoding=32-raw-octets
+payload-size=complete-encoded-stream-octet-count
+payload-sha256=sha256-over-complete-encoded-stream
+closed-world-rule=unknown-duplicate-missing-out-of-order-or-additional-member-or-frame-rejected
+trailing-rule=global-end-followed-by-exact-EOF:no-extension-frames:no-trailing-octets
+```
+
+Both V2 seal and independent readback parse and validate this framing from the
+same bounded plaintext stream that is encrypted or hashed. They do not create
+a plaintext payload file or expose member bytes as output.
+
+All integers below are unsigned big-endian. The stream begins with the exact
+ASCII bytes `GFP_APPLICATION_BACKUP_PAYLOAD_V1\n`, followed by these eight
+members in fixed zero-based ordinal order:
+
+```text
+0 mysql.sql
+1 app-data.tar
+2 secrets.tar
+3 mysql-tls.tar
+4 deploy-config.tar
+5 environment.env
+6 images.txt
+7 bind-files.txt
+```
+
+Each member begins with:
+
+```text
+01 | ordinal:u8 | name_length:u8 | name:name_length
+```
+
+Member data is split independently of producer `Read` boundaries into
+1,048,576-byte chunks. Every chunk except the final chunk of a member must have
+that exact size. An empty member has no chunk frame. Chunk sequence starts at
+zero:
+
+```text
+02 | ordinal:u8 | sequence:u32 | length:u32 | data:length
+```
+
+Each member ends with a trailer that binds its canonical name/ordinal through
+the enclosing order and binds its content directly:
+
+```text
+03 | ordinal:u8 | chunk_count:u32 | size:u64 | sha256:32
+```
+
+After all eight members, the stream has exactly one global trailer:
+
+```text
+04 | member_count:u8 | member_data_size:u64 | encoded_size:u64 |
+manifest_sha256:32
+```
+
+`member_count` is exactly eight. `member_data_size` is the sum of member data
+bytes. `encoded_size` includes the magic, every frame, and the global trailer.
+The manifest digest input is ASCII
+`gfp:application-backup-payload-manifest:v1\n`, then for every member in fixed
+order: its name, one NUL byte, `size:u64`, and its 32 raw SHA-256 bytes. The
+global trailer must be followed by exact EOF. The complete encoded stream,
+including framing and trailers, is limited to 1 TiB and is the value bound by
+the policy's `payload_sha256` and `payload_size`.
+
+The minimum 577-byte stream has all eight members empty. Its complete encoded
+stream SHA-256 is
+`d2dd17519eefe443da50c4565eaa983cb99d89f3dc87252aa8e1690558b529ec`.
+
+Unknown, duplicate, missing, out-of-order, oversized, truncated, trailing, or
+noncanonical chunk/member frames are rejected. The framing producer remains an
+internal implementation detail; there is no general encode-to-file,
+decrypt-to-stdout, or member extraction API. Deterministic MySQL/tar member
+production, the guarded reference generation profile, and `Backup.sh` wiring
+remain separate work and do not become production-capable through this framing.
 
 ## Reference Backend Protocol
 

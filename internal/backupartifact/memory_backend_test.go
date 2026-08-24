@@ -45,6 +45,11 @@ type suffixBackend struct {
 	suffix *countedByteReader
 }
 
+type transformCiphertextBackend struct {
+	*memoryBackend
+	transform func(io.ReadCloser) io.ReadCloser
+}
+
 type combinedReadCloser struct {
 	io.Reader
 	closer io.Closer
@@ -270,6 +275,16 @@ func (backend *suffixBackend) Readback(ctx context.Context, request []byte) (Rea
 	return readback, nil
 }
 
+func (backend *transformCiphertextBackend) Readback(ctx context.Context, request []byte) (Readback, error) {
+	readback, err := backend.memoryBackend.Readback(ctx, request)
+	if err != nil {
+		return Readback{}, err
+	}
+	readback.Ciphertext = backend.transform(readback.Ciphertext)
+	readback.initializeClose()
+	return readback, nil
+}
+
 func (reader *combinedReadCloser) Close() error {
 	return reader.closer.Close()
 }
@@ -277,4 +292,5 @@ func (reader *combinedReadCloser) Close() error {
 var _ Backend = (*memoryBackend)(nil)
 var _ Backend = (*forgedReceiptBackend)(nil)
 var _ Backend = (*suffixBackend)(nil)
+var _ Backend = (*transformCiphertextBackend)(nil)
 var _ CreateSession = (*memoryCreateSession)(nil)

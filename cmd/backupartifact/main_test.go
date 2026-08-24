@@ -89,6 +89,25 @@ func TestResultIsCanonicalAndHasNoNewline(t *testing.T) {
 	}
 }
 
+func TestLegacyApplicationStatusCannotBeConfusedWithV2Evidence(t *testing.T) {
+	legacy := backupartifact.Policy{ArtifactKind: backupartifact.ArtifactKindApplication, Schema: backupartifact.PolicySchemaV1}
+	v2 := backupartifact.Policy{ArtifactKind: backupartifact.ArtifactKindApplication, Schema: backupartifact.PolicySchemaV2}
+	transport := backupartifact.Policy{ArtifactKind: backupartifact.ArtifactKindTransport, Schema: backupartifact.PolicySchemaV1}
+
+	if got, want := legacyApplicationStatus(legacy, "POLICY_VALID"), "LEGACY_APPLICATION_POLICY_VALID_REFERENCE_READBACK_ONLY"; got != want {
+		t.Fatalf("legacy policy status = %q, want %q", got, want)
+	}
+	if got, want := legacyApplicationStatus(legacy, "VERIFIED_CLAIMED"), "LEGACY_APPLICATION_VERIFIED_CLAIMED_REFERENCE_READBACK_ONLY"; got != want {
+		t.Fatalf("legacy claim status = %q, want %q", got, want)
+	}
+	if got := legacyApplicationStatus(v2, "POLICY_VALID"); got != "POLICY_VALID" {
+		t.Fatalf("V2 policy status = %q", got)
+	}
+	if got := legacyApplicationStatus(transport, "CHECKED_NOT_CLAIMED"); got != "CHECKED_NOT_CLAIMED" {
+		t.Fatalf("transport status = %q", got)
+	}
+}
+
 func TestDurableResultDeliveryFailureIsUnknown(t *testing.T) {
 	for _, unknown := range []error{backupartifact.ErrCommitUnknown, backupartifact.ErrClaimUnknown} {
 		err := writeDurableResult(failingWriter{}, result{ProductionGate: "NO_GO", Status: "DURABLE"}, unknown)
