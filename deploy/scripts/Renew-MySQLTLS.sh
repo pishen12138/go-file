@@ -14,8 +14,7 @@ fail() {
 for utility in bash pwsh realpath stat grep sed install chown chmod flock timeout; do
     command -v "$utility" >/dev/null 2>&1 || fail "required utility is unavailable: $utility"
 done
-[[ -z ${DOCKER_HOST+x} && -z ${DOCKER_CONTEXT+x} ]] ||
-    fail 'DOCKER_HOST and DOCKER_CONTEXT must be unset'
+[[ -z ${DOCKER_HOST+x} && -z ${DOCKER_CONTEXT+x} ]] || fail 'DOCKER_HOST and DOCKER_CONTEXT must be unset'
 unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 
 deploy_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -24,21 +23,15 @@ environment_lexical=$(realpath -m -s -- "$environment_input") || fail 'could not
 environment_file=$(realpath -e -- "$environment_input") || fail 'environment file does not exist'
 [[ $environment_lexical == "$environment_file" && -f $environment_file && ! -L $environment_file ]] ||
     fail 'environment file must be a canonical regular non-link file'
-environment_state=$(stat -Lc '%u:%a:%h:%F' -- "$environment_file") || fail 'could not inspect the environment file'
-IFS=: read -r environment_uid environment_mode environment_links environment_type <<< "$environment_state"
-[[ $environment_uid == 0 && $environment_links == 1 && $environment_type == 'regular file' ]] ||
-    fail 'environment file must be a root-owned regular file without additional hard links'
-(( (8#$environment_mode & 0022) == 0 )) || fail 'environment file must not be group- or other-writable'
+state=$(stat -Lc '%u:%a:%h:%F' -- "$environment_file") || fail 'could not inspect environment file'
+IFS=: read -r uid mode links type <<< "$state"
+[[ $uid == 0 && $links == 1 && $type == 'regular file' ]] || fail 'environment file must be root-owned without additional hard links'
+(( (8#$mode & 0022) == 0 )) || fail 'environment file must not be group- or other-writable'
 
 environment_value() {
-    local name=$1 count value
-    count=$(grep -c "^${name}=" "$environment_file" || true)
-    [[ $count -eq 1 ]] || fail "$name must occur exactly once in the environment file"
-    value=$(sed -n "s/^${name}=//p" "$environment_file")
-    [[ -n $value && $value != *$'\r'* ]] || fail "$name is invalid in the environment file"
-    printf '%s' "$value"
+    [[ $(grep -c "^$1=" "$environment_file" || true) -eq 1 ]] || fail "$1 must occur exactly once in environment file"
+    sed -n "s/^$1=//p" "$environment_file"
 }
-
 secrets_dir=$(environment_value SECRETS_DIR)
 mysql_tls_dir=$(environment_value MYSQL_TLS_DIR)
 for directory in "$secrets_dir" "$mysql_tls_dir"; do
@@ -52,27 +45,25 @@ private_tls=$mysql_tls_dir/private
 lock_dir=/run/go-file-platform
 [[ ! -L $lock_dir ]] || fail 'deployment lock directory must not be a link'
 install -d -o root -g root -m 0700 -- "$lock_dir"
-[[ $(stat -Lc '%u:%a:%F' -- "$lock_dir") == '0:700:directory' ]] ||
-    fail 'deployment lock directory must be root-owned mode 0700'
 backup_lock=$lock_dir/backup.lock
 [[ ! -L $backup_lock ]] || fail 'backup lock must not be a link'
 exec 9>>"$backup_lock"
-chown root:root -- "$backup_lock"
-chmod 0600 -- "$backup_lock"
-[[ $(stat -Lc '%u:%a:%h:%F' -- "$backup_lock") =~ ^0:600:1:regular(\ empty)?\ file$ ]] ||
-    fail 'backup lock must be a root-owned mode 0600 regular file without additional hard links'
-flock -x 9 || fail 'could not acquire the backup lock'
+chown root:root "$backup_lock"; chmod 0600 "$backup_lock"
+[[ $(stat -Lc '%u:%a:%h:%F' -- "$backup_lock") =~ ^0:600:1:regular(\ empty)?\ file$ ]] || fail 'backup lock is unsafe'
+flock -x 9 || fail 'could not acquire backup lock'
 
-renewal_complete=0
+complete=0
+closed=0
 cleanup() {
-    local status=$?
+    local status=$? failed=0
     trap - EXIT HUP INT TERM
     trap '' HUP INT TERM
-    if [[ $renewal_complete -ne 1 ]]; then
-        if bash "$deploy_dir/scripts/Restore-CloseFrontends.sh"; then
-            printf '%s\n' 'TLS renewal deployment failed; project app and Caddy are proven stopped' >&2
+    if [[ $complete -ne 1 ]]; then
+        bash "$deploy_dir/scripts/Restore-CloseFrontends.sh" >/dev/null 2>&1 || failed=1
+        if [[ $failed -eq 0 ]]; then
+            printf '%s\n' 'TLS renewal deployment failed; every project app is stopped and unpublished' >&2
         else
-            printf '%s\n' 'CRITICAL: TLS renewal deployment failed and frontend closure could not be proven' >&2
+            printf '%s\n' 'CRITICAL: TLS renewal failed and fail-closed state could not be proven' >&2
             status=1
         fi
     fi
@@ -91,14 +82,15 @@ unset GFP_BACKUP_LOCK_HELD
 renewal_lock=$private_tls/renewal.lock
 [[ -f $renewal_lock && ! -L $renewal_lock ]] || fail 'renewal lock is unavailable after renewal'
 exec 8>>"$renewal_lock"
-[[ $(stat -Lc '%u:%a:%h:%F' -- "$renewal_lock") =~ ^0:600:1:regular(\ empty)?\ file$ ]] ||
-    fail 'renewal lock must be a root-owned mode 0600 regular file without additional hard links'
-flock -x 8 || fail 'could not reacquire the renewal lock for service recreation'
+[[ $(stat -Lc '%u:%a:%h:%F' -- "$renewal_lock") =~ ^0:600:1:regular(\ empty)?\ file$ ]] || fail 'renewal lock is unsafe'
+flock -x 8 || fail 'could not reacquire renewal lock'
 export GFP_DEPLOYMENT_LOCKS_HELD=1
 
-bash "$deploy_dir/scripts/Compose-Local.sh" "$environment_file" stop caddy app
+bash "$deploy_dir/scripts/Restore-CloseFrontends.sh" >/dev/null
+closed=1
 bash "$deploy_dir/scripts/Compose-Local.sh" "$environment_file" up -d --no-deps --force-recreate --wait mysql
 bash "$deploy_dir/scripts/Compose-Local.sh" "$environment_file" up -d --no-deps --force-recreate app
-bash "$deploy_dir/scripts/Compose-Local.sh" "$environment_file" up -d --wait
+bash "$deploy_dir/scripts/Wait-AppReady.sh" "$environment_file" >/dev/null
+closed=0
 printf '%s\n' 'mysql_tls_renewal=PASS'
-renewal_complete=1
+complete=1

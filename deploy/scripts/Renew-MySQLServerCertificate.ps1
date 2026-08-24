@@ -41,6 +41,14 @@ function Invoke-Native([string]$FilePath, [string[]]$Arguments) {
     }
 }
 
+function Get-NativeApplication([string]$Name) {
+    $commands = @(Get-Command $Name -CommandType Application -ErrorAction Stop)
+    if ($commands.Count -lt 1 -or [string]::IsNullOrEmpty($commands[0].Source)) {
+        throw "Native application is unavailable: $Name"
+    }
+    return [string]$commands[0].Source
+}
+
 function Sync-LinuxPath([string]$Path) {
     if (-not $runningOnWindows) {
         Invoke-Native 'sync' @($Path)
@@ -124,9 +132,9 @@ function Assert-LinuxBackupLock {
     }
     $backupLock = '/run/go-file-platform/backup.lock'
     $descriptor = "/proc/$PID/fd/9"
-    $test = (Get-Command 'test' -CommandType Application -ErrorAction Stop).Source
-    $flock = (Get-Command 'flock' -CommandType Application -ErrorAction Stop).Source
-    $trueCommand = (Get-Command 'true' -CommandType Application -ErrorAction Stop).Source
+    $test = Get-NativeApplication 'test'
+    $flock = Get-NativeApplication 'flock'
+    $trueCommand = Get-NativeApplication 'true'
     & $test $backupLock '-ef' $descriptor
     if ($LASTEXITCODE -ne 0) {
         throw 'Inherited descriptor 9 does not identify the backup lock.'
@@ -161,7 +169,7 @@ foreach ($path in @($renewalLock, (Join-Path $privateTls 'renewal.pending'), (Jo
     Assert-NoLinkComponents $path
 }
 
-$openssl = (Get-Command 'openssl' -ErrorAction Stop).Source
+$openssl = Get-NativeApplication 'openssl'
 $currentKey = Join-Path $tls 'server-key.pem'
 $currentCertificate = Join-Path $tls 'server-cert.pem'
 $transactionMarker = Join-Path $privateTls 'renewal.pending'
@@ -208,12 +216,12 @@ try {
         if ($LASTEXITCODE -ne 0 -or $lockState -notin @('0:600:regular file', '0:600:regular empty file')) {
             throw "The renewal lock must be a root-owned mode 0600 regular file: $renewalLock"
         }
-        $flock = (Get-Command 'flock' -CommandType Application -ErrorAction Stop).Source
+        $flock = Get-NativeApplication 'flock'
         $flockVersion = (@(& $flock '--version') -join "`n").Trim()
         if ($LASTEXITCODE -ne 0 -or $flockVersion -notmatch '^flock from util-linux ') {
             throw 'util-linux flock is required to coordinate renewal with Backup.sh.'
         }
-        $trueCommand = (Get-Command 'true' -CommandType Application -ErrorAction Stop).Source
+        $trueCommand = Get-NativeApplication 'true'
         $flockProbe = New-Object Diagnostics.Process
         try {
             $flockProbe.StartInfo.FileName = $flock

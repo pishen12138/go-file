@@ -6,9 +6,7 @@ fail() {
     exit 1
 }
 
-for image in "${GFP_APP_IMAGE_REF:-}" "${GFP_CADDY_IMAGE_REF:-}"; do
-    printf '%s\n' "$image" | grep -Eq '^[^[:space:]]+@sha256:[0-9a-f]{64}$' || fail
-done
+printf '%s\n' "${GFP_APP_IMAGE_REF:-}" | grep -Eq '^[^[:space:]]+@sha256:[0-9a-f]{64}$' || fail
 
 test ! -L /data || fail
 test "$(stat -c '%F' -- /data)" = directory || fail

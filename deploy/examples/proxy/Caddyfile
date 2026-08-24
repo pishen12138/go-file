@@ -1,0 +1,34 @@
+# Administrator-owned example. This repository does not install or reload it.
+# Set GFP_HOST in the administrator's Caddy service environment.
+
+https://{$GFP_HOST} {
+	@share path /s/*
+	log_skip @share
+
+	log {
+		output file /var/log/caddy/gfp-access.log
+		format filter {
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				request>uri delete
+			}
+		}
+	}
+
+	reverse_proxy 127.0.0.1:3000 {
+		header_up Host {$GFP_HOST}
+		header_up -Forwarded
+		header_up -X-Real-IP
+		header_up -X-Forwarded-Host
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto https
+		flush_interval -1
+		transport http {
+			dial_timeout 10s
+			response_header_timeout 300s
+			read_timeout 300s
+			write_timeout 300s
+		}
+	}
+}

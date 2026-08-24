@@ -34,6 +34,9 @@ jobs:
           version="v0.0.0-ci.sha${revision:0:12}"
           test -z "$(git status --porcelain --untracked-files=all)"
           test -z "$(git ls-files --others --ignored --exclude-standard)"
+          bash -n deploy/scripts/Check-Deployment-Host.sh deploy/scripts/Check-Deployment-Host.test.sh \
+            deploy/scripts/Compose-Local.sh deploy/scripts/With-Deployment-Locks.sh
+          bash deploy/scripts/Check-Deployment-Host.test.sh
           go mod verify
           go test ./... -count=1
           go vet ./...

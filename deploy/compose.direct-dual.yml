@@ -1,0 +1,37 @@
+services:
+  app:
+    environment:
+      GFP_HTTP_LISTEN_ADDR: ${GFP_HTTP_LISTEN_ADDR:-0.0.0.0:3000}
+      GFP_HTTPS_LISTEN_ADDR: ${GFP_HTTPS_LISTEN_ADDR:-0.0.0.0:3443}
+      GFP_HOST_POLICY: any
+      GFP_TRANSPORT_MODE: direct-dual
+      GFP_HTTP_ACCESS: full
+      GFP_INSECURE_HTTP_ACKNOWLEDGEMENT: ${GFP_INSECURE_HTTP_ACKNOWLEDGEMENT:?set exact insecure HTTP acknowledgement}
+      GFP_TLS_CERT_FILE: /run/transport/tls.crt
+      GFP_TLS_KEY_FILE: /run/transport/tls.key
+    ports:
+      - name: https
+        target: 3443
+        host_ip: ${GFP_HTTPS_LISTEN_BIND:-0.0.0.0}
+        published: "${GFP_HTTPS_LISTEN_PORT:-3443}"
+        protocol: tcp
+      - name: http
+        target: 3000
+        host_ip: ${GFP_HTTP_LISTEN_BIND:-0.0.0.0}
+        published: "${GFP_HTTP_LISTEN_PORT:-3000}"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: ${GFP_TLS_CERT_FILE:?set GFP_TLS_CERT_FILE to an administrator-provided certificate}
+        target: /run/transport/tls.crt
+        read_only: true
+      - type: bind
+        source: ${GFP_TLS_KEY_FILE:?set GFP_TLS_KEY_FILE to an administrator-provided private key}
+        target: /run/transport/tls.key
+        read_only: true
+    networks:
+      frontend:
+
+networks:
+  frontend:
+    driver: bridge

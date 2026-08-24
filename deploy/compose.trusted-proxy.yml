@@ -1,0 +1,20 @@
+services:
+  app:
+    environment:
+      GFP_LISTEN_ADDR: ${GFP_LISTEN_ADDR:-0.0.0.0:3000}
+      GFP_HOST_POLICY: any
+      GFP_TRANSPORT_MODE: trusted-proxy
+      GFP_HTTP_ACCESS: disabled
+      GFP_TRUSTED_PROXY_CIDRS: ${GFP_TRUSTED_PROXY_CIDRS:?set the exact fixed frontend gateway /32 trusted to overwrite forwarding headers}
+    ports:
+      - name: proxy-backend
+        target: 3000
+        host_ip: ${GFP_LISTEN_BIND:-127.0.0.1}
+        published: "${GFP_LISTEN_PORT:-3000}"
+        protocol: tcp
+    networks:
+      frontend:
+
+networks:
+  frontend:
+    driver: bridge

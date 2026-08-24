@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      GFP_HOST_POLICY: allowlist
+      GFP_ALLOWED_HOSTS: ${GFP_ALLOWED_HOSTS:?set canonical comma-separated authorities when GFP_HOST_POLICY=allowlist}

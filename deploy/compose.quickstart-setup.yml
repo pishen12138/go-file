@@ -1,0 +1,7 @@
+services:
+  app:
+    command: ["install"]
+    restart: "no"
+    ports: !reset []
+    networks: !reset []
+    network_mode: none

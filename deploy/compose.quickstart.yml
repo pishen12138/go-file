@@ -1,0 +1,80 @@
+services:
+  quickstart-init:
+    image: debian:bookworm-slim@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e
+    pull_policy: always
+    restart: "no"
+    user: "0:0"
+    read_only: true
+    entrypoint: ["/bin/sh", "/run/gfp-init/quickstart-init.sh"]
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    network_mode: none
+    environment:
+      GFP_APP_IMAGE_REF: ${APP_IMAGE:?set APP_IMAGE to an immutable image reference ending in @sha256:<64 hex>}
+    volumes:
+      - type: volume
+        source: app_data
+        target: /data
+        volume:
+          nocopy: true
+      - type: volume
+        source: app_secrets
+        target: /secrets
+        volume:
+          nocopy: true
+      - type: bind
+        source: ./quickstart-init.sh
+        target: /run/gfp-init/quickstart-init.sh
+        read_only: true
+
+  app:
+    image: ${APP_IMAGE:?set APP_IMAGE to an immutable image reference ending in @sha256:<64 hex>}
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    environment:
+      GFP_DATABASE_DIALECT: sqlite
+      GFP_SQLITE_PATH: /data/sqlite/gfp.sqlite3
+      GFP_INTAKE_ROOT: /data/intake
+      GFP_SESSION_HMAC_KEY_FILE: /run/secrets/gfp/session_hmac_key
+      GFP_TOKEN_HMAC_KEY_FILE: /run/secrets/gfp/token_hmac_key
+      GFP_AUDIT_HMAC_KEY_FILE: /run/secrets/gfp/audit_hmac_key
+      GFP_CSRF_HMAC_KEY_FILE: /run/secrets/gfp/csrf_hmac_key
+      GFP_SHARE_HMAC_KEY_FILE: /run/secrets/gfp/share_hmac_key
+      TZ: UTC
+    volumes:
+      - type: volume
+        source: app_data
+        target: /data
+        volume:
+          nocopy: true
+      - type: volume
+        source: app_secrets
+        target: /run/secrets/gfp
+        read_only: true
+        volume:
+          nocopy: true
+    depends_on:
+      quickstart-init:
+        condition: service_completed_successfully
+    deploy:
+      replicas: 1
+    stop_grace_period: 40s
+
+volumes:
+  app_data:
+  app_secrets:

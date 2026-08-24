@@ -4,6 +4,18 @@ services:
   mysql:
     ports: !reset []
   app:
+    # Explicit targeting with `compose run --no-deps app operator ...` remains
+    # available, but normal restore `up` operations cannot start the server.
+    profiles: [operator-restore]
+    restart: "no"
     ports: !reset []
-  caddy:
-    ports: !reset []
+    environment:
+      # Operator commands do not listen. These values only satisfy the same
+      # strict parser without introducing a restore frontend or edge identity.
+      GFP_LISTEN_ADDR: 127.0.0.1:3000
+      GFP_HOST_POLICY: any
+      GFP_TRANSPORT_MODE: direct-http
+      GFP_HTTP_ACCESS: full
+      GFP_INSECURE_HTTP_ACKNOWLEDGEMENT: I ACCEPT INSECURE HTTP
+    networks: !override
+      database:

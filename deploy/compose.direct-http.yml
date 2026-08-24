@@ -1,0 +1,20 @@
+services:
+  app:
+    environment:
+      GFP_LISTEN_ADDR: ${GFP_LISTEN_ADDR:-0.0.0.0:3000}
+      GFP_HOST_POLICY: any
+      GFP_TRANSPORT_MODE: direct-http
+      GFP_HTTP_ACCESS: full
+      GFP_INSECURE_HTTP_ACKNOWLEDGEMENT: ${GFP_INSECURE_HTTP_ACKNOWLEDGEMENT:?set exact insecure HTTP acknowledgement}
+    ports:
+      - name: http
+        target: 3000
+        host_ip: ${GFP_LISTEN_BIND:-0.0.0.0}
+        published: "${GFP_LISTEN_PORT:-3000}"
+        protocol: tcp
+    networks:
+      frontend:
+
+networks:
+  frontend:
+    driver: bridge

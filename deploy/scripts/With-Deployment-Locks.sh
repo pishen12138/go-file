@@ -2,12 +2,19 @@
 set -Eeuo pipefail
 
 export LC_ALL=C
-umask 077
 
 fail() {
     printf '%s\n' "$1" >&2
     exit 1
 }
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+if [[ ${GFP_DEV_ALLOW_UNSUPPORTED_HOST:-} == 1 ]]; then
+    bash "$script_dir/Check-Deployment-Host.sh" --dev-bypass
+else
+    bash "$script_dir/Check-Deployment-Host.sh" --require-supported
+fi
+umask 077
 
 [[ ${EUID} -eq 0 ]] || fail 'run With-Deployment-Locks.sh as root'
 [[ $# -ge 2 ]] || fail 'usage: With-Deployment-Locks.sh ENVIRONMENT_FILE COMMAND [ARGUMENT...]'

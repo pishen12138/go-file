@@ -39,6 +39,14 @@ function Invoke-Native([string]$FilePath, [string[]]$Arguments) {
     }
 }
 
+function Get-NativeApplication([string]$Name) {
+    $commands = @(Get-Command $Name -CommandType Application -ErrorAction Stop)
+    if ($commands.Count -lt 1 -or [string]::IsNullOrEmpty($commands[0].Source)) {
+        throw "Native application is unavailable: $Name"
+    }
+    return [string]$commands[0].Source
+}
+
 function Assert-NoLinkComponents([string]$Path) {
     $current = [IO.Path]::GetFullPath($Path)
     while ($null -eq ($item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue)) {
@@ -133,8 +141,7 @@ if ((Test-Path -LiteralPath $secrets) -or (Test-Path -LiteralPath $tls)) {
     throw 'Refusing to overwrite an existing secrets or MySQL TLS directory.'
 }
 
-$opensslCommand = Get-Command 'openssl' -ErrorAction Stop
-$openssl = $opensslCommand.Source
+$openssl = Get-NativeApplication 'openssl'
 if (-not $runningOnWindows) {
     $currentUid = (& id -u).Trim()
     if ($LASTEXITCODE -ne 0 -or $currentUid -ne '0') {

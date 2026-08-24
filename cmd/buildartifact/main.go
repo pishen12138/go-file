@@ -41,7 +41,7 @@ func run(arguments []string) error {
 	if runtime.Version() != requiredGoVersion {
 		return fmt.Errorf("build requires %s, got %s", requiredGoVersion, runtime.Version())
 	}
-	if err := validateBuildOptions(options); err != nil {
+	if err := validateBuildOptions(options, runtime.GOOS); err != nil {
 		return err
 	}
 	if err := verifyGoCommandVersion(); err != nil {
@@ -90,29 +90,27 @@ func parseBuildOptions(arguments []string) (buildOptions, error) {
 	return options, nil
 }
 
-func validateBuildOptions(options buildOptions) error {
+func validateBuildOptions(options buildOptions, hostGOOS string) error {
+	if hostGOOS != "linux" {
+		return fmt.Errorf("formal builds require a Linux builder, got runtime.GOOS=%s", hostGOOS)
+	}
 	if err := buildinfo.ValidateValues(options.version, options.revision); err != nil {
 		return fmt.Errorf("invalid build metadata: %w", err)
 	}
 	if strings.TrimSpace(options.output) == "" {
 		return errors.New("build output path is required")
 	}
-	if options.goos == "" || options.goarch == "" || options.cgo == "" {
-		return errors.New("goos, goarch, and cgo are required")
+	if options.goos != "linux" {
+		return fmt.Errorf("formal builds require goos=linux, got %q", options.goos)
 	}
-	if options.cgo != "0" && options.cgo != "1" {
-		return errors.New("cgo must be 0 or 1")
+	if options.goarch != "amd64" {
+		return fmt.Errorf("formal builds require goarch=amd64, got %q", options.goarch)
+	}
+	if options.goamd64 != "v1" {
+		return fmt.Errorf("formal builds require goamd64=v1, got %q", options.goamd64)
 	}
 	if options.cgo != "1" {
-		return errors.New("formal builds require cgo=1")
-	}
-	switch {
-	case options.goos == "linux" && options.goarch == "amd64" && options.goamd64 == "v1":
-	case options.goos == "windows" && options.goarch == "amd64" && options.goamd64 == "v1":
-	case options.goos == "darwin" && options.goarch == "amd64" && options.goamd64 == "v1":
-	case options.goos == "darwin" && options.goarch == "arm64" && options.goamd64 == "":
-	default:
-		return errors.New("unsupported formal build target or microarchitecture")
+		return fmt.Errorf("formal builds require cgo=1, got %q", options.cgo)
 	}
 	return nil
 }

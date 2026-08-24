@@ -1,0 +1,7 @@
+networks:
+  frontend:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.11.0/28
+          gateway: 172.30.11.1

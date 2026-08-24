@@ -20,7 +20,6 @@ services:
     network_mode: none
     environment:
       GFP_APP_IMAGE_REF: ${APP_IMAGE:?set APP_IMAGE to an immutable image reference ending in @sha256:<64 hex>}
-      GFP_CADDY_IMAGE_REF: ${CADDY_IMAGE:?set CADDY_IMAGE to an immutable image reference ending in @sha256:<64 hex>}
     volumes:
       - type: volume
         source: app_data
@@ -112,10 +111,6 @@ services:
       GFP_MYSQL_DSN_FILE: /run/secrets/gfp/mysql_dsn
       GFP_MYSQL_CA_FILE: /run/mysql-ca/ca.pem
       GFP_INTAKE_ROOT: /data/intake
-      GFP_ORIGIN: ${GFP_ORIGIN:?set GFP_ORIGIN to the exact canonical HTTPS origin}
-      GFP_LISTEN_ADDR: 0.0.0.0:3000
-      GFP_TLS_MODE: proxy
-      GFP_TRUSTED_PROXY_CIDRS: 172.30.10.2/32
       GFP_SESSION_HMAC_KEY_FILE: /run/secrets/gfp/session_hmac_key
       GFP_TOKEN_HMAC_KEY_FILE: /run/secrets/gfp/token_hmac_key
       GFP_AUDIT_HMAC_KEY_FILE: /run/secrets/gfp/audit_hmac_key
@@ -157,8 +152,6 @@ services:
         target: /run/mysql-ca/ca.pem
         read_only: true
     networks:
-      proxy:
-        ipv4_address: 172.30.10.3
       database:
         ipv4_address: 172.30.20.2
     depends_on:
@@ -171,92 +164,15 @@ services:
       replicas: 1
     stop_grace_period: 40s
 
-  caddy:
-    image: ${CADDY_IMAGE:?set CADDY_IMAGE to an immutable image reference ending in @sha256:<64 hex>}
-    pull_policy: always
-    restart: unless-stopped
-    read_only: true
-    cap_drop:
-      - ALL
-    cap_add:
-      - NET_BIND_SERVICE
-    security_opt:
-      - no-new-privileges:true
-    pids_limit: 128
-    environment:
-      GFP_ORIGIN: ${GFP_ORIGIN:?set GFP_ORIGIN to the exact canonical HTTPS origin}
-      HTTP_PROXY: ""
-      HTTPS_PROXY: ""
-      ALL_PROXY: ""
-      NO_PROXY: ""
-      http_proxy: ""
-      https_proxy: ""
-      all_proxy: ""
-      no_proxy: ""
-    ports:
-      - target: 80
-        published: "80"
-        protocol: tcp
-        mode: host
-      - target: 443
-        published: "443"
-        protocol: tcp
-        mode: host
-      - target: 443
-        published: "443"
-        protocol: udp
-        mode: host
-    volumes:
-      - type: bind
-        source: ./Caddyfile
-        target: /etc/caddy/Caddyfile
-        read_only: true
-      - type: volume
-        source: caddy_data
-        target: /data
-      - type: volume
-        source: caddy_config
-        target: /config
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=16m
-    networks:
-      edge:
-        ipv4_address: 172.30.30.2
-      proxy:
-        ipv4_address: 172.30.10.2
-    depends_on:
-      app:
-        condition: service_started
-        restart: true
-    healthcheck:
-      test: ["CMD-SHELL", "host=$${GFP_ORIGIN#https://}; exec curl --disable --noproxy '*' --fail --silent --show-error --output /dev/null --resolve $${host}:443:127.0.0.1 $${GFP_ORIGIN}/readyz"]
-      interval: 15s
-      timeout: 5s
-      retries: 8
-      start_period: 2m
-    stop_grace_period: 30s
-
 networks:
-  edge:
-    driver: bridge
-    ipam:
-      config:
-        - subnet: 172.30.30.0/28
-  proxy:
-    driver: bridge
-    internal: true
-    ipam:
-      config:
-        - subnet: 172.30.10.0/28
   database:
     driver: bridge
     internal: true
     ipam:
       config:
         - subnet: 172.30.20.0/28
+          gateway: 172.30.20.1
 
 volumes:
   app_data:
   mysql_data:
-  caddy_data:
-  caddy_config:

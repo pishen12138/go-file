@@ -18,31 +18,39 @@ func TestValidateBuildOptionsFailsClosed(t *testing.T) {
 		goamd64:  "v1",
 		cgo:      "1",
 	}
-	if err := validateBuildOptions(valid); err != nil {
+	if err := validateBuildOptions(valid, "linux"); err != nil {
 		t.Fatalf("validateBuildOptions(valid) error = %v", err)
 	}
 
 	tests := []struct {
-		name   string
-		mutate func(*buildOptions)
+		name     string
+		hostGOOS string
+		mutate   func(*buildOptions)
 	}{
-		{name: "missing version", mutate: func(options *buildOptions) { options.version = "" }},
-		{name: "invalid version", mutate: func(options *buildOptions) { options.version = "1.2.3" }},
-		{name: "missing revision", mutate: func(options *buildOptions) { options.revision = "" }},
-		{name: "short revision", mutate: func(options *buildOptions) { options.revision = "0123456" }},
-		{name: "missing output", mutate: func(options *buildOptions) { options.output = "" }},
-		{name: "missing goos", mutate: func(options *buildOptions) { options.goos = "" }},
-		{name: "missing goarch", mutate: func(options *buildOptions) { options.goarch = "" }},
-		{name: "missing cgo", mutate: func(options *buildOptions) { options.cgo = "" }},
-		{name: "static cgo combination", mutate: func(options *buildOptions) { options.cgo = "0" }},
-		{name: "missing goamd64", mutate: func(options *buildOptions) { options.goamd64 = "" }},
-		{name: "nonbaseline goamd64", mutate: func(options *buildOptions) { options.goamd64 = "v3" }},
+		{name: "missing version", hostGOOS: "linux", mutate: func(options *buildOptions) { options.version = "" }},
+		{name: "invalid version", hostGOOS: "linux", mutate: func(options *buildOptions) { options.version = "1.2.3" }},
+		{name: "missing revision", hostGOOS: "linux", mutate: func(options *buildOptions) { options.revision = "" }},
+		{name: "short revision", hostGOOS: "linux", mutate: func(options *buildOptions) { options.revision = "0123456" }},
+		{name: "missing output", hostGOOS: "linux", mutate: func(options *buildOptions) { options.output = "" }},
+		{name: "missing goos", hostGOOS: "linux", mutate: func(options *buildOptions) { options.goos = "" }},
+		{name: "Windows target", hostGOOS: "linux", mutate: func(options *buildOptions) { options.goos = "windows" }},
+		{name: "Darwin target", hostGOOS: "linux", mutate: func(options *buildOptions) { options.goos = "darwin" }},
+		{name: "missing goarch", hostGOOS: "linux", mutate: func(options *buildOptions) { options.goarch = "" }},
+		{name: "Linux arm64 target", hostGOOS: "linux", mutate: func(options *buildOptions) { options.goarch = "arm64"; options.goamd64 = "" }},
+		{name: "missing cgo", hostGOOS: "linux", mutate: func(options *buildOptions) { options.cgo = "" }},
+		{name: "static cgo combination", hostGOOS: "linux", mutate: func(options *buildOptions) { options.cgo = "0" }},
+		{name: "invalid cgo", hostGOOS: "linux", mutate: func(options *buildOptions) { options.cgo = "2" }},
+		{name: "missing goamd64", hostGOOS: "linux", mutate: func(options *buildOptions) { options.goamd64 = "" }},
+		{name: "nonbaseline goamd64", hostGOOS: "linux", mutate: func(options *buildOptions) { options.goamd64 = "v3" }},
+		{name: "Windows builder", hostGOOS: "windows", mutate: func(options *buildOptions) {}},
+		{name: "Darwin builder", hostGOOS: "darwin", mutate: func(options *buildOptions) {}},
+		{name: "other non-Linux builder", hostGOOS: "freebsd", mutate: func(options *buildOptions) {}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			options := valid
 			test.mutate(&options)
-			if err := validateBuildOptions(options); err == nil {
+			if err := validateBuildOptions(options, test.hostGOOS); err == nil {
 				t.Fatal("validateBuildOptions succeeded")
 			}
 		})

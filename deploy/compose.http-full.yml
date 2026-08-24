@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      GFP_HTTP_ACCESS: full
+      GFP_INSECURE_HTTP_ACKNOWLEDGEMENT: ${GFP_INSECURE_HTTP_ACKNOWLEDGEMENT:?set exact insecure HTTP acknowledgement}

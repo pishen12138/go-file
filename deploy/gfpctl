@@ -1,0 +1,429 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+export LC_ALL=C
+umask 077
+
+fail() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+[[ ${EUID} -eq 0 ]] || fail 'run gfpctl as root on Linux'
+[[ $# -eq 2 ]] || fail 'usage: gfpctl ENVIRONMENT_FILE setup|up|down|ps|logs|ready'
+for utility in docker realpath stat grep sed python3 bash install flock dirname chown chmod; do
+    command -v "$utility" >/dev/null 2>&1 || fail "required utility is unavailable: $utility"
+done
+[[ -z ${DOCKER_HOST+x} && -z ${DOCKER_CONTEXT+x} ]] || fail 'DOCKER_HOST and DOCKER_CONTEXT must be unset'
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH COMPOSE_FILE COMPOSE_PROJECT_NAME
+docker_binary=$(command -v docker)
+[[ ! -L /var/run/docker.sock && -S /var/run/docker.sock && $(stat -c '%u:%F' -- /var/run/docker.sock) == '0:socket' ]] ||
+    fail '/var/run/docker.sock must be a root-owned Unix socket, not a link'
+docker() { "$docker_binary" --host unix:///var/run/docker.sock "$@"; }
+[[ $(docker info --format '{{.OSType}}') == linux ]] || fail 'the local Docker daemon must run Linux containers'
+compose_version=$(docker compose version --short) || fail 'could not determine Docker Compose version'
+[[ $compose_version =~ ^v?([0-9]+)\. && ${BASH_REMATCH[1]} -ge 5 ]] || fail 'Docker Compose 5 or newer is required'
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+if [[ ${GFP_DEV_ALLOW_UNSUPPORTED_HOST:-} == 1 ]]; then
+    bash "$script_dir/scripts/Check-Deployment-Host.sh" --dev-bypass
+else
+    bash "$script_dir/scripts/Check-Deployment-Host.sh" --require-supported
+fi
+
+environment_input=$1
+command_name=$2
+case $command_name in setup|up|down|ps|logs|ready) ;; *) fail 'gfpctl command is invalid' ;; esac
+environment_lexical=$(realpath -m -s -- "$environment_input") || fail 'could not normalize the environment-file path'
+environment_file=$(realpath -e -- "$environment_input") || fail 'environment file does not exist'
+[[ $environment_lexical == "$environment_file" && -f $environment_file && ! -L $environment_file ]] ||
+    fail 'environment file must be a canonical regular non-link file'
+state=$(stat -Lc '%u:%a:%h:%F' -- "$environment_file") || fail 'could not inspect environment file'
+IFS=: read -r owner mode links type <<< "$state"
+[[ $owner == 0 && $links == 1 && $type == 'regular file' ]] || fail 'environment file must be root-owned without hard links'
+(( (8#$mode & 0022) == 0 )) || fail 'environment file must not be group- or other-writable'
+current=$(dirname -- "$environment_file")
+while :; do
+    state=$(stat -Lc '%u:%a:%F' -- "$current") || fail 'could not inspect environment-file ancestors'
+    IFS=: read -r owner mode type <<< "$state"
+    [[ $owner == 0 && $type == directory ]] || fail 'environment-file ancestors must be root-owned directories'
+    (( (8#$mode & 0022) == 0 )) || fail 'environment-file ancestors must not be group- or other-writable'
+    [[ $current == / ]] && break
+    current=$(dirname -- "$current")
+done
+
+lock_dir=/run/go-file-platform-quickstart
+[[ ! -L $lock_dir ]] || fail 'quickstart lock directory must not be a link'
+install -d -o root -g root -m 0700 -- "$lock_dir"
+[[ $(stat -Lc '%u:%a:%F' -- "$lock_dir") == '0:700:directory' ]] || fail 'quickstart lock directory is unsafe'
+lifecycle_lock=$lock_dir/lifecycle.lock
+[[ ! -L $lifecycle_lock ]] || fail 'quickstart lifecycle lock must not be a link'
+exec 9>>"$lifecycle_lock"
+chown root:root -- "$lifecycle_lock"
+chmod 0600 -- "$lifecycle_lock"
+[[ $(stat -Lc '%u:%a:%h:%F' -- "$lifecycle_lock") =~ ^0:600:1:regular(\ empty)?\ file$ && $lifecycle_lock -ef /proc/$$/fd/9 ]] ||
+    fail 'quickstart lifecycle lock is unsafe'
+flock -x 9 || fail 'could not acquire the quickstart lifecycle lock'
+
+environment_count() {
+    grep -c "^$1=" "$environment_file" || true
+}
+environment_value() {
+    local name=$1 count value
+    count=$(environment_count "$name")
+    [[ $count -eq 1 ]] || fail "$name must occur exactly once in the environment file"
+    value=$(sed -n "s/^${name}=//p" "$environment_file")
+    [[ -n $value && $value != *$'\r'* ]] || fail "$name is invalid in the environment file"
+    printf '%s' "$value"
+}
+optional_environment_value() {
+    local name=$1 default=$2 count value
+    count=$(environment_count "$name")
+    [[ $count -le 1 ]] || fail "$name occurs more than once in the environment file"
+    if [[ $count -eq 0 ]]; then
+        printf '%s' "$default"
+        return
+    fi
+    value=$(sed -n "s/^${name}=//p" "$environment_file")
+    [[ -n $value && $value != *$'\r'* ]] || fail "$name is invalid in the environment file"
+    printf '%s' "$value"
+}
+validate_endpoint() {
+    local listen=$1 bind=$2 published=$3 target=$4 label=$5
+    [[ $published =~ ^[1-9][0-9]{0,4}$ && $published -le 65535 ]] || fail "$label publication port is invalid"
+    python3 -I - "$listen" "$bind" "$target" <<'PY' || fail "$label listener and publication bind must contain canonical IP addresses"
+import ipaddress, sys
+listen, bind, expected_port = sys.argv[1:]
+try:
+    if listen.startswith("["):
+        closing = listen.index("]")
+        host, port = listen[1:closing], listen[closing + 2:]
+        shape = listen[closing + 1:closing + 2] == ":"
+    else:
+        host, port = listen.rsplit(":", 1)
+        shape = True
+    valid = shape and str(ipaddress.ip_address(host)) == host and port == expected_port
+    valid = valid and str(ipaddress.ip_address(bind)) == bind
+except (ValueError, IndexError):
+    valid = False
+raise SystemExit(0 if valid else 1)
+PY
+}
+
+allowed_environment_names='APP_IMAGE GFP_TRANSPORT_MODE GFP_HOST_POLICY GFP_PROBE_HOST GFP_LISTEN_ADDR GFP_LISTEN_BIND GFP_LISTEN_PORT GFP_HTTPS_LISTEN_ADDR GFP_HTTPS_LISTEN_BIND GFP_HTTPS_LISTEN_PORT GFP_HTTP_LISTEN_ADDR GFP_HTTP_LISTEN_BIND GFP_HTTP_LISTEN_PORT GFP_HTTP_ACCESS GFP_INSECURE_HTTP_ACKNOWLEDGEMENT GFP_TLS_CERT_FILE GFP_TLS_KEY_FILE GFP_PROBE_CA_FILE GFP_TRUSTED_PROXY_CIDRS GFP_ALLOWED_HOSTS'
+while IFS= read -r line || [[ -n $line ]]; do
+    [[ -z $line || $line == \#* ]] && continue
+    [[ $line =~ ^([A-Z][A-Z0-9_]*)=.+$ ]] || fail 'environment file contains an invalid entry'
+    name=${BASH_REMATCH[1]}
+    [[ " $allowed_environment_names " == *" $name "* ]] || fail "$name is not accepted by SQLite quickstart"
+done < "$environment_file"
+
+unset APP_IMAGE GFP_TRANSPORT_MODE GFP_HOST_POLICY GFP_PROBE_HOST GFP_LISTEN_ADDR GFP_LISTEN_BIND GFP_LISTEN_PORT
+unset GFP_HTTPS_LISTEN_ADDR GFP_HTTPS_LISTEN_BIND GFP_HTTPS_LISTEN_PORT GFP_HTTP_LISTEN_ADDR GFP_HTTP_LISTEN_BIND GFP_HTTP_LISTEN_PORT
+unset GFP_HTTP_ACCESS GFP_INSECURE_HTTP_ACKNOWLEDGEMENT GFP_TLS_CERT_FILE GFP_TLS_KEY_FILE GFP_TRUSTED_PROXY_CIDRS GFP_ALLOWED_HOSTS
+export APP_IMAGE GFP_TRANSPORT_MODE GFP_HOST_POLICY GFP_PROBE_HOST
+for name in APP_IMAGE GFP_TRANSPORT_MODE GFP_HOST_POLICY GFP_PROBE_HOST; do
+    printf -v "$name" '%s' "$(environment_value "$name")"
+    export "$name"
+done
+[[ $APP_IMAGE =~ ^[^[:space:]]+@sha256:[0-9a-f]{64}$ ]] || fail 'APP_IMAGE must be an immutable digest reference'
+
+base=$script_dir/compose.quickstart.yml
+setup_override=$script_dir/compose.quickstart-setup.yml
+compose_files=(-f "$base")
+transport_secondary_kind=none
+transport_secondary_addr=none
+transport_secondary_bind=none
+transport_secondary_port=none
+case $GFP_TRANSPORT_MODE in
+direct-http)
+    transport_primary_kind=http
+    transport_override=$script_dir/compose.direct-http.yml
+    ;;
+direct-https)
+    transport_primary_kind=https
+    transport_override=$script_dir/compose.direct-https.yml
+    ;;
+direct-dual)
+    transport_primary_kind=https
+    transport_secondary_kind=http
+    transport_override=$script_dir/compose.direct-dual.yml
+    ;;
+trusted-proxy)
+    transport_primary_kind=proxy-backend
+    transport_override=$script_dir/compose.trusted-proxy.yml
+    ;;
+*) fail 'GFP_TRANSPORT_MODE must be direct-http, direct-https, direct-dual, or trusted-proxy' ;;
+esac
+
+if [[ $GFP_TRANSPORT_MODE == direct-dual ]]; then
+    for name in GFP_LISTEN_ADDR GFP_LISTEN_BIND GFP_LISTEN_PORT GFP_TRUSTED_PROXY_CIDRS; do
+        [[ $(environment_count "$name") -eq 0 ]] || fail "$name is incompatible with direct-dual"
+    done
+    export GFP_HTTPS_LISTEN_ADDR GFP_HTTPS_LISTEN_BIND GFP_HTTPS_LISTEN_PORT GFP_HTTP_LISTEN_ADDR GFP_HTTP_LISTEN_BIND GFP_HTTP_LISTEN_PORT
+    for name in GFP_HTTPS_LISTEN_ADDR GFP_HTTPS_LISTEN_BIND GFP_HTTPS_LISTEN_PORT GFP_HTTP_LISTEN_ADDR GFP_HTTP_LISTEN_BIND GFP_HTTP_LISTEN_PORT; do
+        printf -v "$name" '%s' "$(environment_value "$name")"
+        export "$name"
+    done
+    validate_endpoint "$GFP_HTTPS_LISTEN_ADDR" "$GFP_HTTPS_LISTEN_BIND" "$GFP_HTTPS_LISTEN_PORT" 3443 'direct dual HTTPS'
+    validate_endpoint "$GFP_HTTP_LISTEN_ADDR" "$GFP_HTTP_LISTEN_BIND" "$GFP_HTTP_LISTEN_PORT" 3000 'direct dual HTTP'
+    [[ $GFP_HTTPS_LISTEN_PORT != "$GFP_HTTP_LISTEN_PORT" ]] || fail 'direct-dual publication ports must differ'
+    transport_primary_addr=$GFP_HTTPS_LISTEN_ADDR
+    transport_primary_bind=$GFP_HTTPS_LISTEN_BIND
+    transport_primary_port=$GFP_HTTPS_LISTEN_PORT
+    transport_secondary_addr=$GFP_HTTP_LISTEN_ADDR
+    transport_secondary_bind=$GFP_HTTP_LISTEN_BIND
+    transport_secondary_port=$GFP_HTTP_LISTEN_PORT
+else
+    for name in GFP_HTTPS_LISTEN_ADDR GFP_HTTPS_LISTEN_BIND GFP_HTTPS_LISTEN_PORT GFP_HTTP_LISTEN_ADDR GFP_HTTP_LISTEN_BIND GFP_HTTP_LISTEN_PORT; do
+        [[ $(environment_count "$name") -eq 0 ]] || fail "$name is incompatible outside direct-dual"
+    done
+    export GFP_LISTEN_ADDR GFP_LISTEN_BIND GFP_LISTEN_PORT
+    GFP_LISTEN_ADDR=$(environment_value GFP_LISTEN_ADDR)
+    GFP_LISTEN_BIND=$(environment_value GFP_LISTEN_BIND)
+    GFP_LISTEN_PORT=$(environment_value GFP_LISTEN_PORT)
+    validate_endpoint "$GFP_LISTEN_ADDR" "$GFP_LISTEN_BIND" "$GFP_LISTEN_PORT" 3000 'quickstart'
+    transport_primary_addr=$GFP_LISTEN_ADDR
+    transport_primary_bind=$GFP_LISTEN_BIND
+    transport_primary_port=$GFP_LISTEN_PORT
+fi
+
+export GFP_TLS_CERT_FILE GFP_TLS_KEY_FILE GFP_TRUSTED_PROXY_CIDRS
+case $GFP_TRANSPORT_MODE in
+direct-https|direct-dual)
+    [[ $(environment_count GFP_TRUSTED_PROXY_CIDRS) -eq 0 ]] || fail 'trusted proxy CIDRs are incompatible with direct TLS'
+    GFP_TLS_CERT_FILE=$(environment_value GFP_TLS_CERT_FILE)
+    GFP_TLS_KEY_FILE=$(environment_value GFP_TLS_KEY_FILE)
+    [[ $GFP_TLS_CERT_FILE = /* && $GFP_TLS_KEY_FILE = /* ]] || fail 'TLS certificate and key paths must be absolute'
+    ;;
+trusted-proxy)
+    [[ $(environment_count GFP_TLS_CERT_FILE) -eq 0 && $(environment_count GFP_TLS_KEY_FILE) -eq 0 ]] || fail 'TLS files are incompatible with trusted-proxy'
+    [[ $GFP_LISTEN_BIND == 127.0.0.1 ]] || fail 'trusted-proxy backend publication must bind exactly to 127.0.0.1'
+    GFP_TRUSTED_PROXY_CIDRS=$(environment_value GFP_TRUSTED_PROXY_CIDRS)
+    [[ $GFP_TRUSTED_PROXY_CIDRS == 172.30.11.1/32 ]] ||
+        fail 'GFP_TRUSTED_PROXY_CIDRS must be the fixed quickstart frontend gateway 172.30.11.1/32'
+    ;;
+direct-http)
+    [[ $(environment_count GFP_TLS_CERT_FILE) -eq 0 && $(environment_count GFP_TLS_KEY_FILE) -eq 0 && $(environment_count GFP_TRUSTED_PROXY_CIDRS) -eq 0 ]] ||
+        fail 'TLS and trusted proxy variables are incompatible with direct-http'
+    ;;
+esac
+frontend_override=$script_dir/compose.frontend-quickstart.yml
+[[ -f $frontend_override && ! -L $frontend_override ]] || fail 'quickstart frontend network override must be a regular non-link file'
+compose_files+=(-f "$transport_override" -f "$frontend_override")
+
+export GFP_ALLOWED_HOSTS
+case $GFP_HOST_POLICY in
+any)
+    [[ $(environment_count GFP_ALLOWED_HOSTS) -eq 0 ]] || fail 'GFP_ALLOWED_HOSTS must be absent when GFP_HOST_POLICY=any'
+    GFP_ALLOWED_HOSTS=
+    ;;
+allowlist)
+    GFP_ALLOWED_HOSTS=$(environment_value GFP_ALLOWED_HOSTS)
+    [[ $GFP_ALLOWED_HOSTS != *, ]] || fail 'GFP_ALLOWED_HOSTS contains an empty authority'
+    IFS=, read -r -a allowed_hosts <<< "$GFP_ALLOWED_HOSTS"
+    probe_allowed=0
+    declare -A seen_hosts=()
+    for authority in "${allowed_hosts[@]}"; do
+        python3 -I "$script_dir/scripts/Validate-Authority.py" none "$authority" >/dev/null || fail 'GFP_ALLOWED_HOSTS contains a noncanonical authority'
+        [[ -z ${seen_hosts[$authority]+x} ]] || fail 'GFP_ALLOWED_HOSTS contains a duplicate authority'
+        seen_hosts[$authority]=1
+        [[ $authority != "$GFP_PROBE_HOST" ]] || probe_allowed=1
+    done
+    [[ $probe_allowed -eq 1 ]] || fail 'GFP_PROBE_HOST must be included in GFP_ALLOWED_HOSTS'
+    compose_files+=(-f "$script_dir/compose.host-allowlist.yml")
+    ;;
+*) fail 'GFP_HOST_POLICY must be any or allowlist' ;;
+esac
+
+GFP_HTTP_ACCESS=$(optional_environment_value GFP_HTTP_ACCESS disabled)
+export GFP_HTTP_ACCESS GFP_INSECURE_HTTP_ACKNOWLEDGEMENT
+ack_count=$(environment_count GFP_INSECURE_HTTP_ACKNOWLEDGEMENT)
+if [[ $GFP_HTTP_ACCESS == full ]]; then
+    [[ $ack_count -eq 1 ]] || fail 'full HTTP access requires GFP_INSECURE_HTTP_ACKNOWLEDGEMENT'
+    GFP_INSECURE_HTTP_ACKNOWLEDGEMENT=$(environment_value GFP_INSECURE_HTTP_ACKNOWLEDGEMENT)
+    [[ $GFP_INSECURE_HTTP_ACKNOWLEDGEMENT == 'I ACCEPT INSECURE HTTP' ]] || fail 'insecure HTTP acknowledgement is not exact'
+else
+    [[ $GFP_HTTP_ACCESS == disabled && $ack_count -eq 0 ]] || fail 'disabled HTTP access requires the acknowledgement to be absent'
+    GFP_INSECURE_HTTP_ACKNOWLEDGEMENT=
+fi
+case $GFP_TRANSPORT_MODE in
+direct-http|direct-dual) [[ $GFP_HTTP_ACCESS == full ]] || fail "$GFP_TRANSPORT_MODE requires full HTTP access" ;;
+direct-https) [[ $GFP_HTTP_ACCESS == disabled ]] || fail 'direct-https requires disabled HTTP access' ;;
+trusted-proxy) [[ $GFP_HTTP_ACCESS != full ]] || compose_files+=(-f "$script_dir/compose.http-full.yml") ;;
+esac
+
+probe_scheme=https
+[[ $GFP_TRANSPORT_MODE == direct-http ]] && probe_scheme=http
+python3 -I "$script_dir/scripts/Validate-Authority.py" "$probe_scheme" "$GFP_PROBE_HOST" >/dev/null || fail 'GFP_PROBE_HOST is not canonical'
+if [[ $GFP_TRANSPORT_MODE == trusted-proxy ]]; then
+    python3 -I "$script_dir/scripts/Validate-Authority.py" http "$GFP_PROBE_HOST" >/dev/null || fail 'GFP_PROBE_HOST is not canonical for the internal proxy probe'
+fi
+
+normal_model=$(docker compose --project-name go-file-platform-quickstart --env-file "$environment_file" "${compose_files[@]}" config --format json) ||
+    fail 'could not render quickstart Compose model'
+python3 -I -c '
+import json, sys
+m = json.load(sys.stdin)
+mode, primary_kind, primary_addr, primary_bind, primary_port, secondary_kind, secondary_addr, secondary_bind, secondary_port = sys.argv[1:]
+assert set(m["services"]) == {"quickstart-init", "app"}
+assert set(m["volumes"]) == {"app_data", "app_secrets"}
+assert set(m["networks"]) == {"frontend"}
+frontend_ipam = m["networks"]["frontend"]["ipam"]["config"]
+assert len(frontend_ipam) == 1 and frontend_ipam[0]["subnet"] == "172.30.11.0/28" and frontend_ipam[0]["gateway"] == "172.30.11.1"
+init = m["services"]["quickstart-init"]
+assert init["network_mode"] == "none" and not init.get("ports") and init["user"] == "0:0" and init["read_only"] is True
+assert set(init.get("cap_add", [])) == {"CHOWN", "DAC_OVERRIDE", "FOWNER"} and init.get("cap_drop") == ["ALL"]
+app = m["services"]["app"]
+assert app["user"] == "65532:65532" and app["read_only"] is True and app.get("cap_drop") == ["ALL"]
+environment = app["environment"]
+assert environment["GFP_DATABASE_DIALECT"] == "sqlite" and environment["GFP_SQLITE_PATH"] == "/data/sqlite/gfp.sqlite3"
+assert environment["GFP_INTAKE_ROOT"] == "/data/intake" and environment["GFP_TRANSPORT_MODE"] == mode
+assert "GFP_BOOTSTRAP_SECRET" not in environment and "GFP_BOOTSTRAP_SECRET_FILE" not in environment
+mounts = {value["target"]: value for value in app["volumes"]}
+assert mounts["/data"]["source"] in ("app_data", "go-file-platform-quickstart_app_data") and mounts["/data"].get("read_only") is not True
+assert mounts["/run/secrets/gfp"]["source"] in ("app_secrets", "go-file-platform-quickstart_app_secrets") and mounts["/run/secrets/gfp"]["read_only"] is True
+ports = {value["name"]: value for value in app.get("ports", [])}
+expected = {primary_kind: (primary_addr.rsplit(":", 1)[1], primary_bind, primary_port)}
+if secondary_kind != "none": expected[secondary_kind] = (secondary_addr.rsplit(":", 1)[1], secondary_bind, secondary_port)
+assert set(ports) == set(expected)
+for name, (target, bind, published) in expected.items():
+    value = ports[name]
+    assert str(value["target"]) == target and value["host_ip"] == bind and str(value["published"]) == published and value["protocol"] == "tcp"
+if mode == "direct-dual":
+    assert "GFP_LISTEN_ADDR" not in environment and environment["GFP_HTTPS_LISTEN_ADDR"] == primary_addr and environment["GFP_HTTP_LISTEN_ADDR"] == secondary_addr
+else:
+    assert environment["GFP_LISTEN_ADDR"] == primary_addr and "GFP_HTTPS_LISTEN_ADDR" not in environment and "GFP_HTTP_LISTEN_ADDR" not in environment
+' "$GFP_TRANSPORT_MODE" "$transport_primary_kind" "$transport_primary_addr" "$transport_primary_bind" "$transport_primary_port" \
+    "$transport_secondary_kind" "$transport_secondary_addr" "$transport_secondary_bind" "$transport_secondary_port" <<< "$normal_model" ||
+    fail 'quickstart Compose model differs from the selected transport contract'
+
+setup_files=("${compose_files[@]}" -f "$setup_override")
+setup_model=$(docker compose --project-name go-file-platform-quickstart --env-file "$environment_file" "${setup_files[@]}" config --format json) ||
+    fail 'could not render quickstart setup model'
+python3 -I -c '
+import json, sys
+app = json.load(sys.stdin)["services"]["app"]
+assert app["command"] == ["install"] and app["restart"] == "no" and app["network_mode"] == "none"
+assert app.get("ports") in (None, []) and app.get("networks") in (None, {})
+assert app["environment"]["GFP_TRANSPORT_MODE"] == sys.argv[1]
+assert "GFP_BOOTSTRAP_SECRET" not in app["environment"] and "GFP_BOOTSTRAP_SECRET_FILE" not in app["environment"]
+' "$GFP_TRANSPORT_MODE" <<< "$setup_model" || fail 'quickstart setup model is not offline and unpublished'
+
+compose_normal() {
+    docker compose --project-name go-file-platform-quickstart --env-file "$environment_file" "${compose_files[@]}" "$@"
+}
+compose_setup() {
+    docker compose --project-name go-file-platform-quickstart --env-file "$environment_file" "${setup_files[@]}" "$@"
+}
+close_frontend() {
+    local ids id remaining ports published settings network_mode network_members network_names status
+    for pass in 1 2 3; do
+        status=0
+        ids=$(docker ps --no-trunc -aq --filter label=com.docker.compose.project=go-file-platform-quickstart --filter label=com.docker.compose.service=app) || { status=1; continue; }
+        while IFS= read -r id; do
+            [[ -z $id ]] && continue
+            [[ $id =~ ^[0-9a-f]{64}$ ]] || { status=1; continue; }
+            docker rm -f "$id" >/dev/null || status=1
+        done <<< "$ids"
+        remaining=$(docker ps --no-trunc -aq --filter label=com.docker.compose.project=go-file-platform-quickstart --filter label=com.docker.compose.service=app) || status=1
+        [[ -z $remaining ]] || status=1
+        ids=$(docker ps --no-trunc -aq --filter label=com.docker.compose.project=go-file-platform-quickstart) || status=1
+        while IFS= read -r id; do
+            [[ -z $id ]] && continue
+            settings=$(docker inspect --format '{{.HostConfig.NetworkMode}}|{{json .HostConfig.PortBindings}}' "$id") || { status=1; continue; }
+            network_mode=${settings%%|*}
+            ports=${settings#*|}
+            [[ $network_mode != host && $network_mode != container:* && ( $ports == '{}' || $ports == null ) ]] || status=1
+            if ! published=$(docker port "$id" 2>/dev/null); then
+                status=1
+            elif [[ -n $published ]]; then
+                status=1
+            fi
+        done <<< "$ids"
+        if network_members=$(docker network inspect --format '{{range $id, $_ := .Containers}}{{println $id}}{{end}}' go-file-platform-quickstart_frontend 2>/dev/null); then
+            [[ -z $network_members ]] || status=1
+        else
+            network_names=$(docker network ls --filter 'name=^go-file-platform-quickstart_frontend$' --format '{{.Name}}') || status=1
+            [[ -z $network_names ]] || status=1
+        fi
+        [[ $status -eq 0 ]] && return 0
+    done
+    return 1
+}
+run_initializer() {
+    compose_normal run --rm --no-deps quickstart-init
+}
+
+if ! frontend_names=$(docker network ls --filter 'name=^go-file-platform-quickstart_frontend$' --format '{{.Name}}'); then
+    close_frontend || fail 'CRITICAL: quickstart frontend enumeration failed and closure could not be proven'
+    fail 'quickstart frontend enumeration failed; frontend was closed'
+fi
+[[ -z $frontend_names || $frontend_names == go-file-platform-quickstart_frontend ]] || {
+    close_frontend || fail 'CRITICAL: quickstart frontend enumeration is ambiguous and closure could not be proven'
+    fail 'quickstart frontend enumeration is ambiguous; frontend was closed'
+}
+if [[ $frontend_names == go-file-platform-quickstart_frontend ]] &&
+    ! bash "$script_dir/scripts/Assert-Frontend-Network.sh" go-file-platform-quickstart_frontend 172.30.11.0/28 172.30.11.1 >/dev/null; then
+    close_frontend || fail 'CRITICAL: quickstart frontend network is invalid and closure could not be proven'
+    fail 'quickstart frontend network is invalid; frontend was closed'
+fi
+
+startup_armed=0
+cleanup_startup() {
+    local status=$? closure_failed=0
+    trap - EXIT HUP INT TERM
+    trap '' HUP INT TERM
+    if [[ $startup_armed -eq 1 ]]; then
+        close_frontend || closure_failed=1
+        if [[ $closure_failed -ne 0 ]]; then
+            printf '%s\n' 'CRITICAL: quickstart startup did not complete and frontend closure could not be proven' >&2
+            status=1
+        fi
+    fi
+    exit "$status"
+}
+trap cleanup_startup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+case $command_name in
+setup)
+    [[ -t 0 && -t 1 ]] || fail 'setup requires an interactive terminal'
+    app_containers=$(compose_normal ps -aq app) || fail 'could not inspect quickstart app containers'
+    [[ -z $app_containers ]] || fail 'quickstart app container already exists; run gfpctl down before setup'
+    if [[ $GFP_TRANSPORT_MODE == direct-https || $GFP_TRANSPORT_MODE == direct-dual ]]; then
+        for path in "$GFP_TLS_CERT_FILE" "$GFP_TLS_KEY_FILE"; do
+            [[ $(realpath -m -s -- "$path") == "$(realpath -e -- "$path")" && -f $path && ! -L $path ]] ||
+                fail 'TLS certificate and key must be canonical regular non-link files'
+        done
+    fi
+    run_initializer
+    compose_setup run --rm --no-deps app
+    app_containers=$(compose_normal ps -aq app) || { close_frontend || fail 'CRITICAL: setup container inspection and frontend closure both failed'; fail 'setup container inspection failed; frontend was closed'; }
+    [[ -z $app_containers ]] || { close_frontend || fail 'CRITICAL: setup left an application container and frontend closure failed'; fail 'setup left an application container behind; frontend was closed'; }
+    printf '%s\n' 'quickstart_setup=PASS' 'next=bash deploy/gfpctl ENVIRONMENT_FILE up'
+    ;;
+up)
+    run_initializer
+    startup_armed=1
+    if ! compose_normal up -d --no-deps --force-recreate app ||
+        ! bash "$script_dir/scripts/Assert-Frontend-Network.sh" go-file-platform-quickstart_frontend 172.30.11.0/28 172.30.11.1 >/dev/null ||
+        ! bash "$script_dir/scripts/Wait-AppReady.sh" "$environment_file"; then
+        close_frontend || fail 'CRITICAL: quickstart startup failed and frontend closure could not be proven'
+        startup_armed=0
+        fail 'quickstart did not become ready; frontend was closed'
+    fi
+    startup_armed=0
+    printf '%s\n' 'quickstart_up=PASS'
+    ;;
+down)
+    close_frontend || fail 'quickstart frontend closure could not be proven'
+    compose_normal down --remove-orphans
+    printf '%s\n' 'quickstart_down=PASS' 'volumes=preserved'
+    ;;
+ps) compose_normal ps ;;
+logs) compose_normal logs app ;;
+ready) bash "$script_dir/scripts/Wait-AppReady.sh" "$environment_file" ;;
+esac
