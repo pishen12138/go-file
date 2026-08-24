@@ -1,0 +1,433 @@
+package backupartifact
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+
+	"filippo.io/age"
+)
+
+const signatureDomain = "gfp:backup-artifact-envelope:v1\n"
+
+type Service struct {
+	backend       Backend
+	registry      KeyRegistry
+	registryBytes []byte
+}
+
+type SealResult struct {
+	ArtifactID        string
+	Envelope          []byte
+	ProductionCapable bool
+	Receipt           []byte
+	Signature         []byte
+}
+
+type VerifyResult struct {
+	ArtifactID        string
+	Claimed           bool
+	IdentityKeyID     string
+	ProductionCapable bool
+}
+
+func NewService(backend Backend, registryBytes []byte) (*Service, error) {
+	if backend == nil {
+		return nil, errors.New("backupartifact: backend is required")
+	}
+	registry, err := DecodeKeyRegistry(registryBytes)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{backend: backend, registry: registry, registryBytes: append([]byte(nil), registryBytes...)}, nil
+}
+
+func ValidatePolicy(policyBytes, registryBytes []byte) error {
+	registry, err := DecodeKeyRegistry(registryBytes)
+	if err != nil {
+		return err
+	}
+	policy, err := DecodePolicy(policyBytes)
+	if err != nil {
+		return err
+	}
+	if _, err := policyRecipients(policy, registry, false); err != nil {
+		return err
+	}
+	_, err = registrySigningPublicKey(registry, policy.SigningKeyID)
+	return err
+}
+
+func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io.Reader, signingKey *BackupSigningKey) (SealResult, error) {
+	if ctx == nil || payload == nil {
+		return SealResult{}, ErrInvalidRecord
+	}
+	policy, err := DecodePolicy(policyBytes)
+	if err != nil {
+		return SealResult{}, err
+	}
+	if _, err := validateSigningKey(service.registry, signingKey, policy.SigningKeyID); err != nil {
+		return SealResult{}, err
+	}
+	recipients, err := policyRecipients(policy, service.registry, true)
+	if err != nil {
+		return SealResult{}, err
+	}
+	capabilities, err := service.backend.Capabilities(ctx)
+	if err != nil {
+		return SealResult{}, err
+	}
+	if !validReferenceCapabilities(capabilities) {
+		return SealResult{}, ErrReferenceOnly
+	}
+	requestID, err := randomID()
+	if err != nil {
+		return SealResult{}, err
+	}
+	createRequestBytes, err := encodeCreateRequest(CreateRequest{
+		ArtifactID: policy.ArtifactID, BackendID: capabilities.BackendID, PolicySHA256: HashCanonical(policyBytes),
+		RequestID: requestID, Schema: CreateRequestSchema,
+	})
+	if err != nil {
+		return SealResult{}, err
+	}
+	session, readyBytes, err := service.backend.BeginCreate(ctx, createRequestBytes)
+	if err != nil {
+		return SealResult{}, err
+	}
+	ready, err := decodeCreateReady(readyBytes)
+	if err != nil || ready.ArtifactID != policy.ArtifactID || ready.BackendID != capabilities.BackendID || ready.ProductionCapable != capabilities.ProductionCapable || ready.RequestSHA256 != HashCanonical(createRequestBytes) {
+		_ = session.Abort()
+		return SealResult{}, ErrArtifactTampered
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = session.Abort()
+		}
+	}()
+
+	ciphertextHash := sha256.New()
+	ciphertextCounter := &countingWriter{writer: io.MultiWriter(session, ciphertextHash)}
+	encrypted, err := age.Encrypt(ciphertextCounter, recipients...)
+	if err != nil {
+		return SealResult{}, fmt.Errorf("backupartifact: initialize encryption: %w", err)
+	}
+	payloadHash := sha256.New()
+	payloadCounter := &countingWriter{writer: io.MultiWriter(encrypted, payloadHash)}
+	boundedPayload := &io.LimitedReader{R: payload, N: int64(policy.PayloadSize) + 1}
+	if _, err := copyContext(ctx, payloadCounter, boundedPayload); err != nil {
+		_ = encrypted.Close()
+		return SealResult{}, fmt.Errorf("backupartifact: encrypt payload: %w", err)
+	}
+	if payloadCounter.count != policy.PayloadSize {
+		_ = encrypted.Close()
+		return SealResult{}, ErrArtifactTampered
+	}
+	if err := encrypted.Close(); err != nil {
+		return SealResult{}, fmt.Errorf("backupartifact: finalize encryption: %w", err)
+	}
+	if err := session.Close(); err != nil {
+		return SealResult{}, fmt.Errorf("backupartifact: finalize ciphertext: %w", err)
+	}
+	if payloadCounter.count != policy.PayloadSize || hex.EncodeToString(payloadHash.Sum(nil)) != policy.PayloadSHA256 {
+		return SealResult{}, ErrArtifactTampered
+	}
+	envelope := Envelope{
+		ArtifactID: policy.ArtifactID, CiphertextSHA256: hex.EncodeToString(ciphertextHash.Sum(nil)), CiphertextSize: ciphertextCounter.count,
+		EncryptionAlgorithm: AlgorithmAgeX25519, PayloadSHA256: policy.PayloadSHA256, PayloadSize: policy.PayloadSize,
+		PolicySHA256: HashCanonical(policyBytes), Schema: EnvelopeSchema,
+	}
+	envelopeBytes, err := encodeEnvelope(envelope)
+	if err != nil {
+		return SealResult{}, err
+	}
+	signed := append([]byte(signatureDomain), envelopeBytes...)
+	detached := ed25519.Sign(signingKey.key, signed)
+	signature := Signature{
+		Algorithm: AlgorithmEd25519, EnvelopeSHA256: HashCanonical(envelopeBytes), KeyID: signingKey.keyID,
+		Schema: SignatureSchema, Signature: base64.RawURLEncoding.EncodeToString(detached),
+	}
+	signatureBytes, err := encodeSignature(signature)
+	if err != nil {
+		return SealResult{}, err
+	}
+	receiptBytes, err := session.Commit(ctx, policyBytes, envelopeBytes, signatureBytes)
+	if err != nil {
+		return SealResult{}, err
+	}
+	storedReceipt, err := decodeReceipt(receiptBytes)
+	if err != nil || storedReceipt.ArtifactID != policy.ArtifactID || storedReceipt.BackendID != capabilities.BackendID || storedReceipt.BackendKind != capabilities.BackendKind ||
+		storedReceipt.CiphertextSHA256 != envelope.CiphertextSHA256 || storedReceipt.CiphertextSize != envelope.CiphertextSize ||
+		storedReceipt.CreateRequestSHA256 != HashCanonical(createRequestBytes) || storedReceipt.EnvelopeSHA256 != HashCanonical(envelopeBytes) ||
+		storedReceipt.PolicySHA256 != HashCanonical(policyBytes) || storedReceipt.ProductionCapable != capabilities.ProductionCapable ||
+		storedReceipt.SignatureSHA256 != HashCanonical(signatureBytes) || storedReceipt.StorageRevision != hashParts(createRequestBytes, policyBytes, envelopeBytes, signatureBytes, []byte(envelope.CiphertextSHA256)) {
+		return SealResult{}, ErrArtifactTampered
+	}
+	committed = true
+	return SealResult{
+		ArtifactID: policy.ArtifactID, Envelope: envelopeBytes, ProductionCapable: capabilities.ProductionCapable,
+		Receipt: receiptBytes, Signature: signatureBytes,
+	}, nil
+}
+
+func (service *Service) Check(ctx context.Context, expectedPolicy []byte, identity *X25519Identity) (VerifyResult, error) {
+	return service.verify(ctx, expectedPolicy, identity, "")
+}
+
+func (service *Service) VerifyAndClaim(ctx context.Context, expectedPolicy []byte, identity *X25519Identity, claimID string) (VerifyResult, error) {
+	if !validID(claimID) {
+		return VerifyResult{}, ErrInvalidRecord
+	}
+	return service.verify(ctx, expectedPolicy, identity, claimID)
+}
+
+func (service *Service) verify(ctx context.Context, expectedPolicy []byte, identity *X25519Identity, claimID string) (VerifyResult, error) {
+	if ctx == nil {
+		return VerifyResult{}, ErrInvalidRecord
+	}
+	policy, err := DecodePolicy(expectedPolicy)
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	if _, err := policyRecipients(policy, service.registry, false); err != nil {
+		return VerifyResult{}, err
+	}
+	if err := validateIdentity(policy, service.registry, identity); err != nil {
+		return VerifyResult{}, err
+	}
+	capabilities, err := service.backend.Capabilities(ctx)
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	if !validReferenceCapabilities(capabilities) {
+		return VerifyResult{}, ErrReferenceOnly
+	}
+	requestID, err := randomID()
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	readbackRequestBytes, err := encodeReadbackRequest(ReadbackRequest{
+		ArtifactID: policy.ArtifactID, BackendID: capabilities.BackendID, PolicySHA256: HashCanonical(expectedPolicy),
+		RegistrySHA256: HashCanonical(service.registryBytes), RequestID: requestID, Schema: ReadbackRequestSchema,
+	})
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	readback, err := service.backend.Readback(ctx, readbackRequestBytes)
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	defer readback.Close()
+	if !equalBytes(readback.Policy, expectedPolicy) {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	envelope, err := decodeEnvelope(readback.Envelope)
+	if err != nil {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	signature, err := decodeSignature(readback.Signature)
+	if err != nil {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	receipt, err := decodeReceipt(readback.Receipt)
+	if err != nil {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	createRequest, err := decodeCreateRequest(readback.CreateRequest)
+	if err != nil || createRequest.ArtifactID != policy.ArtifactID || createRequest.BackendID != capabilities.BackendID ||
+		createRequest.PolicySHA256 != HashCanonical(expectedPolicy) || receipt.CreateRequestSHA256 != HashCanonical(readback.CreateRequest) {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	readbackResponse, err := decodeReadbackResponse(readback.Response)
+	if err != nil || readbackResponse.ArtifactID != policy.ArtifactID || readbackResponse.BackendID != capabilities.BackendID ||
+		readbackResponse.ProductionCapable != capabilities.ProductionCapable || readbackResponse.ReceiptSHA256 != HashCanonical(readback.Receipt) ||
+		readbackResponse.RequestSHA256 != HashCanonical(readbackRequestBytes) || readbackResponse.StorageRevision != receipt.StorageRevision {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	if err := validateBindings(policy, expectedPolicy, readback.CreateRequest, envelope, readback.Envelope, signature, readback.Signature, receipt); err != nil {
+		return VerifyResult{}, err
+	}
+	publicKey, err := registrySigningPublicKey(service.registry, signature.KeyID)
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	signatureBytes, _ := decodeRawBase64(signature.Signature, ed25519.SignatureSize)
+	if !ed25519.Verify(publicKey, append([]byte(signatureDomain), readback.Envelope...), signatureBytes) {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	ciphertextHash := sha256.New()
+	boundedCiphertext := &io.LimitedReader{R: readback.Ciphertext, N: int64(envelope.CiphertextSize) + 1}
+	ciphertextCounter := &countingReader{reader: io.TeeReader(boundedCiphertext, ciphertextHash)}
+	headerBoundCiphertext := &ageHeaderBoundReader{reader: ciphertextCounter, remaining: maxAgeHeaderBytes, lineStart: true}
+	decrypted, err := age.Decrypt(headerBoundCiphertext, identity.identity)
+	if err != nil {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	payloadHash := sha256.New()
+	payloadCounter := &countingWriter{writer: payloadHash}
+	boundedPayload := &io.LimitedReader{R: decrypted, N: int64(policy.PayloadSize) + 1}
+	if _, err := copyContext(ctx, payloadCounter, boundedPayload); err != nil {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	if _, err := copyContext(ctx, io.Discard, ciphertextCounter); err != nil {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	if ciphertextCounter.count != envelope.CiphertextSize || hex.EncodeToString(ciphertextHash.Sum(nil)) != envelope.CiphertextSHA256 ||
+		payloadCounter.count != policy.PayloadSize || hex.EncodeToString(payloadHash.Sum(nil)) != policy.PayloadSHA256 {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	if err := readback.finishRead(); err != nil {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	if capabilities.BackendID != receipt.BackendID || capabilities.BackendKind != receipt.BackendKind || capabilities.ProductionCapable != receipt.ProductionCapable {
+		return VerifyResult{}, ErrArtifactTampered
+	}
+	claimed := claimID != ""
+	if claimed {
+		claim := Claim{
+			ArtifactID: policy.ArtifactID, BackendID: capabilities.BackendID, ClaimID: claimID, IdentityKeyID: identity.keyID,
+			ReadbackResponseSHA256: HashCanonical(readback.Response), ReceiptSHA256: HashCanonical(readback.Receipt), RegistrySHA256: HashCanonical(service.registryBytes),
+			Schema: ClaimSchema, StorageRevision: receipt.StorageRevision,
+		}
+		claimBytes, err := encodeClaim(claim)
+		if err != nil {
+			return VerifyResult{}, err
+		}
+		claimResponseBytes, err := readback.claim(ctx, claimBytes)
+		if err != nil {
+			return VerifyResult{}, err
+		}
+		claimResponse, err := decodeClaimResponse(claimResponseBytes)
+		if err != nil || claimResponse.ArtifactID != policy.ArtifactID || claimResponse.BackendID != capabilities.BackendID || claimResponse.ClaimID != claimID ||
+			claimResponse.ProductionCapable != capabilities.ProductionCapable || claimResponse.RequestSHA256 != HashCanonical(claimBytes) || claimResponse.StorageRevision != receipt.StorageRevision {
+			return VerifyResult{}, ErrArtifactTampered
+		}
+	}
+	return VerifyResult{ArtifactID: policy.ArtifactID, Claimed: claimed, IdentityKeyID: identity.keyID, ProductionCapable: receipt.ProductionCapable}, nil
+}
+
+func validateBindings(policy Policy, policyBytes, createRequestBytes []byte, envelope Envelope, envelopeBytes []byte, signature Signature, signatureBytes []byte, receipt StorageReceipt) error {
+	if envelope.ArtifactID != policy.ArtifactID || envelope.PolicySHA256 != HashCanonical(policyBytes) || envelope.PayloadSHA256 != policy.PayloadSHA256 || envelope.PayloadSize != policy.PayloadSize ||
+		signature.EnvelopeSHA256 != HashCanonical(envelopeBytes) || signature.KeyID != policy.SigningKeyID || receipt.ArtifactID != policy.ArtifactID || receipt.ProductionCapable ||
+		receipt.PolicySHA256 != HashCanonical(policyBytes) || !validHash(receipt.CreateRequestSHA256) || receipt.EnvelopeSHA256 != HashCanonical(envelopeBytes) || receipt.SignatureSHA256 != HashCanonical(signatureBytes) ||
+		receipt.CiphertextSHA256 != envelope.CiphertextSHA256 || receipt.CiphertextSize != envelope.CiphertextSize ||
+		receipt.StorageRevision != hashParts(createRequestBytes, policyBytes, envelopeBytes, signatureBytes, []byte(envelope.CiphertextSHA256)) {
+		return ErrArtifactTampered
+	}
+	return nil
+}
+
+func validReferenceCapabilities(capabilities BackendCapabilities) bool {
+	return validID(capabilities.BackendID) && capabilities.BackendKind == "reference-filesystem" && capabilities.CreateOnly &&
+		capabilities.ImmutableReadback && capabilities.ClaimOnce && !capabilities.OffHost && !capabilities.ProductionCapable
+}
+
+type countingWriter struct {
+	writer io.Writer
+	count  uint64
+}
+
+func (writer *countingWriter) Write(data []byte) (int, error) {
+	written, err := writer.writer.Write(data)
+	writer.count += uint64(written)
+	return written, err
+}
+
+type countingReader struct {
+	reader io.Reader
+	count  uint64
+}
+
+func (reader *countingReader) Read(data []byte) (int, error) {
+	read, err := reader.reader.Read(data)
+	reader.count += uint64(read)
+	return read, err
+}
+
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+type ageHeaderBoundReader struct {
+	reader    io.Reader
+	remaining uint64
+	prefix    [4]byte
+	prefixLen int
+	lineStart bool
+	done      bool
+}
+
+func (reader *ageHeaderBoundReader) Read(data []byte) (int, error) {
+	if reader.done {
+		return reader.reader.Read(data)
+	}
+	if reader.remaining == 0 {
+		return 0, ErrArtifactTampered
+	}
+	if uint64(len(data)) > reader.remaining {
+		data = data[:reader.remaining]
+	}
+	read, err := reader.reader.Read(data)
+	for index, value := range data[:read] {
+		reader.remaining--
+		if reader.lineStart {
+			reader.prefixLen = 0
+			reader.lineStart = false
+		}
+		if reader.prefixLen < len(reader.prefix) {
+			reader.prefix[reader.prefixLen] = value
+			reader.prefixLen++
+		}
+		if value == '\n' {
+			reader.done = reader.prefixLen >= len(reader.prefix) && string(reader.prefix[:]) == "--- "
+			reader.lineStart = true
+			if reader.done {
+				_ = index
+				break
+			}
+		}
+	}
+	return read, err
+}
+
+func (reader contextReader) Read(data []byte) (int, error) {
+	select {
+	case <-reader.ctx.Done():
+		return 0, reader.ctx.Err()
+	default:
+		return reader.reader.Read(data)
+	}
+}
+
+func copyContext(ctx context.Context, destination io.Writer, source io.Reader) (int64, error) {
+	return io.CopyBuffer(destination, contextReader{ctx: ctx, reader: source}, make([]byte, 64<<10))
+}
+
+func equalBytes(left, right []byte) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
+func hashParts(parts ...[]byte) string {
+	var digest hash.Hash = sha256.New()
+	for _, part := range parts {
+		_, _ = digest.Write(part)
+		_, _ = digest.Write([]byte{0})
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}

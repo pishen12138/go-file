@@ -1,0 +1,364 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"go-file/internal/backupartifact"
+)
+
+const helpText = `Usage:
+  backupartifact registry validate --registry ABS
+  backupartifact policy create --registry ABS --out ABS --artifact-id H32 --policy-id H32 --artifact-kind KIND --candidate-sha256 H64 --backup-point-id H32 --captured-at UTC --transport-mode MODE --payload-contract-sha256 H64 --payload-sha256 H64 --payload-size UINT --recipient-key-id KEY_ID... --signing-key-id KEY_ID
+  backupartifact policy validate --policy ABS --registry ABS
+  backupartifact reference init --root ABS --backend-id H32
+  backupartifact reference seal --root ABS --policy ABS --registry ABS --signing-key-file ABS
+  backupartifact reference check --root ABS --policy ABS --registry ABS --identity-file ABS
+  backupartifact reference verify --root ABS --policy ABS --registry ABS --identity-file ABS --claim-id H32
+
+The Linux-only reference filesystem backend is production_capable=false. Seal reads the
+plaintext payload only from standard input and never provides plaintext output.
+`
+
+type parsedFlags struct {
+	values     map[string]string
+	recipients []string
+}
+
+type result struct {
+	ArtifactID        string `json:"artifact_id,omitempty"`
+	BackendID         string `json:"backend_id,omitempty"`
+	Claimed           bool   `json:"claimed"`
+	IdentityKeyID     string `json:"identity_key_id,omitempty"`
+	ProductionCapable bool   `json:"production_capable"`
+	ProductionGate    string `json:"production_gate"`
+	Status            string `json:"status"`
+}
+
+func main() {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, redactedError(err))
+		os.Exit(1)
+	}
+}
+
+func run(arguments []string, stdin io.Reader, stdout io.Writer) error {
+	if len(arguments) == 1 && (arguments[0] == "help" || arguments[0] == "--help" || arguments[0] == "-h") {
+		_, err := io.WriteString(stdout, helpText)
+		return err
+	}
+	if len(arguments) < 2 {
+		return backupartifact.ErrInvalidRecord
+	}
+	if !platformSupported() {
+		return backupartifact.ErrUnsupportedPlatform
+	}
+	switch arguments[0] + " " + arguments[1] {
+	case "registry validate":
+		flags, err := parseFlags(arguments[2:], "registry")
+		if err != nil {
+			return err
+		}
+		registry, err := readRecord(flags.values["registry"])
+		if err != nil {
+			return err
+		}
+		if _, err := backupartifact.DecodeKeyRegistry(registry); err != nil {
+			return err
+		}
+		return writeResult(stdout, result{ProductionCapable: false, ProductionGate: "NO_GO", Status: "REGISTRY_VALID"})
+	case "policy create":
+		return createPolicy(arguments[2:], stdout)
+	case "policy validate":
+		flags, err := parseFlags(arguments[2:], "policy", "registry")
+		if err != nil {
+			return err
+		}
+		policy, registry, err := readPolicyRegistry(flags)
+		if err != nil {
+			return err
+		}
+		if err := backupartifact.ValidatePolicy(policy, registry); err != nil {
+			return err
+		}
+		decoded, _ := backupartifact.DecodePolicy(policy)
+		return writeResult(stdout, result{ArtifactID: decoded.ArtifactID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "POLICY_VALID"})
+	case "reference init":
+		flags, err := parseFlags(arguments[2:], "root", "backend-id")
+		if err != nil {
+			return err
+		}
+		backend, err := backupartifact.InitReferenceBackend(flags.values["root"], flags.values["backend-id"])
+		if err != nil {
+			return err
+		}
+		defer backend.Close()
+		capabilities, err := backend.Capabilities(context.Background())
+		if err != nil {
+			return err
+		}
+		return writeResult(stdout, result{BackendID: capabilities.BackendID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "REFERENCE_BACKEND_INITIALIZED"})
+	case "reference seal":
+		return seal(arguments[2:], stdin, stdout)
+	case "reference check":
+		return check(arguments[2:], stdout, false)
+	case "reference verify":
+		return check(arguments[2:], stdout, true)
+	default:
+		return backupartifact.ErrInvalidRecord
+	}
+}
+
+func createPolicy(arguments []string, stdout io.Writer) error {
+	flags, err := parseFlags(arguments,
+		"registry", "out", "artifact-id", "policy-id", "artifact-kind", "candidate-sha256", "backup-point-id", "captured-at",
+		"transport-mode", "payload-contract-sha256", "payload-sha256", "payload-size", "recipient-key-id", "signing-key-id",
+	)
+	if err != nil || len(flags.recipients) == 0 {
+		return backupartifact.ErrInvalidRecord
+	}
+	registryBytes, err := readRecord(flags.values["registry"])
+	if err != nil {
+		return err
+	}
+	registry, err := backupartifact.DecodeKeyRegistry(registryBytes)
+	if err != nil {
+		return err
+	}
+	payloadSize, err := parsePositiveUint(flags.values["payload-size"])
+	if err != nil {
+		return err
+	}
+	policy, err := backupartifact.NewPolicy(backupartifact.PolicySpec{
+		ArtifactID: flags.values["artifact-id"], ArtifactKind: flags.values["artifact-kind"], BackupPointID: flags.values["backup-point-id"],
+		CandidateSHA256: flags.values["candidate-sha256"], CapturedAt: flags.values["captured-at"],
+		PayloadContractSHA256: flags.values["payload-contract-sha256"], PayloadSHA256: flags.values["payload-sha256"], PayloadSize: payloadSize,
+		PolicyID: flags.values["policy-id"], RecipientKeyIDs: flags.recipients, SigningKeyID: flags.values["signing-key-id"],
+		TransportMode: flags.values["transport-mode"],
+	}, registry)
+	if err != nil {
+		return err
+	}
+	if err := writeCreateOnly(flags.values["out"], policy); err != nil {
+		return err
+	}
+	decoded, _ := backupartifact.DecodePolicy(policy)
+	return writeResult(stdout, result{ArtifactID: decoded.ArtifactID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "POLICY_CREATED"})
+}
+
+func seal(arguments []string, stdin io.Reader, stdout io.Writer) error {
+	flags, err := parseFlags(arguments, "root", "policy", "registry", "signing-key-file")
+	if err != nil {
+		return err
+	}
+	policy, registry, err := readPolicyRegistry(flags)
+	if err != nil {
+		return err
+	}
+	keyBytes, err := readSecret(flags.values["signing-key-file"], 256)
+	if err != nil {
+		return err
+	}
+	signingKey, err := backupartifact.ParseBackupSigningKey(keyBytes)
+	if err != nil {
+		return err
+	}
+	backend, err := backupartifact.OpenReferenceBackend(flags.values["root"])
+	if err != nil {
+		return err
+	}
+	defer backend.Close()
+	service, err := backupartifact.NewService(backend, registry)
+	if err != nil {
+		return err
+	}
+	sealed, err := service.Seal(context.Background(), policy, stdin, signingKey)
+	if err != nil {
+		return err
+	}
+	return writeDurableResult(stdout, result{ArtifactID: sealed.ArtifactID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "CREATED_PENDING_INDEPENDENT_READBACK"}, backupartifact.ErrCommitUnknown)
+}
+
+func check(arguments []string, stdout io.Writer, claim bool) error {
+	required := []string{"root", "policy", "registry", "identity-file"}
+	if claim {
+		required = append(required, "claim-id")
+	}
+	flags, err := parseFlags(arguments, required...)
+	if err != nil {
+		return err
+	}
+	policy, registry, err := readPolicyRegistry(flags)
+	if err != nil {
+		return err
+	}
+	identityBytes, err := readSecret(flags.values["identity-file"], 256)
+	if err != nil {
+		return err
+	}
+	identity, err := backupartifact.ParseX25519Identity(identityBytes)
+	if err != nil {
+		return err
+	}
+	backend, err := backupartifact.OpenReferenceBackend(flags.values["root"])
+	if err != nil {
+		return err
+	}
+	defer backend.Close()
+	service, err := backupartifact.NewService(backend, registry)
+	if err != nil {
+		return err
+	}
+	var verified backupartifact.VerifyResult
+	if claim {
+		verified, err = service.VerifyAndClaim(context.Background(), policy, identity, flags.values["claim-id"])
+	} else {
+		verified, err = service.Check(context.Background(), policy, identity)
+	}
+	if err != nil {
+		return err
+	}
+	status := "CHECKED_NOT_CLAIMED"
+	if claim {
+		status = "VERIFIED_CLAIMED"
+	}
+	output := result{
+		ArtifactID: verified.ArtifactID, Claimed: verified.Claimed, IdentityKeyID: verified.IdentityKeyID,
+		ProductionCapable: false, ProductionGate: "NO_GO", Status: status,
+	}
+	if claim {
+		return writeDurableResult(stdout, output, backupartifact.ErrClaimUnknown)
+	}
+	return writeResult(stdout, output)
+}
+
+func parseFlags(arguments []string, names ...string) (parsedFlags, error) {
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		allowed[name] = true
+	}
+	parsed := parsedFlags{values: make(map[string]string)}
+	if len(arguments)%2 != 0 {
+		return parsedFlags{}, backupartifact.ErrInvalidRecord
+	}
+	for index := 0; index < len(arguments); index += 2 {
+		flag, value := arguments[index], arguments[index+1]
+		if !strings.HasPrefix(flag, "--") || value == "" || strings.HasPrefix(value, "--") {
+			return parsedFlags{}, backupartifact.ErrInvalidRecord
+		}
+		name := strings.TrimPrefix(flag, "--")
+		if !allowed[name] {
+			return parsedFlags{}, backupartifact.ErrInvalidRecord
+		}
+		if name == "recipient-key-id" {
+			parsed.recipients = append(parsed.recipients, value)
+			continue
+		}
+		if _, duplicate := parsed.values[name]; duplicate {
+			return parsedFlags{}, backupartifact.ErrInvalidRecord
+		}
+		parsed.values[name] = value
+	}
+	for name := range allowed {
+		if name == "recipient-key-id" {
+			if len(parsed.recipients) == 0 {
+				return parsedFlags{}, backupartifact.ErrInvalidRecord
+			}
+			continue
+		}
+		if parsed.values[name] == "" {
+			return parsedFlags{}, backupartifact.ErrInvalidRecord
+		}
+		if strings.HasSuffix(name, "file") || name == "registry" || name == "policy" || name == "root" || name == "out" {
+			if !canonicalAbsolutePath(parsed.values[name]) {
+				return parsedFlags{}, backupartifact.ErrUnsafePath
+			}
+		}
+	}
+	return parsed, nil
+}
+
+func readPolicyRegistry(flags parsedFlags) ([]byte, []byte, error) {
+	policy, err := readRecord(flags.values["policy"])
+	if err != nil {
+		return nil, nil, err
+	}
+	registry, err := readRecord(flags.values["registry"])
+	if err != nil {
+		return nil, nil, err
+	}
+	return policy, registry, nil
+}
+
+func readRecord(path string) ([]byte, error) {
+	return readLimitedRegular(path, 1<<20)
+}
+
+func readSecret(path string, limit int64) ([]byte, error) {
+	return readLimitedRegularWithPolicy(path, limit, true)
+}
+
+func readLimitedRegular(path string, limit int64) ([]byte, error) {
+	return readLimitedRegularWithPolicy(path, limit, false)
+}
+
+func parsePositiveUint(value string) (uint64, error) {
+	if value == "" || value[0] == '0' || strings.ContainsAny(value, "+-.eE") {
+		return 0, backupartifact.ErrInvalidRecord
+	}
+	parsed, err := strconv.ParseUint(value, 10, 53)
+	if err != nil || parsed == 0 || strconv.FormatUint(parsed, 10) != value || parsed > 9007199254740991 {
+		return 0, backupartifact.ErrInvalidRecord
+	}
+	return parsed, nil
+}
+
+func canonicalAbsolutePath(path string) bool {
+	return path != "" && filepath.IsAbs(path) && filepath.Clean(path) == path
+}
+
+func writeResult(output io.Writer, value result) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	_, err = output.Write(data)
+	return err
+}
+
+func writeDurableResult(output io.Writer, value result, unknown error) error {
+	if err := writeResult(output, value); err != nil {
+		return fmt.Errorf("%w: result delivery failed: %v", unknown, err)
+	}
+	return nil
+}
+
+func redactedError(err error) string {
+	switch {
+	case errors.Is(err, backupartifact.ErrReplay):
+		return "backupartifact: replay rejected"
+	case errors.Is(err, backupartifact.ErrArtifactExists):
+		return "backupartifact: create-only target already exists"
+	case errors.Is(err, backupartifact.ErrIncorrectRecipient):
+		return "backupartifact: recipient verification failed"
+	case errors.Is(err, backupartifact.ErrArtifactTampered):
+		return "backupartifact: artifact verification failed"
+	case errors.Is(err, backupartifact.ErrUnsafePath):
+		return "backupartifact: unsafe file path"
+	case errors.Is(err, backupartifact.ErrKeyRevoked), errors.Is(err, backupartifact.ErrKeyNotActive), errors.Is(err, backupartifact.ErrKeyPurpose), errors.Is(err, backupartifact.ErrInvalidKey):
+		return "backupartifact: key policy rejected"
+	case errors.Is(err, backupartifact.ErrCommitUnknown), errors.Is(err, backupartifact.ErrClaimUnknown):
+		return "backupartifact: durable operation outcome is unknown"
+	case errors.Is(err, backupartifact.ErrUnsupportedPlatform):
+		return "backupartifact: operation is unsupported on this platform"
+	default:
+		return "backupartifact: operation rejected"
+	}
+}

@@ -1,0 +1,33 @@
+//go:build !linux
+
+package backupartifact
+
+import "context"
+
+type ReferenceBackend struct{}
+
+func InitReferenceBackend(string, string) (*ReferenceBackend, error) {
+	return nil, ErrUnsupportedPlatform
+}
+
+func OpenReferenceBackend(string) (*ReferenceBackend, error) {
+	return nil, ErrUnsupportedPlatform
+}
+
+func (*ReferenceBackend) Close() error {
+	return ErrUnsupportedPlatform
+}
+
+func (*ReferenceBackend) backupArtifactBackend() {}
+
+func (*ReferenceBackend) Capabilities(context.Context) (BackendCapabilities, error) {
+	return BackendCapabilities{}, ErrUnsupportedPlatform
+}
+
+func (*ReferenceBackend) BeginCreate(context.Context, []byte) (CreateSession, []byte, error) {
+	return nil, nil, ErrUnsupportedPlatform
+}
+
+func (*ReferenceBackend) Readback(context.Context, []byte) (Readback, error) {
+	return Readback{}, ErrUnsupportedPlatform
+}

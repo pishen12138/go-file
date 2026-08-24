@@ -1,10 +1,11 @@
 # Go Module Component Licenses
 
 This file packages module-level copyright notices, complete license texts, and
-required patent or attribution notices for the 29 external Go modules in the
+required patent or attribution notices for the 31 external Go modules in the
 current `go list -deps ./...` source-tree closure. Nineteen are in the root M1
-production closure and ten are legacy-source-only dependencies, as identified
-in `THIRD_PARTY_NOTICES.md`. Identical license bodies are reproduced once after
+production closure, the backup artifact helper adds two modules to that union,
+and ten are legacy-source-only dependencies, as identified in
+`THIRD_PARTY_NOTICES.md`. Identical license bodies are reproduced once after
 the component-specific notices that use them. Source files retain any
 additional file-level copyright notices.
 
@@ -58,9 +59,6 @@ The following components are distributed under the BSD-3-Clause text below:
 - `github.com/gorilla/context` v1.1.2: Copyright (c) 2012-2023 The Gorilla web toolkit authors. All rights reserved.
 - `github.com/gorilla/securecookie` v1.1.2: Copyright (c) 2023 The Gorilla Authors. All rights reserved.
 - `github.com/gorilla/sessions` v1.2.2: Copyright (c) 2023 The Gorilla Authors. All rights reserved.
-- `golang.org/x/crypto` v0.21.0: Copyright (c) 2009 The Go Authors. All rights reserved.
-- `golang.org/x/net` v0.23.0: Copyright (c) 2009 The Go Authors. All rights reserved.
-- `golang.org/x/text` v0.14.0: Copyright (c) 2009 The Go Authors. All rights reserved.
 - `google.golang.org/protobuf` v1.33.0: Copyright (c) 2018 The Go Authors. All rights reserved.
 
 ### BSD-3-Clause License
@@ -88,7 +86,42 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-## golang.org/x/sys v0.44.0
+## filippo.io/age v1.3.1
+
+Copyright 2019 The age Authors
+Copyright 2019 Google LLC
+Copyright 2022 Filippo Valsorda
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+* Neither the name of the age project nor the names of its contributors may be
+  used to endorse or promote products derived from this software without
+  specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## LLC BSD-3-Clause Components
+
+The fixed license files for `filippo.io/hpke` v0.4.0,
+`golang.org/x/crypto` v0.45.0, `golang.org/x/net` v0.47.0,
+`golang.org/x/sys` v0.44.0, and `golang.org/x/text` v0.31.0 are byte-identical
+and have SHA-256
+`911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad`.
 
 Copyright 2009 The Go Authors.
 
@@ -146,9 +179,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Go Module Patent Notice
 
-This patent grant accompanies `golang.org/x/crypto` v0.21.0,
-`golang.org/x/net` v0.23.0, `golang.org/x/sys` v0.44.0,
-`golang.org/x/text` v0.14.0, and `google.golang.org/protobuf` v1.33.0.
+This patent grant accompanies `golang.org/x/crypto` v0.45.0,
+`golang.org/x/net` v0.47.0,
+`golang.org/x/sys` v0.44.0, `golang.org/x/text` v0.31.0, and
+`google.golang.org/protobuf` v1.33.0.
 
 Additional IP Rights Grant (Patents)
 

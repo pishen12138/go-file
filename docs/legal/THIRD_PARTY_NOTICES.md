@@ -82,10 +82,10 @@ dependency closure as reported by `go list -deps .`.
 | github.com/mattn/go-sqlite3 | v1.14.24 | MIT plus SQLite public-domain code | `https://github.com/mattn/go-sqlite3/tree/v1.14.24` | `afa48e5e64dc610298d80b010ae7a3450f61a79500a9f1d1697ff6dcbbfa1f72` |
 | github.com/pelletier/go-toml/v2 | v2.2.0 | MIT | `https://github.com/pelletier/go-toml/tree/v2.2.0` | `26844e4b53c5adec04e557fd7dfef281cc0205a7d355626b1c68b778b99e9e7b` |
 | github.com/ugorji/go/codec | v1.2.12 | MIT | `https://github.com/ugorji/go/tree/codec/v1.2.12` | `c8a84b926246b4ac76e3810722858b0f83bdea8378de49911dccbefd70b0692e` |
-| golang.org/x/crypto | v0.21.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/crypto/+/v0.21.0:LICENSE` | `2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067` |
-| golang.org/x/net | v0.23.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/net/+/v0.23.0:LICENSE` | `2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067` |
+| golang.org/x/crypto | v0.45.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/crypto/+/v0.45.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/net | v0.47.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/net/+/v0.47.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
 | golang.org/x/sys | v0.44.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/sys/+/v0.44.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
-| golang.org/x/text | v0.14.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/text/+/v0.14.0:LICENSE` | `2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067` |
+| golang.org/x/text | v0.31.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/text/+/v0.31.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
 | google.golang.org/protobuf | v1.33.0 | BSD-3-Clause | `https://github.com/protocolbuffers/protobuf-go/tree/v1.33.0` | `4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20` |
 | gopkg.in/yaml.v3 | v3.0.1 | MIT AND Apache-2.0 | `https://github.com/go-yaml/yaml/tree/v3.0.1` | `d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b` |
 
@@ -100,6 +100,24 @@ and SQLite public-domain statement are packaged in `LICENSES-GO-RUNTIME.md`.
 The complete MPL-2.0 and Apache-2.0 texts referenced there are packaged
 alongside it. Source availability for the MPL-covered MySQL driver is
 documented in `MPL-SOURCE-AVAILABILITY.md`.
+
+## Backup Artifact Helper Go Components
+
+`go list -deps ./cmd/backupartifact` reports this four-module external compiled
+closure. `golang.org/x/crypto` and `golang.org/x/sys` overlap the root
+application closure above; `filippo.io/age` and `filippo.io/hpke` are additional
+helper components.
+
+| Module | Version | License | License source | License file SHA-256 |
+|---|---|---|---|---|
+| filippo.io/age | v1.3.1 | BSD-3-Clause | `https://github.com/FiloSottile/age/tree/v1.3.1` | `c5d65279d02955c0fc2294ae417c3add650d228f4f5c82bd6d531fc26c89cd96` |
+| filippo.io/hpke | v0.4.0 | BSD-3-Clause | `https://github.com/FiloSottile/hpke/tree/v0.4.0` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/crypto | v0.45.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/crypto/+/v0.45.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/sys | v0.44.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/sys/+/v0.44.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+
+This inventory records a local compiled dependency query; `cmd/backupartifact`
+is not yet part of the controlled formal release-artifact boundary. Exact
+candidate binary/SBOM evidence and source-archive closure remain open.
 
 ## Legacy Source-Tree Go Components
 
@@ -144,6 +162,11 @@ licenses/notices, and source-availability dispositions have not been recorded.
 They must be removed by a controlled module-graph change or fully inventoried
 before `G-M0B-LICENSE` can pass. A Go `h1:` checksum or abbreviated
 pseudoversion suffix is not a 64-hex artifact SHA-256.
+
+`c2sp.org/CCTV/age` v0.0.0-20251208015420-e9274a7bdbfd is also retained in
+`go.sum` through `filippo.io/age.test`. It is not in
+`go list -deps ./cmd/backupartifact`, but its exact source, license, and
+test-input disposition remain part of the unclosed module/test graph audit.
 
 ## Go Standard Library
 
