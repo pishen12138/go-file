@@ -27,3 +27,19 @@ func TestValidateValues(t *testing.T) {
 		}
 	}
 }
+
+func TestStringFor(t *testing.T) {
+	oldVersion, oldRevision := Version, Revision
+	Version = "v1.2.3"
+	Revision = "0123456789abcdef0123456789abcdef01234567"
+	t.Cleanup(func() {
+		Version, Revision = oldVersion, oldRevision
+	})
+
+	if got, want := String(), "go-file v1.2.3 (0123456789abcdef0123456789abcdef01234567)"; got != want {
+		t.Fatalf("String() = %q, want %q", got, want)
+	}
+	if got, want := StringFor("backupartifact"), "backupartifact v1.2.3 (0123456789abcdef0123456789abcdef01234567)"; got != want {
+		t.Fatalf("StringFor() = %q, want %q", got, want)
+	}
+}

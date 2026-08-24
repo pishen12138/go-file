@@ -28,6 +28,7 @@
 - Share 是同源 bearer capability，路径为 `/s/:shareToken`。token 使用 256 bit CSPRNG secret，格式为 `gfs_v1_<43-char-base64url>`；数据库只存专用密钥 HMAC。创建响应只显示一次 URL，可设置未来过期时间，也可立即撤销。
 - Share 不授予列表、元数据或管理能力，只允许下载一个仍有效的 Resource。无效、过期、撤销、已删除和越权对象统一隐藏为 `404`。
 - 前端为编译进 Go 二进制的 HTML、CSS 和原生 JavaScript，不依赖 CDN 或第三方运行时。MVP UI 覆盖登录、上传、分页列表、下载、删除、创建/查看/撤销 Share。
+- 正式 Linux 候选构建固定输出 `go-file` 和独立 trusted-control helper `backupartifact` 两个 `linux/amd64`、`GOAMD64=v1`、CGO、PIE 二进制；两者必须由 `cmd/buildartifact` 的 closed artifact selector 从同一 clean commit、版本、Go toolchain 和只读 module graph 生成。`backupartifact` 不进入应用容器镜像，其 reference backend 仍为非生产测试能力；正式构建身份本身不授权备份、恢复或发布。
 
 ## 角色与认证
 

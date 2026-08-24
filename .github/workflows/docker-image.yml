@@ -53,7 +53,7 @@ jobs:
             --volume "${PWD}:/src" \
             --workdir /src \
             "${builder}" \
-            /bin/sh -ceu 'go mod verify; go run ./cmd/buildartifact -cgo=1 -goarch=amd64 -goamd64=v1 -goos=linux -output=build/go-file "-revision=$1" "-version=$2"' \
+            /bin/sh -ceu 'go mod verify; go run ./cmd/buildartifact -artifact=go-file -cgo=1 -goarch=amd64 -goamd64=v1 -goos=linux -output=build/go-file "-revision=$1" "-version=$2"' \
             sh "${revision}" "${version}"
 
           if docker build --build-arg SOURCE_REVISION="${revision}" .; then
@@ -87,7 +87,7 @@ jobs:
           docker run --rm --read-only \
             --tmpfs /data:rw,noexec,nosuid,nodev,mode=0700,uid=65532,gid=65532 \
             --entrypoint /bin/sh go-file:verify -c \
-            'set -eu; test "$(id -u):$(id -g)" = "65532:65532"; test -w /data; test "$(stat -c %a:%u:%g /data)" = "700:65532:65532"; test ! -e /etc/ssl/certs/ca-certificates.crt; ! dpkg-query -W ca-certificates >/dev/null 2>&1; test -z "${SSL_CERT_DIR:-}"; ldd_output="$(ldd /go-file)"; ! printf "%s\n" "${ldd_output}" | grep -q "not found"'
+            'set -eu; test "$(id -u):$(id -g)" = "65532:65532"; test -w /data; test "$(stat -c %a:%u:%g /data)" = "700:65532:65532"; test ! -e /backupartifact; test ! -e /etc/ssl/certs/ca-certificates.crt; ! dpkg-query -W ca-certificates >/dev/null 2>&1; test -z "${SSL_CERT_DIR:-}"; ldd_output="$(ldd /go-file)"; ! printf "%s\n" "${ldd_output}" | grep -q "not found"'
           docker run --rm --user 0:0 --entrypoint /bin/sh go-file:verify -c \
             'set -eu; for directory in /etc/ssl/certs /etc/pki /usr/local/share/ca-certificates /usr/share/ca-certificates; do if test -e "${directory}" || test -L "${directory}"; then test -d "${directory}"; test -z "$(find "${directory}" -mindepth 1 \( -type f -o -type l \) -print -quit)"; fi; done'
 

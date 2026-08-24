@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"go-file/internal/backupartifact"
+	"go-file/internal/buildinfo"
 )
 
 func TestRunRejectsUnknownDuplicateAndRelativePaths(t *testing.T) {
@@ -36,6 +37,43 @@ func TestHelpStatesReferenceBackendIsNotProductionCapable(t *testing.T) {
 		if !strings.Contains(output.String(), required) {
 			t.Fatalf("help is missing %q", required)
 		}
+	}
+}
+
+func TestVersionUsesCandidateBuildIdentity(t *testing.T) {
+	oldVersion, oldRevision := buildinfo.Version, buildinfo.Revision
+	buildinfo.Version = "v1.2.3"
+	buildinfo.Revision = "0123456789abcdef0123456789abcdef01234567"
+	t.Cleanup(func() {
+		buildinfo.Version, buildinfo.Revision = oldVersion, oldRevision
+	})
+
+	var output bytes.Buffer
+	if err := run([]string{"--version"}, strings.NewReader(""), &output); err != nil {
+		t.Fatal(err)
+	}
+	want := "backupartifact v1.2.3 (0123456789abcdef0123456789abcdef01234567)\n"
+	if output.String() != want {
+		t.Fatalf("version = %q, want %q", output.String(), want)
+	}
+}
+
+func TestInvalidBuildIdentityFailsBeforeVersionOutput(t *testing.T) {
+	oldVersion, oldRevision := buildinfo.Version, buildinfo.Revision
+	buildinfo.Version, buildinfo.Revision = "", ""
+	t.Cleanup(func() {
+		buildinfo.Version, buildinfo.Revision = oldVersion, oldRevision
+	})
+
+	var stdout, stderr bytes.Buffer
+	if status := realMain([]string{"--version"}, strings.NewReader(""), &stdout, &stderr); status != 1 {
+		t.Fatalf("realMain status = %d, want 1", status)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("invalid build emitted stdout %q", stdout.String())
+	}
+	if got, want := stderr.String(), "backupartifact: invalid build metadata\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }
 

@@ -49,5 +49,9 @@ func onlyDigits(value string) bool {
 }
 
 func String() string {
-	return fmt.Sprintf("go-file %s (%s)", Version, Revision)
+	return StringFor("go-file")
+}
+
+func StringFor(program string) string {
+	return fmt.Sprintf("%s %s (%s)", program, Version, Revision)
 }

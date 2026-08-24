@@ -21,7 +21,7 @@
 | Dockerfile | 已存在 | 构建、版本、非 root、镜像扫描和 digest 固定 |
 | Docker Compose 四 transport | 已实现 `direct-http`、`direct-https`、`direct-dual`、`trusted-proxy` | 用最终 immutable image 对所选模式重跑并绑定 endpoint/readback 证据 |
 | 无监听恢复、文件身份重绑、恢复 bearer 全失效 | 已实现 | 按 MVP clean-host unpublished restore/rollback 合同用最终候选演练 |
-| 备份、恢复和发布回滚 | 仅有 schema-v6 明文 checksum-only test plumbing；production 固定拒绝 | 实现 recipient encryption、detached authenticity、production-capable off-host backend、clean-host restore、unpublished acceptance 和 rollback |
+| 备份、恢复和发布回滚 | age/Ed25519 reference helper 已实现并可作为独立正式 Linux 候选二进制构建，但尚未接线；现有脚本仍只有 schema-v6 明文 checksum-only test plumbing 且 production 固定拒绝 | 实现 canonical streaming producer 和脚本接线、production-capable off-host backend、clean-host restore、unpublished acceptance 和 rollback |
 
 ## 阶段 1：冻结接口与范围
 
@@ -108,7 +108,7 @@ go run -tags=mysql84integration ./internal/liveproof/cmd/mysql84evidence
 
 ## 发布清单
 
-- [ ] 候选 commit、版本、Linux 构建和镜像 digest 已固定。
+- [ ] 候选 commit、版本、`go-file`/`backupartifact` 两个正式 Linux 构建和应用镜像 digest 已固定；helper 未进入应用镜像。
 - [ ] 32 条精确 method/path route 与全部明确延期项未漂移。
 - [ ] `go test ./...`、race、SQLite E2E 已实际通过且无 skip。
 - [ ] 固定 Oracle MySQL 8.4 的两个 live proof 已实际通过且无 skip。

@@ -115,9 +115,9 @@ helper components.
 | golang.org/x/crypto | v0.53.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/crypto/+/v0.53.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
 | golang.org/x/sys | v0.46.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/sys/+/v0.46.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
 
-This inventory records a local compiled dependency query; `cmd/backupartifact`
-is not yet part of the controlled formal release-artifact boundary. Exact
-candidate binary/SBOM evidence and source-archive closure remain open.
+`cmd/backupartifact` is a standalone formal Linux candidate artifact and is not
+included in the application container image. Exact candidate binary/SBOM
+evidence and source-archive closure remain open.
 
 ## Legacy Source-Tree Go Components
 

@@ -10,6 +10,7 @@ const testRevision = "0123456789abcdef0123456789abcdef01234567"
 
 func TestValidateBuildOptionsFailsClosed(t *testing.T) {
 	valid := buildOptions{
+		artifact: "go-file",
 		version:  "v1.2.3",
 		revision: testRevision,
 		output:   "build/go-file",
@@ -27,6 +28,8 @@ func TestValidateBuildOptionsFailsClosed(t *testing.T) {
 		hostGOOS string
 		mutate   func(*buildOptions)
 	}{
+		{name: "missing artifact", hostGOOS: "linux", mutate: func(options *buildOptions) { options.artifact = "" }},
+		{name: "unknown artifact", hostGOOS: "linux", mutate: func(options *buildOptions) { options.artifact = "./cmd/backupartifact" }},
 		{name: "missing version", hostGOOS: "linux", mutate: func(options *buildOptions) { options.version = "" }},
 		{name: "invalid version", hostGOOS: "linux", mutate: func(options *buildOptions) { options.version = "1.2.3" }},
 		{name: "missing revision", hostGOOS: "linux", mutate: func(options *buildOptions) { options.revision = "" }},
@@ -71,6 +74,7 @@ func TestStaticBuildFlagIsRejected(t *testing.T) {
 
 func TestLinuxBuildStrategy(t *testing.T) {
 	options := buildOptions{
+		artifact: "go-file",
 		version:  "v1.2.3",
 		revision: testRevision,
 		output:   "build/go-file",
@@ -82,6 +86,16 @@ func TestLinuxBuildStrategy(t *testing.T) {
 	arguments := strings.Join(buildArguments(options), " ")
 	if !strings.Contains(arguments, "-buildmode=pie") {
 		t.Fatalf("linux build arguments do not select PIE: %s", arguments)
+	}
+	if !strings.HasSuffix(arguments, " -o build/go-file .") {
+		t.Fatalf("application build arguments select the wrong package: %s", arguments)
+	}
+
+	options.artifact = "backupartifact"
+	options.output = "build/backupartifact"
+	helperArguments := strings.Join(buildArguments(options), " ")
+	if !strings.HasSuffix(helperArguments, " -o build/backupartifact ./cmd/backupartifact") {
+		t.Fatalf("helper build arguments select the wrong package: %s", helperArguments)
 	}
 	for _, forbidden := range []string{"-static", "extldflags", "netgo", "osusergo"} {
 		if strings.Contains(arguments, forbidden) {

@@ -13,6 +13,11 @@ rollback operations.
   recipients and a detached Ed25519 envelope signature.
 - The helper does not expose a plaintext decrypt command. `seal` accepts the
   payload only on standard input.
+- The standalone `backupartifact` Linux artifact is built through
+  `cmd/buildartifact -artifact=backupartifact` from the same clean candidate,
+  version, toolchain, and module graph as `go-file`. `backupartifact --version`
+  reports that embedded candidate identity.
+- The helper artifact is not included in the application container image.
 - The filesystem adapter is Linux-only and always reports
   `production_capable=false` and `off_host=false`.
 - The filesystem adapter is not connected to `deploy/scripts/Backup.sh`, any

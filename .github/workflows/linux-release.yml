@@ -32,6 +32,8 @@ jobs:
           set -euo pipefail
           revision="$(git rev-parse HEAD)"
           version="v0.0.0-ci.sha${revision:0:12}"
+          artifact_dir="$(mktemp -d)"
+          trap 'rm -rf "${artifact_dir}"' EXIT
           test -z "$(git status --porcelain --untracked-files=all)"
           test -z "$(git ls-files --others --ignored --exclude-standard)"
           bash -n deploy/scripts/Check-Deployment-Host.sh deploy/scripts/Check-Deployment-Host.test.sh \
@@ -41,14 +43,27 @@ jobs:
           go test ./... -count=1
           go vet ./...
           go run ./cmd/buildartifact \
+            -artifact=go-file \
             -cgo=1 \
             -goarch=amd64 \
             -goamd64=v1 \
             -goos=linux \
-            -output=build/go-file \
+            -output="${artifact_dir}/go-file" \
             -revision="${revision}" \
             -version="${version}"
+          go run ./cmd/buildartifact \
+            -artifact=backupartifact \
+            -cgo=1 \
+            -goarch=amd64 \
+            -goamd64=v1 \
+            -goos=linux \
+            -output="${artifact_dir}/backupartifact" \
+            -revision="${revision}" \
+            -version="${version}"
+          mkdir -p build
+          mv "${artifact_dir}/go-file" "${artifact_dir}/backupartifact" build/
           test "$(./build/go-file --version)" = "go-file ${version} (${revision})"
+          test "$(./build/backupartifact --version)" = "backupartifact ${version} (${revision})"
           go version -m build/go-file | grep -Fq $'build\t-buildmode=pie'
           go version -m build/go-file | grep -Fq $'build\tCGO_ENABLED=1'
           go version -m build/go-file | grep -Fq $'build\tGOAMD64=v1'
@@ -57,4 +72,8 @@ jobs:
           readelf -d build/go-file | grep -Eq '\(NEEDED\).*\[libc\.so\.6\]'
           ldd build/go-file > build/go-file.ldd
           ! grep -q 'not found' build/go-file.ldd
-          sha256sum build/go-file
+          go version -m build/backupartifact | grep -Fq $'build\t-buildmode=pie'
+          go version -m build/backupartifact | grep -Fq $'build\tCGO_ENABLED=1'
+          go version -m build/backupartifact | grep -Fq $'build\tGOAMD64=v1'
+          readelf -h build/backupartifact | grep -Eq '^[[:space:]]*Type:[[:space:]]*DYN'
+          sha256sum build/go-file build/backupartifact

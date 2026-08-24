@@ -12,9 +12,11 @@ import (
 	"strings"
 
 	"go-file/internal/backupartifact"
+	"go-file/internal/buildinfo"
 )
 
 const helpText = `Usage:
+  backupartifact --version
   backupartifact registry validate --registry ABS
   backupartifact policy create --registry ABS --out ABS --artifact-id H32 --policy-id H32 --artifact-kind KIND --candidate-sha256 H64 --backup-point-id H32 --captured-at UTC --transport-mode MODE --payload-contract-sha256 H64 --payload-sha256 H64 --payload-size UINT --recipient-key-id KEY_ID... --signing-key-id KEY_ID
   backupartifact policy validate --policy ABS --registry ABS
@@ -43,13 +45,26 @@ type result struct {
 }
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, redactedError(err))
-		os.Exit(1)
+	os.Exit(realMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func realMain(arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if err := buildinfo.Validate(); err != nil {
+		fmt.Fprintln(stderr, "backupartifact: invalid build metadata")
+		return 1
 	}
+	if err := run(arguments, stdin, stdout); err != nil {
+		fmt.Fprintln(stderr, redactedError(err))
+		return 1
+	}
+	return 0
 }
 
 func run(arguments []string, stdin io.Reader, stdout io.Writer) error {
+	if len(arguments) == 1 && (arguments[0] == "version" || arguments[0] == "-version" || arguments[0] == "--version") {
+		_, err := fmt.Fprintln(stdout, buildinfo.StringFor("backupartifact"))
+		return err
+	}
 	if len(arguments) == 1 && (arguments[0] == "help" || arguments[0] == "--help" || arguments[0] == "-h") {
 		_, err := io.WriteString(stdout, helpText)
 		return err

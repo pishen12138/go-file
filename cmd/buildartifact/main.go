@@ -17,6 +17,7 @@ import (
 const requiredGoVersion = "go1.26.7"
 
 type buildOptions struct {
+	artifact string
 	version  string
 	revision string
 	output   string
@@ -74,6 +75,7 @@ func parseBuildOptions(arguments []string) (buildOptions, error) {
 	var options buildOptions
 	flags := flag.NewFlagSet("buildartifact", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	flags.StringVar(&options.artifact, "artifact", "", "formal artifact to build (go-file or backupartifact)")
 	flags.StringVar(&options.version, "version", "", "v-prefixed semantic version to embed")
 	flags.StringVar(&options.revision, "revision", "", "full lowercase source commit to embed")
 	flags.StringVar(&options.output, "output", "", "artifact output path")
@@ -96,6 +98,9 @@ func validateBuildOptions(options buildOptions, hostGOOS string) error {
 	}
 	if err := buildinfo.ValidateValues(options.version, options.revision); err != nil {
 		return fmt.Errorf("invalid build metadata: %w", err)
+	}
+	if _, err := artifactPackage(options.artifact); err != nil {
+		return err
 	}
 	if strings.TrimSpace(options.output) == "" {
 		return errors.New("build output path is required")
@@ -139,6 +144,7 @@ func verifyModules(options buildOptions) error {
 }
 
 func buildArguments(options buildOptions) []string {
+	packageName, _ := artifactPackage(options.artifact)
 	linkerFlags := []string{
 		"-s",
 		"-w",
@@ -154,7 +160,18 @@ func buildArguments(options buildOptions) []string {
 	if options.goos == "linux" {
 		arguments = append(arguments, "-buildmode=pie")
 	}
-	return append(arguments, "-ldflags="+strings.Join(linkerFlags, " "), "-o", options.output, ".")
+	return append(arguments, "-ldflags="+strings.Join(linkerFlags, " "), "-o", options.output, packageName)
+}
+
+func artifactPackage(artifact string) (string, error) {
+	switch artifact {
+	case "go-file":
+		return ".", nil
+	case "backupartifact":
+		return "./cmd/backupartifact", nil
+	default:
+		return "", fmt.Errorf("unknown formal artifact %q", artifact)
+	}
 }
 
 func verifyRevision(expected string) error {
