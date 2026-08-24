@@ -1,7 +1,7 @@
-# Go 1.26.5 License and Patent Grant
+# Go 1.26.7 License and Patent Grant
 
 The Go standard library is compiled into application binaries. The following
-texts are from the pinned Go 1.26.5 toolchain.
+texts are from the pinned Go 1.26.7 toolchain.
 
 ## License
 

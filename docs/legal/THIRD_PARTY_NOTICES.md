@@ -69,7 +69,7 @@ dependency closure as reported by `go list -deps .`.
 
 | Module | Version | License | License source | License file SHA-256 |
 |---|---|---|---|---|
-| filippo.io/edwards25519 | v1.1.0 | BSD-3-Clause | `https://github.com/FiloSottile/edwards25519/tree/v1.1.0` | `2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067` |
+| filippo.io/edwards25519 | v1.1.1 | BSD-3-Clause | `https://github.com/FiloSottile/edwards25519/tree/v1.1.1` | `2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067` |
 | github.com/gabriel-vasile/mimetype | v1.4.3 | MIT | `https://github.com/gabriel-vasile/mimetype/tree/v1.4.3` | `4335e2ceb33d8d7e75125192466ae8604617b0a67492b919604fe52dc56018d9` |
 | github.com/gin-contrib/sse | v0.1.0 | MIT | `https://github.com/gin-contrib/sse/tree/v0.1.0` | `03458b6d5828e1be1127ca2adf122572eb574fc47b56190c3b38203b8b2a98d0` |
 | github.com/gin-gonic/gin | v1.9.1 | MIT | `https://github.com/gin-gonic/gin/tree/v1.9.1` | `03458b6d5828e1be1127ca2adf122572eb574fc47b56190c3b38203b8b2a98d0` |
@@ -82,10 +82,10 @@ dependency closure as reported by `go list -deps .`.
 | github.com/mattn/go-sqlite3 | v1.14.24 | MIT plus SQLite public-domain code | `https://github.com/mattn/go-sqlite3/tree/v1.14.24` | `afa48e5e64dc610298d80b010ae7a3450f61a79500a9f1d1697ff6dcbbfa1f72` |
 | github.com/pelletier/go-toml/v2 | v2.2.0 | MIT | `https://github.com/pelletier/go-toml/tree/v2.2.0` | `26844e4b53c5adec04e557fd7dfef281cc0205a7d355626b1c68b778b99e9e7b` |
 | github.com/ugorji/go/codec | v1.2.12 | MIT | `https://github.com/ugorji/go/tree/codec/v1.2.12` | `c8a84b926246b4ac76e3810722858b0f83bdea8378de49911dccbefd70b0692e` |
-| golang.org/x/crypto | v0.45.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/crypto/+/v0.45.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
-| golang.org/x/net | v0.47.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/net/+/v0.47.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
-| golang.org/x/sys | v0.44.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/sys/+/v0.44.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
-| golang.org/x/text | v0.31.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/text/+/v0.31.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/crypto | v0.53.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/crypto/+/v0.53.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/net | v0.56.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/net/+/v0.56.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/sys | v0.46.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/sys/+/v0.46.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/text | v0.39.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/text/+/v0.39.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
 | google.golang.org/protobuf | v1.33.0 | BSD-3-Clause | `https://github.com/protocolbuffers/protobuf-go/tree/v1.33.0` | `4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20` |
 | gopkg.in/yaml.v3 | v3.0.1 | MIT AND Apache-2.0 | `https://github.com/go-yaml/yaml/tree/v3.0.1` | `d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b` |
 
@@ -112,8 +112,8 @@ helper components.
 |---|---|---|---|---|
 | filippo.io/age | v1.3.1 | BSD-3-Clause | `https://github.com/FiloSottile/age/tree/v1.3.1` | `c5d65279d02955c0fc2294ae417c3add650d228f4f5c82bd6d531fc26c89cd96` |
 | filippo.io/hpke | v0.4.0 | BSD-3-Clause | `https://github.com/FiloSottile/hpke/tree/v0.4.0` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
-| golang.org/x/crypto | v0.45.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/crypto/+/v0.45.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
-| golang.org/x/sys | v0.44.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/sys/+/v0.44.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/crypto | v0.53.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/crypto/+/v0.53.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/sys | v0.46.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/sys/+/v0.46.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
 
 This inventory records a local compiled dependency query; `cmd/backupartifact`
 is not yet part of the controlled formal release-artifact boundary. Exact
@@ -170,9 +170,9 @@ test-input disposition remain part of the unclosed module/test graph audit.
 
 ## Go Standard Library
 
-Application binaries include the Go 1.26.5 standard library. Its complete
+Application binaries include the Go 1.26.7 standard library. Its complete
 BSD-3-Clause license and patent grant are packaged in
-`LICENSE-GO-1.26.5.md`.
+`LICENSE-GO-1.26.7.md`.
 
 - License SHA-256: `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad`
 - Patent grant SHA-256: `96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc`
@@ -231,7 +231,7 @@ are included so the build boundary is explicit.
 
 | Component | Fixed identity | Scope | License/disposition |
 |---|---|---|---|
-| Go builder | `golang:1.26.5-bookworm@sha256:5ab8e9af080c5f58dab00dd8055ea9309ec54c47722681b5ee8d0a3602f85316` | Docker build input | Go license is packaged; Linux CGO compiler/linker/header and builder utility package closure plus candidate provenance remain open |
+| Go builder | `golang:1.26.7-bookworm@sha256:02f9f70beba7aa222cc739ab3935d1d948b80d154159ae00e885811d11d443bf` | Docker build input | Go license is packaged; Linux CGO compiler/linker/header and builder utility package closure plus candidate provenance remain open |
 | Debian dynamic runtime | `debian:bookworm-slim@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e` (`linux/amd64`) | Final image runtime | Fixed 88-package closure and source/license index are recorded; candidate ELF/SBOM and legal review remain open |
 | Operator-supplied MySQL CA | Absolute file named by `GFP_MYSQL_CA_FILE` | Deployment-only trust input | Dedicated CA is not shipped in the image and must not fall back to a system public CA pool |
 | Oracle MySQL service | `mysql@sha256:8dbcf531a03aade657e181b9cf2f1d1803ce621a1d55610cb44cb531ab7d7db6` | MVP deployment and isolated proof | MySQL Community Server GPL distribution is selected as a separately deployed service, not included in the application image; exact image SBOM, corresponding source and distribution obligations remain open |
@@ -242,7 +242,7 @@ are included so the build boundary is explicit.
 | Gitleaks | v8.18.4, Linux archive SHA-256 `ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d` | CI-only scanner | MIT; scanner is not shipped in the application |
 | GitHub-hosted runner and Actions runtime | `ubuntu-24.04`, `windows-2025`, `macos-15` mutable aliases | CI execution environment | Exact image build ID, Actions runner/Node runtime, Git, shell, host Go, native compiler/SDK, evidence utilities, software manifest, licenses, and source availability are not fixed |
 | Docker client/server/runtime/build backend | Runner-provided and not fixed | Container build and verification | Client/server/runtime versions, executable hashes, selected BuildKit or legacy backend, and Dockerfile frontend identity are open |
-| Go platform toolchain artifacts | `go1.26.5` selected by setup-go; Docker-job host Go not fixed | Compiler/runtime and CI verifier | Record Go source revision separately from every selected platform archive SHA-256 and pin or eliminate the host verifier Go |
+| Go platform toolchain artifacts | `go1.26.7` selected by setup-go; Docker-job host Go not fixed | Compiler/runtime and CI verifier | Record Go source revision separately from every selected platform archive SHA-256 and pin or eliminate the host verifier Go |
 | Go module proxy/checksum services and archives | `proxy.golang.org`, `sum.golang.org`, `go.mod`, and `go.sum` | Network build resolution | Candidate-bound clean-cache module archive identities/raw hashes and source/license mapping are open; `h1:` is not a raw 64-hex artifact SHA-256 |
 | Git and CI utility closure | Runner/builder-provided versions | Source binding and evidence tooling | Record executable path/version/hash and supplying package for Git, shells, curl, tar, coreutils, binutils, ldd, and other evidence-producing tools |
 
