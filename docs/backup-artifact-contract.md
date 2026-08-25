@@ -342,6 +342,21 @@ GFP_BACKUP_REFERENCE_CLAIM_RESPONSE_V1 = {
   "schema": "GFP_BACKUP_REFERENCE_CLAIM_RESPONSE_V1",
   "storage_revision": H64
 }
+
+GFP_BACKUP_REFERENCE_COMMIT_INTENT_V1 = {
+  "artifact_device": positive integer, "artifact_id": ID,
+  "artifact_inode": positive integer, "create_request_sha256": H64,
+  "policy_sha256": H64, "receipt_sha256": H64,
+  "schema": "GFP_BACKUP_REFERENCE_COMMIT_INTENT_V1",
+  "stage_id": ID, "storage_revision": H64
+}
+
+GFP_BACKUP_REFERENCE_CLAIM_RECORD_V1 = {
+  "claim": BASE64URL(CLAIM_REQUEST),
+  "readback_request": BASE64URL(READBACK_REQUEST),
+  "readback_response": BASE64URL(READBACK_RESPONSE),
+  "schema": "GFP_BACKUP_REFERENCE_CLAIM_RECORD_V1"
+}
 ```
 
 The backend computes the receipt from the ciphertext and canonical metadata it
@@ -352,33 +367,130 @@ is not a public backend operation. It is exposed only by the exact readback
 session and binds that session's response, receipt, registry, storage revision,
 selected recipient identity, and claim ID. A durable artifact claim is
 create-only. A retry with the same claim ID and durable artifact bindings is
-idempotent; a different claim ID returns replay rejection.
+idempotent; a different claim ID returns replay rejection. The durable claim
+record retains the exact original claim, readback request, and readback response
+as bounded canonical base64url members. An idempotent retry authenticates that
+original response binding rather than ignoring its session-specific hash.
 
 ## Linux Filesystem Adapter
 
-The adapter pins a verified root directory handle and performs member access
+The `GFP_BACKUP_REFERENCE_BACKEND_V2` adapter pins a verified root directory
+handle and performs member access
 relative to verified directory handles. It uses `openat2` resolution with
 no-symlink/no-magic-link constraints, `O_NOFOLLOW`, create-only files,
-`renameat2(RENAME_NOREPLACE)`, and directory `fsync`. It rejects an unavailable
-required syscall rather than falling back to weaker path handling.
+`O_TMPFILE`, create-only `linkat`, `renameat2(RENAME_NOREPLACE)`, and directory
+`fsync`. It rejects an unavailable required syscall rather than falling back to
+weaker path handling. An exclusive `flock` is acquired on the newly created root
+before initialization writes any member and covers the returned backend
+lifetime; an existing root uses the nonblocking form. A process-local operation
+lease covers each complete create or readback/claim session. A second backend
+instance or overlapping operation fails instead of crossing a sticky
+unknown-state transition.
 
-Backend directories, including separate artifact and claim staging
-directories, must be owned by the effective UID/GID, mode `0700`, and
+`flock` is advisory and coordinates only cooperating helper processes. The
+reference root MUST be owned and accessed by a dedicated trusted operator UID;
+the application, plugins, producer hooks, CI runners, interactive shells, other
+workloads, and writable bind mounts MUST NOT share that UID or write access to
+the root. A same-UID writer can ignore the lock and rewrite, unlink, or race any
+member, including replacing V2 configuration with V1 configuration. Compromise
+of that UID or root, same-UID noncooperation, and V2-to-V1 downgrade are outside
+the reference threat model and require permanent root quarantine. These limits
+do not change `production_capable=false`, `off_host=false`, or production
+`NO_GO`.
+
+Existing `GFP_BACKUP_REFERENCE_BACKEND_V1` roots remain readback/claim-only so
+previously stored legacy evidence is not stranded. They reject every new seal
+and do not gain V2 journal or production properties. Their historical raw claim
+record is accepted only on a V1 root; every V2 root requires the bound claim
+wrapper above.
+
+Backend directories, including separate artifact, commit-record, and legacy
+claim staging directories, must be owned by the effective UID/GID, mode `0700`, and
 have no POSIX ACL. Stored members must be regular files owned by the effective
 UID/GID, mode `0600`, have one hard link, and have no POSIX ACL. Ancestors must
 be root-owned or effective-identity-owned and not group/world writable, except
 for a root-owned sticky directory. The adapter rejects extra root or artifact
 members and refuses to open a backend with nonempty staging state.
 
-Artifact and claim publication are staging-to-final and create-only. A claim
-is fully written, synchronized, reread, and then atomically published with
-`RENAME_NOREPLACE`; an existing claim observer synchronizes both directories
-before returning, and a damaged existing final claim is tamper, not replay.
-Any non-success artifact rename result returns an unknown durable outcome,
-retains staging evidence, and cannot be removed by abort cleanup. Readback verifies the exact
-member set, canonical metadata, all hashes and sizes, detached signature,
-recipient decryption, payload hash/size, stable opened-file metadata, and the
-same metadata bytes again before a claim can be consumed.
+Artifact and commit-record publication are staging-to-final and create-only.
+Claim publication links a synchronized anonymous inode create-only into the
+final `claims` directory, so a crash before the link leaves no visible partial
+claim. The operation-state boundaries are:
+
+- Before the artifact publication rename, ordinary failure is returned only
+  after every staged member and directory is removed and the staging parent is
+  synchronized. If cleanup cannot be proven, the result is
+  `STAGING_UNKNOWN`.
+- From the first artifact publication rename attempt onward, or if a successful
+  commit returns a receipt that cannot be authenticated, the result is
+  `COMMIT_UNKNOWN` unless the complete success result is validated.
+- Claim create-only link or post-publication synchronization uncertainty returns
+  `CLAIM_UNKNOWN`. A pre-link anonymous claim disappears on close or crash and
+  has no published outcome.
+
+Unknown state is sticky for the open backend. The caller must close it and must
+not automatically delete staging evidence, retry, roll back, reuse the artifact
+ID, or re-seal. A later open synchronizes and revalidates empty staging before
+clearing an acknowledged cleanup failure; visible artifact or legacy claim
+staging remains unknown. Before publication, artifact abort returns success only
+after both the stage path and commit-intent path are proven absent and both
+parents are synchronized.
+
+Before artifact publication, a closed canonical commit-intent record is staged
+and synchronized in `.commit-staging`, then create-only renamed into the
+dedicated `commits` directory. The destination parent is synchronized before
+the source parent; both the final bytes and staged-path absence are revalidated.
+It binds the stage ID, artifact ID, exact staged directory device/inode, create
+request, expected policy, receipt, and storage revision. A crash before a
+complete staged intent can be recovered only by `reference reconcile-commit`,
+which reconstructs the exact record from the complete pinned artifact stage; a
+partial staged record is never accepted as evidence. Receipt validation by the
+sealing process does not resolve this intent: the backend remains
+`COMMIT_UNKNOWN`, and ordinary open refuses it.
+
+Only `reference reconcile-commit` may open that exact single attempt. It
+first performs a read-only unknown-state probe and validates the context,
+canonical policy, complete registry policy, signing key, selected recipient
+identity, and all CLI input files. Invalid input preserves any probed unknown
+classification and cannot publish an artifact, intent, or final proof. With
+valid input, reconciliation performs a complete independent signature, recipient decryption, V2 application
+canonical framing, payload hash/size, stable-member, exact-policy, receipt,
+directory-entry, and device/inode readback without plaintext output or claim. It
+then stages an identical final proof in `.commit-staging`, synchronizes it,
+publishes it to `commits` with `RENAME_NOREPLACE`, synchronizes the destination
+parent before the source parent, and revalidates the final proof and empty
+staging path. A partial staged intent or proof may be removed and rebuilt only
+by reconciliation for that exact attempt; a published intent or final proof is
+never replaced. Published intent and final proof are append-only and are not
+deleted automatically. An exact pair is clean restart evidence, and repeating
+reconciliation after response loss performs the full readback again and is
+idempotent. Malformed, multiple, mismatched, replaced, or unverifiable
+journal/artifact evidence remains fail-closed.
+V1 transport and legacy V1 application payloads retain their documented opaque
+payload semantics; the later guarded application generation profile must require
+Policy V2 and cannot treat a generic V1 reconciliation status as canonical
+application-framing evidence.
+
+Successful reconciliation emits one canonical JSON object with
+`claimed=false`, `production_capable=false`, `production_gate="NO_GO"`, the
+verified `artifact_id` and `identity_key_id`, and status
+`COMMIT_RECONCILED_CHECKED_NOT_CLAIMED`. A legacy Policy V1 application instead
+uses
+`LEGACY_APPLICATION_COMMIT_RECONCILED_CHECKED_NOT_CLAIMED_REFERENCE_READBACK_ONLY`.
+Failure to deliver the complete success object is `COMMIT_UNKNOWN`; no partial
+or failed output delivery is proof that the caller received the durable result.
+
+A claim is fully written and synchronized in an anonymous inode, then published
+with a create-only `linkat` into `claims`. The final directory is synchronized
+and the final bytes, inode identity, link count, and complete wrapper closure are
+revalidated before success. A crash or ordinary failure before the link leaves
+no visible staged record; an uncertain link or directory synchronization returns
+`CLAIM_UNKNOWN`, and reopen synchronizes and revalidates the final claim before
+an idempotent retry. A damaged existing final claim is tamper, not replay.
+Readback verifies the exact member set, canonical metadata, all hashes and
+sizes, detached signature, recipient decryption, payload hash/size, stable
+opened-file metadata, and the same metadata bytes again before a claim can be
+consumed.
 
 ## Remaining Production Blocks
 

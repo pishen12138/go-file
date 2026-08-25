@@ -25,23 +25,36 @@ type Backend interface {
 
 type CreateSession interface {
 	io.WriteCloser
+	// Commit returns ErrCommitUnknown from durable commit intent onward.
 	Commit(context.Context, []byte, []byte, []byte) ([]byte, error)
+	// FinalizeCommit reports whether the caller authenticated the receipt. A
+	// reference commit remains quarantined pending independent reconciliation.
+	FinalizeCommit(bool) error
+	// Abort returns nil only after staging absence is durably synchronized.
+	// A non-nil result is sticky and means staging outcome is unknown.
 	Abort() error
 }
 
 type Readback struct {
-	CreateRequest []byte
-	Policy        []byte
-	Envelope      []byte
-	Signature     []byte
-	Receipt       []byte
-	Response      []byte
-	Ciphertext    io.ReadCloser
-	claimOnce     func(context.Context, []byte) ([]byte, error)
-	finalizeRead  func() error
-	finalizeState *readbackFinalizeState
-	closeResource func() error
-	closeState    *readbackCloseState
+	CreateRequest    []byte
+	Policy           []byte
+	Envelope         []byte
+	Signature        []byte
+	Receipt          []byte
+	Response         []byte
+	Ciphertext       io.ReadCloser
+	claimOnce        func(context.Context, []byte) ([]byte, error)
+	finalizeRead     func() error
+	finalizeState    *readbackFinalizeState
+	closeResource    func() error
+	closeState       *readbackCloseState
+	markClaimUnknown func()
+}
+
+func (readback *Readback) claimOutcomeUnknown() {
+	if readback != nil && readback.markClaimUnknown != nil {
+		readback.markClaimUnknown()
+	}
 }
 
 type readbackFinalizeState struct {

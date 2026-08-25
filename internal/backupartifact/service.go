@@ -64,7 +64,7 @@ func ValidatePolicy(policyBytes, registryBytes []byte) error {
 	return err
 }
 
-func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io.Reader, signingKey *BackupSigningKey) (SealResult, error) {
+func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io.Reader, signingKey *BackupSigningKey) (result SealResult, resultErr error) {
 	if ctx == nil || payload == nil {
 		return SealResult{}, ErrInvalidRecord
 	}
@@ -104,17 +104,20 @@ func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io
 	if err != nil {
 		return SealResult{}, err
 	}
-	ready, err := decodeCreateReady(readyBytes)
-	if err != nil || ready.ArtifactID != policy.ArtifactID || ready.BackendID != capabilities.BackendID || ready.ProductionCapable != capabilities.ProductionCapable || ready.RequestSHA256 != HashCanonical(createRequestBytes) {
-		_ = session.Abort()
-		return SealResult{}, ErrArtifactTampered
-	}
-	committed := false
+	abortRequired := true
 	defer func() {
-		if !committed {
-			_ = session.Abort()
+		if !abortRequired {
+			return
+		}
+		if abortErr := session.Abort(); abortErr != nil {
+			result = SealResult{}
+			resultErr = errors.Join(ErrStagingUnknown, resultErr, abortErr)
 		}
 	}()
+	ready, err := decodeCreateReady(readyBytes)
+	if err != nil || ready.ArtifactID != policy.ArtifactID || ready.BackendID != capabilities.BackendID || ready.ProductionCapable != capabilities.ProductionCapable || ready.RequestSHA256 != HashCanonical(createRequestBytes) {
+		return SealResult{}, ErrArtifactTampered
+	}
 
 	ciphertextHash := sha256.New()
 	ciphertextCounter := &countingWriter{writer: io.MultiWriter(session, ciphertextHash)}
@@ -163,6 +166,9 @@ func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io
 	}
 	receiptBytes, err := session.Commit(ctx, policyBytes, envelopeBytes, signatureBytes)
 	if err != nil {
+		if errors.Is(err, ErrCommitUnknown) {
+			abortRequired = false
+		}
 		return SealResult{}, err
 	}
 	storedReceipt, err := decodeReceipt(receiptBytes)
@@ -171,9 +177,13 @@ func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io
 		storedReceipt.CreateRequestSHA256 != HashCanonical(createRequestBytes) || storedReceipt.EnvelopeSHA256 != HashCanonical(envelopeBytes) ||
 		storedReceipt.PolicySHA256 != HashCanonical(policyBytes) || storedReceipt.ProductionCapable != capabilities.ProductionCapable ||
 		storedReceipt.SignatureSHA256 != HashCanonical(signatureBytes) || storedReceipt.StorageRevision != hashParts(createRequestBytes, policyBytes, envelopeBytes, signatureBytes, []byte(envelope.CiphertextSHA256)) {
-		return SealResult{}, ErrArtifactTampered
+		abortRequired = false
+		return SealResult{}, errors.Join(ErrCommitUnknown, ErrArtifactTampered, session.FinalizeCommit(false))
 	}
-	committed = true
+	abortRequired = false
+	if err := session.FinalizeCommit(true); err != nil {
+		return SealResult{}, errors.Join(ErrCommitUnknown, err)
+	}
 	return SealResult{
 		ArtifactID: policy.ArtifactID, Envelope: envelopeBytes, ProductionCapable: capabilities.ProductionCapable,
 		Receipt: receiptBytes, Signature: signatureBytes,
@@ -297,6 +307,9 @@ func (service *Service) verify(ctx context.Context, expectedPolicy []byte, ident
 		return VerifyResult{}, ErrArtifactTampered
 	}
 	if err := readback.finishRead(); err != nil {
+		if errors.Is(err, ErrCommitUnknown) {
+			return VerifyResult{}, err
+		}
 		return VerifyResult{}, ErrArtifactTampered
 	}
 	if capabilities.BackendID != receipt.BackendID || capabilities.BackendKind != receipt.BackendKind || capabilities.ProductionCapable != receipt.ProductionCapable {
@@ -320,7 +333,8 @@ func (service *Service) verify(ctx context.Context, expectedPolicy []byte, ident
 		claimResponse, err := decodeClaimResponse(claimResponseBytes)
 		if err != nil || claimResponse.ArtifactID != policy.ArtifactID || claimResponse.BackendID != capabilities.BackendID || claimResponse.ClaimID != claimID ||
 			claimResponse.ProductionCapable != capabilities.ProductionCapable || claimResponse.RequestSHA256 != HashCanonical(claimBytes) || claimResponse.StorageRevision != receipt.StorageRevision {
-			return VerifyResult{}, ErrArtifactTampered
+			readback.claimOutcomeUnknown()
+			return VerifyResult{}, errors.Join(ErrClaimUnknown, ErrArtifactTampered)
 		}
 	}
 	return VerifyResult{ArtifactID: policy.ArtifactID, Claimed: claimed, IdentityKeyID: identity.keyID, ProductionCapable: receipt.ProductionCapable}, nil

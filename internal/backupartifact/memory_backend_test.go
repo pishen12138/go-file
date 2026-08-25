@@ -23,6 +23,7 @@ type memoryBackend struct {
 	artifact *memoryArtifact
 	staging  bool
 	claimed  bool
+	unknown  error
 }
 
 type memoryCreateSession struct {
@@ -50,6 +51,22 @@ type transformCiphertextBackend struct {
 	transform func(io.ReadCloser) io.ReadCloser
 }
 
+type forgedClaimResponseBackend struct {
+	*memoryBackend
+}
+
+type lifecycleBackend struct {
+	*memoryBackend
+	abortErr  error
+	commitErr error
+	aborts    int
+}
+
+type lifecycleSession struct {
+	CreateSession
+	backend *lifecycleBackend
+}
+
 type combinedReadCloser struct {
 	io.Reader
 	closer io.Closer
@@ -61,9 +78,14 @@ func newMemoryBackend() *memoryBackend {
 
 func (*memoryBackend) backupArtifactBackend() {}
 
-func (*memoryBackend) Capabilities(ctx context.Context) (BackendCapabilities, error) {
+func (backend *memoryBackend) Capabilities(ctx context.Context) (BackendCapabilities, error) {
 	if err := contextError(ctx); err != nil {
 		return BackendCapabilities{}, err
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if backend.unknown != nil {
+		return BackendCapabilities{}, backend.unknown
 	}
 	return BackendCapabilities{
 		BackendID: testBackendID, BackendKind: "reference-filesystem", CreateOnly: true,
@@ -81,6 +103,9 @@ func (backend *memoryBackend) BeginCreate(ctx context.Context, requestBytes []by
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
+	if backend.unknown != nil {
+		return nil, nil, backend.unknown
+	}
 	if backend.artifact != nil || backend.staging {
 		return nil, nil, ErrArtifactExists
 	}
@@ -114,9 +139,7 @@ func (session *memoryCreateSession) Close() error {
 func (session *memoryCreateSession) Abort() error {
 	session.backend.mu.Lock()
 	defer session.backend.mu.Unlock()
-	if session.backend.artifact == nil {
-		session.backend.staging = false
-	}
+	session.backend.staging = false
 	return nil
 }
 
@@ -163,6 +186,16 @@ func (session *memoryCreateSession) Commit(ctx context.Context, policyBytes, env
 	return receiptBytes, nil
 }
 
+func (session *memoryCreateSession) FinalizeCommit(valid bool) error {
+	if !valid {
+		session.backend.mu.Lock()
+		session.backend.unknown = ErrCommitUnknown
+		session.backend.mu.Unlock()
+		return ErrCommitUnknown
+	}
+	return nil
+}
+
 func (backend *memoryBackend) Readback(ctx context.Context, requestBytes []byte) (Readback, error) {
 	if err := contextError(ctx); err != nil {
 		return Readback{}, err
@@ -172,6 +205,10 @@ func (backend *memoryBackend) Readback(ctx context.Context, requestBytes []byte)
 		return Readback{}, ErrInvalidRecord
 	}
 	backend.mu.Lock()
+	if backend.unknown != nil {
+		backend.mu.Unlock()
+		return Readback{}, backend.unknown
+	}
 	if backend.artifact == nil {
 		backend.mu.Unlock()
 		return Readback{}, ErrArtifactNotFound
@@ -225,6 +262,11 @@ func (backend *memoryBackend) Readback(ctx context.Context, requestBytes []byte)
 		CreateRequest: artifact.createRequest, Policy: artifact.policy, Envelope: artifact.envelope, Signature: artifact.signature,
 		Receipt: artifact.receipt, Response: response, Ciphertext: io.NopCloser(bytes.NewReader(artifact.ciphertext)),
 		claimOnce: claimOnce, finalizeRead: func() error { return nil },
+		markClaimUnknown: func() {
+			backend.mu.Lock()
+			backend.unknown = ErrClaimUnknown
+			backend.mu.Unlock()
+		},
 	}
 	readback.initializeClose()
 	return readback, nil
@@ -285,6 +327,49 @@ func (backend *transformCiphertextBackend) Readback(ctx context.Context, request
 	return readback, nil
 }
 
+func (backend *forgedClaimResponseBackend) Readback(ctx context.Context, request []byte) (Readback, error) {
+	readback, err := backend.memoryBackend.Readback(ctx, request)
+	if err != nil {
+		return Readback{}, err
+	}
+	claim := readback.claimOnce
+	readback.claimOnce = func(ctx context.Context, request []byte) ([]byte, error) {
+		response, err := claim(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		return append(response, '\n'), nil
+	}
+	return readback, nil
+}
+
+func (backend *lifecycleBackend) BeginCreate(ctx context.Context, request []byte) (CreateSession, []byte, error) {
+	session, ready, err := backend.memoryBackend.BeginCreate(ctx, request)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &lifecycleSession{CreateSession: session, backend: backend}, ready, nil
+}
+
+func (session *lifecycleSession) Abort() error {
+	session.backend.aborts++
+	if session.backend.abortErr != nil {
+		return session.backend.abortErr
+	}
+	return session.CreateSession.Abort()
+}
+
+func (session *lifecycleSession) Commit(ctx context.Context, policy, envelope, signature []byte) ([]byte, error) {
+	if session.backend.commitErr != nil {
+		return nil, session.backend.commitErr
+	}
+	return session.CreateSession.Commit(ctx, policy, envelope, signature)
+}
+
+func (session *lifecycleSession) FinalizeCommit(valid bool) error {
+	return session.CreateSession.FinalizeCommit(valid)
+}
+
 func (reader *combinedReadCloser) Close() error {
 	return reader.closer.Close()
 }
@@ -293,4 +378,7 @@ var _ Backend = (*memoryBackend)(nil)
 var _ Backend = (*forgedReceiptBackend)(nil)
 var _ Backend = (*suffixBackend)(nil)
 var _ Backend = (*transformCiphertextBackend)(nil)
+var _ Backend = (*forgedClaimResponseBackend)(nil)
+var _ Backend = (*lifecycleBackend)(nil)
 var _ CreateSession = (*memoryCreateSession)(nil)
+var _ CreateSession = (*lifecycleSession)(nil)

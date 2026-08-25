@@ -402,8 +402,70 @@ func TestSealRejectsBackendForgedReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Seal(context.Background(), fixture.policy, bytes.NewReader(payload), fixture.signingKey); !errors.Is(err, ErrArtifactTampered) {
-		t.Fatalf("forged receipt error = %v", err)
+	if _, err := service.Seal(context.Background(), fixture.policy, bytes.NewReader(payload), fixture.signingKey); !errors.Is(err, ErrCommitUnknown) || !errors.Is(err, ErrArtifactTampered) {
+		t.Fatalf("forged receipt commit error = %v", err)
+	}
+	if _, err := fixture.backend.Capabilities(context.Background()); !errors.Is(err, ErrCommitUnknown) {
+		t.Fatalf("forged receipt did not quarantine backend: %v", err)
+	}
+}
+
+func TestClaimRejectsForgedResponseAndQuarantinesBackend(t *testing.T) {
+	payload := []byte("claim-response-bound")
+	fixture := newFixture(t, payload, 1)
+	baseService, err := NewService(fixture.backend, fixture.registryBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := baseService.Seal(context.Background(), fixture.policy, bytes.NewReader(payload), fixture.signingKey); err != nil {
+		t.Fatal(err)
+	}
+	backend := &forgedClaimResponseBackend{memoryBackend: fixture.backend}
+	service, err := NewService(backend, fixture.registryBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.VerifyAndClaim(context.Background(), fixture.policy, fixture.identity, testClaimID); !errors.Is(err, ErrClaimUnknown) || !errors.Is(err, ErrArtifactTampered) {
+		t.Fatalf("forged claim response error = %v", err)
+	}
+	if _, err := backend.Capabilities(context.Background()); !errors.Is(err, ErrClaimUnknown) {
+		t.Fatalf("forged claim response did not quarantine backend: %v", err)
+	}
+}
+
+func TestSealPromotesFailedAbortToStagingUnknown(t *testing.T) {
+	payload := []byte("staging-unknown")
+	fixture := newFixture(t, payload, 1)
+	injected := errors.New("injected abort failure")
+	backend := &lifecycleBackend{memoryBackend: fixture.backend, abortErr: injected}
+	service, err := NewService(backend, fixture.registryBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Seal(context.Background(), fixture.policy, bytes.NewReader([]byte("wrong")), fixture.signingKey)
+	if !errors.Is(err, ErrStagingUnknown) || !errors.Is(err, ErrArtifactTampered) || !errors.Is(err, injected) {
+		t.Fatalf("failed abort error = %v", err)
+	}
+	if backend.aborts != 1 || !backend.staging {
+		t.Fatalf("abort count = %d, staging = %t", backend.aborts, backend.staging)
+	}
+}
+
+func TestSealDoesNotAbortCommitUnknown(t *testing.T) {
+	payload := []byte("commit-unknown")
+	fixture := newFixture(t, payload, 1)
+	injected := errors.New("injected commit acknowledgement loss")
+	backend := &lifecycleBackend{memoryBackend: fixture.backend, commitErr: errors.Join(ErrCommitUnknown, injected)}
+	service, err := NewService(backend, fixture.registryBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Seal(context.Background(), fixture.policy, bytes.NewReader(payload), fixture.signingKey)
+	if !errors.Is(err, ErrCommitUnknown) || !errors.Is(err, injected) {
+		t.Fatalf("commit unknown error = %v", err)
+	}
+	if backend.aborts != 0 || !backend.staging {
+		t.Fatalf("abort count = %d, staging evidence = %t", backend.aborts, backend.staging)
 	}
 }
 

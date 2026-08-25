@@ -14,6 +14,14 @@ func OpenReferenceBackend(string) (*ReferenceBackend, error) {
 	return nil, ErrUnsupportedPlatform
 }
 
+func ProbeReferenceBackendUnknown(string) error {
+	return ErrUnsupportedPlatform
+}
+
+func ReconcileReferenceCommit(context.Context, string, []byte, []byte, *X25519Identity) (VerifyResult, error) {
+	return VerifyResult{}, ErrUnsupportedPlatform
+}
+
 func (*ReferenceBackend) Close() error {
 	return ErrUnsupportedPlatform
 }

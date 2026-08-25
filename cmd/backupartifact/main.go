@@ -22,8 +22,9 @@ const helpText = `Usage:
   backupartifact policy validate --policy ABS --registry ABS
   backupartifact reference init --root ABS --backend-id H32
   backupartifact reference seal --root ABS --policy ABS --registry ABS --signing-key-file ABS
-  backupartifact reference check --root ABS --policy ABS --registry ABS --identity-file ABS
-  backupartifact reference verify --root ABS --policy ABS --registry ABS --identity-file ABS --claim-id H32
+	backupartifact reference check --root ABS --policy ABS --registry ABS --identity-file ABS
+	backupartifact reference verify --root ABS --policy ABS --registry ABS --identity-file ABS --claim-id H32
+	backupartifact reference reconcile-commit --root ABS --policy ABS --registry ABS --identity-file ABS
 
 The Linux-only reference filesystem backend is production_capable=false. Seal reads the
 plaintext payload only from standard input and never provides plaintext output.
@@ -127,6 +128,8 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer) error {
 		return check(arguments[2:], stdout, false)
 	case "reference verify":
 		return check(arguments[2:], stdout, true)
+	case "reference reconcile-commit":
+		return reconcileCommit(arguments[2:], stdout)
 	default:
 		return backupartifact.ErrInvalidRecord
 	}
@@ -257,6 +260,59 @@ func check(arguments []string, stdout io.Writer, claim bool) error {
 	return writeResult(stdout, output)
 }
 
+func reconcileCommit(arguments []string, stdout io.Writer) error {
+	var preflightErr error
+	if root, ok := uniqueCanonicalRoot(arguments); ok {
+		preflightErr = backupartifact.ProbeReferenceBackendUnknown(root)
+		if preflightErr != nil && !errors.Is(preflightErr, backupartifact.ErrStagingUnknown) && !errors.Is(preflightErr, backupartifact.ErrCommitUnknown) && !errors.Is(preflightErr, backupartifact.ErrClaimUnknown) {
+			return preflightErr
+		}
+	}
+	flags, err := parseFlags(arguments, "root", "policy", "registry", "identity-file")
+	if err != nil {
+		return errors.Join(preflightErr, err)
+	}
+	policy, registry, err := readPolicyRegistry(flags)
+	if err != nil {
+		return errors.Join(preflightErr, err)
+	}
+	identityBytes, err := readSecret(flags.values["identity-file"], 256)
+	if err != nil {
+		return errors.Join(preflightErr, err)
+	}
+	identity, err := backupartifact.ParseX25519Identity(identityBytes)
+	if err != nil {
+		return errors.Join(preflightErr, err)
+	}
+	verified, err := backupartifact.ReconcileReferenceCommit(context.Background(), flags.values["root"], policy, registry, identity)
+	if err != nil {
+		return errors.Join(preflightErr, err)
+	}
+	policyRecord, _ := backupartifact.DecodePolicy(policy)
+	status := legacyApplicationStatus(policyRecord, "COMMIT_RECONCILED_CHECKED_NOT_CLAIMED")
+	output := result{
+		ArtifactID: verified.ArtifactID, IdentityKeyID: verified.IdentityKeyID,
+		ProductionCapable: false, ProductionGate: "NO_GO", Status: status,
+	}
+	return writeDurableResult(stdout, output, backupartifact.ErrCommitUnknown)
+}
+
+func uniqueCanonicalRoot(arguments []string) (string, bool) {
+	rootIndex := -1
+	for index, argument := range arguments {
+		if argument == "--root" {
+			if rootIndex != -1 {
+				return "", false
+			}
+			rootIndex = index
+		}
+	}
+	if rootIndex < 0 || rootIndex%2 != 0 || rootIndex+1 >= len(arguments) || strings.HasPrefix(arguments[rootIndex+1], "--") || !canonicalAbsolutePath(arguments[rootIndex+1]) {
+		return "", false
+	}
+	return arguments[rootIndex+1], true
+}
+
 func legacyApplicationStatus(policy backupartifact.Policy, status string) string {
 	if policy.Schema == backupartifact.PolicySchemaV1 && policy.ArtifactKind == backupartifact.ArtifactKindApplication {
 		return "LEGACY_APPLICATION_" + status + "_REFERENCE_READBACK_ONLY"
@@ -354,19 +410,31 @@ func writeResult(output io.Writer, value result) error {
 	if err != nil {
 		return err
 	}
-	_, err = output.Write(data)
-	return err
+	written, err := output.Write(data)
+	if err != nil {
+		return err
+	}
+	if written != len(data) {
+		return io.ErrShortWrite
+	}
+	return nil
 }
 
 func writeDurableResult(output io.Writer, value result, unknown error) error {
 	if err := writeResult(output, value); err != nil {
-		return fmt.Errorf("%w: result delivery failed: %v", unknown, err)
+		return errors.Join(unknown, fmt.Errorf("result delivery failed: %w", err))
 	}
 	return nil
 }
 
 func redactedError(err error) string {
 	switch {
+	case errors.Is(err, backupartifact.ErrCommitUnknown):
+		return "backupartifact: artifact commit outcome is unknown"
+	case errors.Is(err, backupartifact.ErrStagingUnknown):
+		return "backupartifact: artifact staging cleanup outcome is unknown"
+	case errors.Is(err, backupartifact.ErrClaimUnknown):
+		return "backupartifact: artifact claim outcome is unknown"
 	case errors.Is(err, backupartifact.ErrReplay):
 		return "backupartifact: replay rejected"
 	case errors.Is(err, backupartifact.ErrArtifactExists):
@@ -379,8 +447,6 @@ func redactedError(err error) string {
 		return "backupartifact: unsafe file path"
 	case errors.Is(err, backupartifact.ErrKeyRevoked), errors.Is(err, backupartifact.ErrKeyNotActive), errors.Is(err, backupartifact.ErrKeyPurpose), errors.Is(err, backupartifact.ErrInvalidKey):
 		return "backupartifact: key policy rejected"
-	case errors.Is(err, backupartifact.ErrCommitUnknown), errors.Is(err, backupartifact.ErrClaimUnknown):
-		return "backupartifact: durable operation outcome is unknown"
 	case errors.Is(err, backupartifact.ErrUnsupportedPlatform):
 		return "backupartifact: operation is unsupported on this platform"
 	default:

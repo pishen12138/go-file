@@ -100,6 +100,9 @@ func TestLegacyApplicationStatusCannotBeConfusedWithV2Evidence(t *testing.T) {
 	if got, want := legacyApplicationStatus(legacy, "VERIFIED_CLAIMED"), "LEGACY_APPLICATION_VERIFIED_CLAIMED_REFERENCE_READBACK_ONLY"; got != want {
 		t.Fatalf("legacy claim status = %q, want %q", got, want)
 	}
+	if got, want := legacyApplicationStatus(legacy, "COMMIT_RECONCILED_CHECKED_NOT_CLAIMED"), "LEGACY_APPLICATION_COMMIT_RECONCILED_CHECKED_NOT_CLAIMED_REFERENCE_READBACK_ONLY"; got != want {
+		t.Fatalf("legacy reconcile status = %q, want %q", got, want)
+	}
 	if got := legacyApplicationStatus(v2, "POLICY_VALID"); got != "POLICY_VALID" {
 		t.Fatalf("V2 policy status = %q", got)
 	}
@@ -110,9 +113,39 @@ func TestLegacyApplicationStatusCannotBeConfusedWithV2Evidence(t *testing.T) {
 
 func TestDurableResultDeliveryFailureIsUnknown(t *testing.T) {
 	for _, unknown := range []error{backupartifact.ErrCommitUnknown, backupartifact.ErrClaimUnknown} {
-		err := writeDurableResult(failingWriter{}, result{ProductionGate: "NO_GO", Status: "DURABLE"}, unknown)
-		if !errors.Is(err, unknown) {
-			t.Fatalf("delivery error = %v, want %v", err, unknown)
+		for _, writer := range []io.Writer{failingWriter{}, shortWriter{}} {
+			err := writeDurableResult(writer, result{ProductionGate: "NO_GO", Status: "DURABLE"}, unknown)
+			if !errors.Is(err, unknown) {
+				t.Fatalf("delivery error = %v, want %v", err, unknown)
+			}
+			if _, short := writer.(shortWriter); short && !errors.Is(err, io.ErrShortWrite) {
+				t.Fatalf("short delivery error = %v, want io.ErrShortWrite", err)
+			}
+		}
+	}
+}
+
+func TestWriteResultRejectsSilentShortWrite(t *testing.T) {
+	if err := writeResult(shortWriter{}, result{ProductionGate: "NO_GO", Status: "DURABLE"}); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short write error = %v, want io.ErrShortWrite", err)
+	}
+}
+
+func TestUnknownStateErrorsAreDistinctAndDominant(t *testing.T) {
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{err: errors.Join(backupartifact.ErrArtifactTampered, backupartifact.ErrStagingUnknown), want: "backupartifact: artifact staging cleanup outcome is unknown"},
+		{err: errors.Join(backupartifact.ErrArtifactTampered, backupartifact.ErrCommitUnknown), want: "backupartifact: artifact commit outcome is unknown"},
+		{err: errors.Join(backupartifact.ErrArtifactTampered, backupartifact.ErrClaimUnknown), want: "backupartifact: artifact claim outcome is unknown"},
+		{err: errors.Join(backupartifact.ErrStagingUnknown, backupartifact.ErrCommitUnknown), want: "backupartifact: artifact commit outcome is unknown"},
+		{err: errors.Join(backupartifact.ErrClaimUnknown, backupartifact.ErrStagingUnknown), want: "backupartifact: artifact staging cleanup outcome is unknown"},
+		{err: errors.Join(backupartifact.ErrClaimUnknown, backupartifact.ErrStagingUnknown, backupartifact.ErrCommitUnknown), want: "backupartifact: artifact commit outcome is unknown"},
+	}
+	for _, test := range tests {
+		if got := redactedError(test.err); got != test.want {
+			t.Fatalf("redacted error = %q, want %q", got, test.want)
 		}
 	}
 }
@@ -121,4 +154,10 @@ type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) {
 	return 0, io.ErrClosedPipe
+}
+
+type shortWriter struct{}
+
+func (shortWriter) Write(data []byte) (int, error) {
+	return len(data) - 1, nil
 }
