@@ -1068,8 +1068,24 @@ func TestMultiHostOriginUsesCurrentAuthority(t *testing.T) {
 func TestHTTPFullCookiesHeaderAndHTTPSIsolation(t *testing.T) {
 	expires := time.Now().Add(time.Hour)
 	denialReason := ""
+	createShareCalls := 0
 	authentication := &fakeAuth{begin: func(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error) {
 		return authn.SessionCredentials{Credential: "http-preauth", ExpiresAt: expires, CSRFToken: "http-csrf", Session: authn.SessionPrincipal{AbsoluteExpiresAt: expires}}, nil
+	}, login: func(_ context.Context, request authn.LoginRequest) (authn.SessionCredentials, error) {
+		if request.PreAuthCookie != "http-preauth" || request.PreAuthCSRF != "http-csrf" || request.Binding.Origin != "http://app.example" {
+			t.Fatalf("HTTP login request = %#v", request)
+		}
+		return authn.SessionCredentials{Credential: "http-session", ExpiresAt: expires, CSRFToken: "http-session-csrf", Session: authn.SessionPrincipal{UserID: 1, Username: "admin", Role: authn.RoleAdmin, AbsoluteExpiresAt: expires}}, nil
+	}, authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+		return authn.SessionPrincipal{Actor: authn.Actor{}}, nil
+	}, verifyCSRF: func(_ context.Context, _ authn.Actor, token string) error {
+		if token != "http-session-csrf" {
+			return authn.ErrCSRF
+		}
+		return nil
+	}, createShare: func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error) {
+		createShareCalls++
+		return authn.ShareCredentials{Token: "gfs_v1_http_share", Metadata: authn.Share{ID: 9, ResourceID: 7}}, nil
 	}, recordDenial: func(_ context.Context, request authn.AuthenticationDenialRequest) error {
 		denialReason = request.Reason
 		return nil
@@ -1083,7 +1099,6 @@ func TestHTTPFullCookiesHeaderAndHTTPSIsolation(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "http://app.example/auth/login/begin", nil)
 	r.RemoteAddr = "192.0.2.10:1234"
 	r.Header.Set("Origin", "http://app.example")
-	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	result := serve(handler, r)
 	if result.Code != http.StatusCreated || result.Header().Get("X-GFP-Insecure-Transport") != "true" || result.Header().Get("Strict-Transport-Security") != "" {
 		t.Fatalf("HTTP begin = %d insecure=%q HSTS=%q begin=%d session=%d denial=%q body=%s", result.Code, result.Header().Get("X-GFP-Insecure-Transport"), result.Header().Get("Strict-Transport-Security"), authentication.beginCalls, authentication.sessionCalls, denialReason, result.Body.String())
@@ -1091,6 +1106,70 @@ func TestHTTPFullCookiesHeaderAndHTTPSIsolation(t *testing.T) {
 	cookies := result.Result().Cookies()
 	if len(cookies) != 2 || cookies[0].Name != authn.InsecureHTTPSessionCookieName || cookies[1].Name != insecureCSRFCookieName || cookies[0].Secure || cookies[1].Secure || !cookies[0].HttpOnly || cookies[1].HttpOnly {
 		t.Fatalf("HTTP cookies = %#v", cookies)
+	}
+	login := httptest.NewRequest(http.MethodPost, "http://app.example/auth/login", strings.NewReader(`{"username":"admin","password":"password"}`))
+	login.RemoteAddr = "192.0.2.10:1234"
+	login.Header.Set("Content-Type", "application/json")
+	login.Header.Set("Origin", "http://app.example")
+	login.Header.Set("X-CSRF-Token", "http-csrf")
+	login.AddCookie(cookies[0])
+	login.AddCookie(cookies[1])
+	loginResult := serve(handler, login)
+	if loginResult.Code != http.StatusOK || authentication.loginCalls != 1 {
+		t.Fatalf("HTTP browser login = %d calls=%d body=%s", loginResult.Code, authentication.loginCalls, loginResult.Body.String())
+	}
+	loginCookies := loginResult.Result().Cookies()
+	if len(loginCookies) != 2 || loginCookies[0].Name != authn.InsecureHTTPSessionCookieName || loginCookies[0].Value != "http-session" || loginCookies[1].Name != insecureCSRFCookieName || loginCookies[1].Value != "http-session-csrf" {
+		t.Fatalf("HTTP login cookies = %#v", loginCookies)
+	}
+	createShare := httptest.NewRequest(http.MethodPost, "http://app.example/resources/7/shares", strings.NewReader(`{}`))
+	createShare.RemoteAddr = "192.0.2.10:1234"
+	createShare.Header.Set("Content-Type", "application/json")
+	createShare.Header.Set("Origin", "http://app.example")
+	createShare.Header.Set("X-CSRF-Token", "http-session-csrf")
+	createShare.AddCookie(loginCookies[0])
+	createShare.AddCookie(loginCookies[1])
+	if created := serve(handler, createShare); created.Code != http.StatusCreated || !strings.Contains(created.Body.String(), `"share_url":"http://app.example/s/gfs_v1_http_share"`) {
+		t.Fatalf("HTTP state change = %d body=%s", created.Code, created.Body.String())
+	}
+	for _, test := range []struct {
+		name       string
+		headers    []string
+		csrfCookie string
+	}{
+		{name: "missing header", csrfCookie: "http-session-csrf"},
+		{name: "missing cookie", headers: []string{"http-session-csrf"}},
+		{name: "mismatched header and cookie", headers: []string{"different"}, csrfCookie: "http-session-csrf"},
+		{name: "duplicate header", headers: []string{"http-session-csrf", "http-session-csrf"}, csrfCookie: "http-session-csrf"},
+		{name: "cryptographically invalid", headers: []string{"invalid"}, csrfCookie: "invalid"},
+	} {
+		t.Run("HTTP CSRF "+test.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "http://app.example/resources/7/shares", strings.NewReader(`{}`))
+			r.RemoteAddr = "192.0.2.10:1234"
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Origin", "http://app.example")
+			for _, value := range test.headers {
+				r.Header.Add("X-CSRF-Token", value)
+			}
+			r.AddCookie(loginCookies[0])
+			if test.csrfCookie != "" {
+				r.AddCookie(&http.Cookie{Name: insecureCSRFCookieName, Value: test.csrfCookie})
+			}
+			if rejected := serve(handler, r); rejected.Code != http.StatusForbidden {
+				t.Fatalf("HTTP invalid CSRF status = %d body=%s", rejected.Code, rejected.Body.String())
+			}
+		})
+	}
+	if createShareCalls != 1 {
+		t.Fatalf("HTTP create Share calls = %d, want 1", createShareCalls)
+	}
+
+	crossSite := httptest.NewRequest(http.MethodPost, "http://app.example/auth/login/begin", nil)
+	crossSite.RemoteAddr = "192.0.2.10:1234"
+	crossSite.Header.Set("Origin", "http://app.example")
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	if rejected := serve(handler, crossSite); rejected.Code != http.StatusForbidden {
+		t.Fatalf("HTTP cross-site Fetch Metadata status = %d", rejected.Code)
 	}
 
 	ui := httptest.NewRequest(http.MethodGet, "http://app.example/", nil)

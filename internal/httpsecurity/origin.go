@@ -63,7 +63,12 @@ func ValidateRequestOrigin(r *http.Request, authority RequestAuthority) error {
 		return ErrOrigin
 	}
 	fetchSite, present, err := singleStrictHeader(r.Header, "Sec-Fetch-Site")
-	if err != nil || !present || fetchSite != "same-origin" {
+	if err != nil || present && fetchSite != "same-origin" {
+		return ErrFetchSite
+	}
+	// Browsers omit Fetch Metadata for untrustworthy HTTP origins. Exact Origin
+	// and CSRF validation remain mandatory for those requests.
+	if !present && authority.Scheme != "http" {
 		return ErrFetchSite
 	}
 	return nil

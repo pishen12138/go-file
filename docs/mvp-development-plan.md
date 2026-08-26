@@ -67,7 +67,7 @@ go run -tags=mysql84integration ./internal/liveproof/cmd/mysql84evidence
 ## 阶段 4：功能与安全 E2E
 
 - Fresh bootstrap：空安装要求一次性 secret，首个管理员创建成功一次；并发或重复 bootstrap 失败；安装后带 bootstrap secret 重启失败。
-- 认证：登录轮换 Session，Session cookie/CSRF/Origin/Sec-Fetch-Site 负向用例通过；密码、角色、状态和全局失效按预期撤销凭据。
+- 认证：登录轮换 Session，Session cookie/CSRF/Origin 负向用例通过；HTTPS 严格要求 `Sec-Fetch-Site: same-origin`，非可信 HTTP origin 允许浏览器完全省略 Fetch Metadata 但拒绝任何存在且非 `same-origin` 的值；密码、角色、状态和全局失效按预期撤销凭据。
 - 上传：用空文件、随机二进制、NUL/非 UTF-8、HTML/JavaScript 标记和接近上限文件验证任意字节路径；错误长度、超限、并发和中断不留下可访问 Resource。
 - Resource：至少两个普通用户和一个管理员验证分页列表、元数据、完整下载、逻辑删除、对象存在性隐藏和管理员覆盖。
 - 下载：普通 Resource 与 Share 都固定 `application/octet-stream`、`attachment`、`nosniff`、`no-store`、CSP、`no-referrer`；正文 SHA-256 相同；任何 `Range` 返回 `400`。

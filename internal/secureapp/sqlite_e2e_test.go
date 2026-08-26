@@ -429,7 +429,7 @@ func TestSQLiteDirectDualCookiesAndSessionsAreSchemeBound(t *testing.T) {
 	bootstrapSQLiteIntegration(t, stack)
 
 	httpBegin := integrationRequestForOrigin(http.MethodPost, "/auth/login/begin", nil, httpOrigin)
-	addIntegrationBrowserHeadersForOrigin(httpBegin, httpOrigin)
+	httpBegin.Header.Set("Origin", httpOrigin)
 	httpBeginResult := serve(stack.handler, httpBegin)
 	requireIntegrationStatus(t, "HTTP begin login", httpBeginResult, http.StatusCreated)
 	if httpBeginResult.Header().Get("X-GFP-Insecure-Transport") != "true" || httpBeginResult.Header().Get("Strict-Transport-Security") != "" {
@@ -451,7 +451,7 @@ func TestSQLiteDirectDualCookiesAndSessionsAreSchemeBound(t *testing.T) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}{Username: sqliteIntegrationUser, Password: sqliteIntegrationPassword}, httpOrigin)
-	addIntegrationBrowserHeadersForOrigin(httpLogin, httpOrigin)
+	httpLogin.Header.Set("Origin", httpOrigin)
 	httpLogin.AddCookie(&httpPreAuth)
 	httpLogin.AddCookie(&httpPreAuthCSRF)
 	httpLogin.Header.Set("X-CSRF-Token", httpPreAuthToken)

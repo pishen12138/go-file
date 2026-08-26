@@ -60,16 +60,43 @@ func TestHostPolicyAnyStillParsesStrictlyAndAllowlistMisdirects(t *testing.T) {
 	}
 }
 
-func TestValidateRequestOriginUsesCurrentAuthority(t *testing.T) {
-	r := httptest.NewRequest(http.MethodPost, "https://second.example/action", nil)
-	r.Header.Set("Origin", "https://first.example")
-	r.Header.Set("Sec-Fetch-Site", "same-origin")
-	authority := RequestAuthority{Scheme: "https", Authority: "second.example", Origin: "https://second.example"}
-	if err := ValidateRequestOrigin(r, authority); !errors.Is(err, ErrOrigin) {
-		t.Fatalf("mismatched Origin error = %v", err)
+func TestValidateRequestOriginUsesCurrentAuthorityAndTransport(t *testing.T) {
+	tests := []struct {
+		name      string
+		scheme    string
+		origin    string
+		fetchSite []string
+		wantErr   error
+	}{
+		{name: "HTTPS complete", scheme: "https", origin: "https://second.example", fetchSite: []string{"same-origin"}},
+		{name: "HTTPS missing fetch", scheme: "https", origin: "https://second.example", wantErr: ErrFetchSite},
+		{name: "HTTP complete", scheme: "http", origin: "http://second.example", fetchSite: []string{"same-origin"}},
+		{name: "HTTP browser omits fetch", scheme: "http", origin: "http://second.example"},
+		{name: "HTTP wrong origin", scheme: "http", origin: "http://first.example", wantErr: ErrOrigin},
+		{name: "HTTP missing origin", scheme: "http", wantErr: ErrOrigin},
+		{name: "HTTP empty fetch", scheme: "http", origin: "http://second.example", fetchSite: []string{""}, wantErr: ErrFetchSite},
+		{name: "HTTP cross site", scheme: "http", origin: "http://second.example", fetchSite: []string{"cross-site"}, wantErr: ErrFetchSite},
+		{name: "HTTP same site", scheme: "http", origin: "http://second.example", fetchSite: []string{"same-site"}, wantErr: ErrFetchSite},
+		{name: "HTTP none", scheme: "http", origin: "http://second.example", fetchSite: []string{"none"}, wantErr: ErrFetchSite},
+		{name: "HTTP duplicate fetch", scheme: "http", origin: "http://second.example", fetchSite: []string{"same-origin", "same-origin"}, wantErr: ErrFetchSite},
 	}
-	r.Header.Set("Origin", authority.Origin)
-	if err := ValidateRequestOrigin(r, authority); err != nil {
-		t.Fatalf("matched Origin error = %v", err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			authority := RequestAuthority{Scheme: test.scheme, Authority: "second.example", Origin: test.scheme + "://second.example"}
+			r := httptest.NewRequest(http.MethodPost, authority.Origin+"/action", nil)
+			if test.origin != "" {
+				r.Header.Set("Origin", test.origin)
+			}
+			for _, value := range test.fetchSite {
+				r.Header.Add("Sec-Fetch-Site", value)
+			}
+			err := ValidateRequestOrigin(r, authority)
+			if test.wantErr == nil && err != nil {
+				t.Fatalf("ValidateRequestOrigin() error = %v", err)
+			}
+			if test.wantErr != nil && !errors.Is(err, test.wantErr) {
+				t.Fatalf("ValidateRequestOrigin() error = %v, want %v", err, test.wantErr)
+			}
+		})
 	}
 }

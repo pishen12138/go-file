@@ -269,6 +269,17 @@ Production `direct-http` and an enabled production `direct-dual` HTTP endpoint
 must use `allowlist`, and the approval record must bind the corresponding exact
 canonical public authority.
 
+Browsers do not send Fetch Metadata from an untrustworthy plain-HTTP origin.
+State-changing HTTP requests therefore still require the exact current
+`Origin` but may omit `Sec-Fetch-Site` completely. Password login and every
+state change using an existing Session also retain CSRF validation; bootstrap
+uses its one-time secret, while login begin only issues origin-bound
+preauthentication credentials. If `Sec-Fetch-Site` is present on HTTP, it must
+be the single exact value `same-origin`. HTTPS always requires the header and
+the same exact value. This compatibility rule does not weaken Host allowlisting,
+scheme-bound cookies, Origin validation, or applicable CSRF validation, and it
+does not make cleartext transport production-eligible.
+
 ## SQLite quickstart
 
 Quickstart is a local evaluation path, not the managed MySQL deployment. It has
