@@ -20,8 +20,9 @@ rollback operations.
 - The helper artifact is not included in the application container image.
 - The filesystem adapter is Linux-only and always reports
   `production_capable=false` and `off_host=false`.
-- The filesystem adapter is not connected to `deploy/scripts/Backup.sh`, any
-  restore script, the application runtime, or a production storage service.
+- The filesystem adapter is connected only to the guarded `Backup.sh
+  --reference-test` profile. It is not connected to any restore script, the
+  application runtime, or a production storage service.
 - A successful reference-backend result leaves the production gate at
   `NO_GO`.
 
@@ -284,9 +285,27 @@ stream SHA-256 is
 Unknown, duplicate, missing, out-of-order, oversized, truncated, trailing, or
 noncanonical chunk/member frames are rejected. The framing producer remains an
 internal implementation detail; there is no general encode-to-file,
-decrypt-to-stdout, or member extraction API. Deterministic MySQL/tar member
-production, the guarded reference generation profile, and `Backup.sh` wiring
-remain separate work and do not become production-capable through this framing.
+decrypt-to-stdout, or member extraction API. The guarded `Backup.sh
+--reference-test` profile regenerates all eight deterministic members twice
+through exact private FIFOs. The first pass writes only the closed Policy V2;
+the second pass frames directly into encryption and must match the first-pass
+digest and size before commit. Both the CLI flag and the process-only
+`GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY=1` gate are mandatory. Generic policy
+creation and stdin sealing reject application artifacts so this path cannot be
+replaced with a persisted plaintext payload. This profile remains reference-only
+and does not become production-capable through canonical framing.
+The application-volume helper uses Docker's `none` log driver so its tar stream
+is not copied into daemon container logs. Source-closure hashes and the continuous
+database lock are revalidated after measurement, after seal, and before lock
+release; a known closure mismatch is therefore rejected before reconciliation.
+Before stopping the application, `reference validate-backend` performs a
+read-only unknown-state probe and a complete backend open under the dedicated
+identity; any unknown, busy, damaged, or unsafe backend fails the profile.
+The continuous MySQL session disables automatic reconnect, records its exact
+connection ID at lock acquisition, and requires every named-lock owner proof to
+equal that ID. The app-data container is synchronously created before its
+bounded producer session and is then only started/attached, eliminating a late
+daemon-side create after producer cancellation.
 
 ## Reference Backend Protocol
 
@@ -495,7 +514,9 @@ consumed.
 ## Remaining Production Blocks
 
 This implementation does not provide a production-capable immutable off-host
-backend, independent trusted-control deployment, canonical application payload
-producer, unpublished restore acceptance profile/client, or restore and
-publication state-machine integration. The fixed production `NO-GO` messages
-in the deployment scripts remain in force.
+backend, independent production trusted-control deployment, production member
+profile, unpublished restore acceptance profile/client, or restore and
+publication state-machine integration. The guarded deterministic producer is
+only a reference test path with `off_host=false`, `production_capable=false`,
+and `production_gate=NO_GO`. The fixed production `NO-GO` messages in the
+deployment scripts remain in force.

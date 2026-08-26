@@ -482,11 +482,11 @@ force-recreate the app and rerun readiness so the new keypair is loaded.
 
 ### Production backup is blocked
 
-`Backup.sh` exits before backup work unless the explicit unencrypted test-only
-gate is enabled. There is currently no implemented recipient-encryption
-workflow and no detached signature stored and verified outside the backup set.
-Checksums inside a backup set provide neither authenticity nor protection from
-an attacker who can replace the whole set.
+`Backup.sh` exits before backup work unless an explicit test-only profile is
+selected. There is no production-capable off-host backend or production trusted
+control workflow. The default path remains the legacy unencrypted test set;
+checksums inside that set provide neither authenticity nor protection from an
+attacker who can replace the whole set.
 
 The test-only gate `GFP_ALLOW_UNENCRYPTED_BACKUP_TEST_ONLY=1` must never be used
 for production data. A generated test set is classified exactly as:
@@ -502,6 +502,62 @@ file, deployment tree, image identities, and bind-file digests. Treat every
 member as a high-impact secret. Administrator-owned direct TLS files and the
 external proxy identity are not included and require separate authenticated,
 encrypted escrow.
+
+The isolated `--reference-test` profile requires both the literal CLI flag and
+the process-only `GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY=1` gate. It keeps the app
+stopped and the backup/renewal locks held while it regenerates all eight
+canonical members twice. Pass one streams only into framing/hash measurement and
+creates Policy V2. Pass two streams freshly generated members directly into age
+encryption; any payload digest/size difference aborts before commit. It creates
+no plaintext SQL, tar, environment, manifest, or complete payload file. The
+reference commit is immediately reconciled through independent encrypted
+readback before the app restarts.
+
+Reference inputs are process environment values, not deployment `.env` names:
+
+```text
+GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY=1
+GFP_REFERENCE_BACKUPARTIFACT=/absolute/formal/backupartifact
+GFP_REFERENCE_BACKEND_ROOT=/absolute/existing/reference-root
+GFP_REFERENCE_KEY_REGISTRY=/absolute/registry.json
+GFP_REFERENCE_SIGNING_KEY_FILE=/absolute/signing.seed
+GFP_REFERENCE_IDENTITY_FILE=/absolute/recipient.identity
+GFP_REFERENCE_POLICY_FILE=/absolute/private-policy-dir/<artifact-id>.json
+GFP_REFERENCE_ARTIFACT_ID=<32 lowercase hex>
+GFP_REFERENCE_POLICY_ID=<32 lowercase hex>
+GFP_REFERENCE_BACKUP_POINT_ID=<32 lowercase hex>
+GFP_REFERENCE_CANDIDATE_SHA256=<64 lowercase hex>
+GFP_REFERENCE_RECIPIENT_KEY_IDS=<comma-separated active age key IDs>
+GFP_REFERENCE_SIGNING_KEY_ID=<active Ed25519 backup-signing key ID>
+GFP_REFERENCE_UID=<gfp-backup-reference non-login account numeric UID>
+GFP_REFERENCE_GID=<that account's primary numeric GID>
+```
+
+The dedicated local account name is exactly `gfp-backup-reference`. The backend
+root and policy directory must be disjoint dedicated-identity-owned
+mode `0700` directories. Registry, signing seed, and readback identity must be
+dedicated-identity-owned mode `0400` single-link files. The helper runs under
+that dedicated non-login identity; the app-data producer disables Docker
+logging, and root-only Docker producers write only to
+dedicated-identity private pass directories below the root-owned non-listable
+`/run/go-file-platform-reference`. The profile result always
+states `off_host=false`, `production_capable=false`, and
+`production_gate=NO_GO`; it is reference test evidence, never a production
+backup or release authorization.
+
+The dedicated UID must have no process before the profile starts. The script
+revalidates the complete secrets, MySQL TLS, deployment, environment, and bind
+source closure while the application is stopped and the continuous database
+lock is held. Do not run another job under that account or mutate operator
+assets during the profile.
+If bounded cleanup cannot prove the uniquely named helper container absent, the
+script leaves the app stopped and closes the frontend instead of restoring
+writes under unknown helper state.
+The app-data container is synchronously created with a bounded command before
+its producer session starts; streaming uses only `docker start --attach`, so a
+cancelled producer cannot leave a late daemon-side create request. The MySQL
+session disables reconnect and every lock proof compares the named-lock owner
+to the exact acquisition `CONNECTION_ID()`.
 
 Schema v6 requires exactly 37 keys in `images.txt`:
 

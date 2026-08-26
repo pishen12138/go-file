@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+set +m
 
 export LC_ALL=C
 umask 077
+unset BASH_ENV ENV CDPATH GLOBIGNORE
 
 fail() {
     printf '%s\n' "$1" >&2
@@ -10,13 +12,30 @@ fail() {
 }
 
 [[ ${EUID} -eq 0 ]] || fail 'run Backup.sh as root'
-[[ $# -le 1 ]] || fail 'usage: Backup.sh [environment-file]'
+reference_test=0
+if [[ ${1:-} == --reference-test ]]; then
+    reference_test=1
+    shift
+fi
+[[ $# -le 1 ]] || fail 'usage: Backup.sh [--reference-test] [environment-file]'
 (( BASH_VERSINFO[0] >= 4 )) || fail 'Backup.sh requires Bash 4 or newer'
-[[ ${GFP_ALLOW_UNENCRYPTED_BACKUP_TEST_ONLY:-} == 1 ]] ||
-    fail 'NO-GO: production backup generation requires an implemented encrypted-recipient and detached-signature workflow'
+if [[ $reference_test -eq 1 ]]; then
+    (( BASH_VERSINFO[0] > 5 || ( BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1 ) )) ||
+        fail '--reference-test requires Bash 5.1 or newer'
+    [[ ${GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY:-} == 1 ]] ||
+        fail 'NO-GO: --reference-test requires GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY=1'
+else
+    [[ ${GFP_ALLOW_UNENCRYPTED_BACKUP_TEST_ONLY:-} == 1 ]] ||
+        fail 'NO-GO: production backup generation requires an implemented encrypted-recipient and detached-signature workflow'
+fi
 for utility in bash docker flock realpath stat find grep sed awk tar sha256sum sync install date mv chmod chown cp cmp sort dirname basename rm rmdir sleep wc python3; do
     command -v "$utility" >/dev/null 2>&1 || fail "required utility is unavailable: $utility"
 done
+if [[ $reference_test -eq 1 ]]; then
+    for utility in mkfifo cat setpriv getent kill test timeout setsid; do
+        command -v "$utility" >/dev/null 2>&1 || fail "required reference utility is unavailable: $utility"
+    done
+fi
 [[ $(stat --version 2>/dev/null) == *'GNU coreutils'* ]] || fail 'GNU coreutils are required'
 [[ $(tar --version 2>/dev/null) == *'GNU tar'* ]] || fail 'GNU tar is required'
 [[ $(flock --version 2>/dev/null) == flock\ from\ util-linux* ]] || fail 'util-linux flock is required'
@@ -263,6 +282,528 @@ archive_volume() {
     mv -- "$2.partial" "$2"
 }
 
+reference_process_value() {
+    local name=$1 value
+    [[ -v $name ]] || fail "$name must be set in the process environment for --reference-test"
+    value=${!name}
+    [[ -n $value && $value != *$'\n'* && $value != *$'\r'* ]] || fail "$name is invalid"
+    printf '%s' "$value"
+}
+
+reference_uid_is_active() {
+    local status name real effective saved filesystem
+    for status in /proc/[0-9]*/status; do
+        [[ -r $status ]] || continue
+        while read -r name real effective saved filesystem _; do
+            if [[ $name == Uid: && ( $real == "$GFP_REFERENCE_UID" || $effective == "$GFP_REFERENCE_UID" ||
+                $saved == "$GFP_REFERENCE_UID" || $filesystem == "$GFP_REFERENCE_UID" ) ]]; then
+                return 0
+            fi
+        done < "$status"
+    done
+    return 1
+}
+
+reference_tar() {
+    local root=$1
+    shift
+    tar --format=posix --sort=name --numeric-owner \
+        --pax-option='exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime' \
+        "$@" -C "$root" -cf - .
+}
+
+reference_mysql_sql() {
+    docker exec "$mysql_container" mysqldump --defaults-extra-file=/run/secrets/mysql_health.cnf \
+        --single-transaction --routines --triggers --events --hex-blob --set-gtid-purged=OFF \
+        --skip-comments --order-by-primary gfp
+}
+
+reference_app_data() {
+    docker start --attach "$reference_helper_container"
+}
+
+reference_create_app_data_container() {
+    local container_id existing
+    existing=$(timeout --signal=KILL 30 "$docker_binary" --host unix:///var/run/docker.sock ps -aq \
+        --filter "name=^/${reference_helper_container}$") || {
+        reference_cleanup_failed=1
+        return 1
+    }
+    [[ -z $existing ]] || return 1
+    container_id=$(timeout --signal=TERM --kill-after=5s 30 "$docker_binary" --host unix:///var/run/docker.sock create \
+        --rm --log-driver none --network none --read-only --user 0:0 --cap-drop ALL --cap-add DAC_READ_SEARCH \
+        --name "$reference_helper_container" \
+        --security-opt no-new-privileges --mount "type=volume,src=$app_volume,dst=/source,readonly,volume-nocopy" \
+        --entrypoint /bin/tar "$helper_image" --format=posix --sort=name --numeric-owner --xattrs --xattrs-include='user.*' \
+        --pax-option='exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime' -C /source -cf - .) || {
+        reference_cleanup_failed=1
+        return 1
+    }
+    [[ $container_id =~ ^[0-9a-f]{64}$ ]] || {
+        reference_cleanup_failed=1
+        return 1
+    }
+}
+
+reference_secrets() {
+    reference_tar "$SECRETS_DIR"
+}
+
+reference_mysql_tls() {
+    reference_tar "$MYSQL_TLS_DIR" --exclude='./private/renewal.lock'
+}
+
+reference_deploy_config() {
+    local arguments=()
+    [[ -z $environment_relative ]] || arguments+=(--exclude="./$environment_relative")
+    reference_tar "$deploy_dir" "${arguments[@]}"
+}
+
+reference_environment() {
+    cat -- "$environment_file"
+}
+
+reference_images() {
+    printf '%s\n' 'manifest_version=6'
+    printf 'deployment_tree_digest=%s\n' "$deployment_digest"
+    printf 'app_container_id=%s\n' "$app_container"
+    printf 'app_image_ref=%s\n' "$APP_IMAGE"
+    printf 'app_image_id=%s\n' "$app_image_id"
+    printf 'app_was_running=true\n'
+    printf 'app_config_hash=%s\n' "$app_config_hash"
+    printf 'app_data_init_config_hash=%s\n' "$init_config_hash"
+    printf 'app_data_volume=%s\n' "$app_volume"
+    printf 'mysql_container_id=%s\n' "$mysql_container"
+    printf 'mysql_image_ref=%s\n' "$mysql_image"
+    printf 'mysql_image_id=%s\n' "$mysql_image_id"
+    printf 'mysql_was_running=true\n'
+    printf 'mysql_config_hash=%s\n' "$mysql_config_hash"
+    printf 'data_helper_image_ref=%s\n' "$helper_image"
+    printf 'data_helper_image_id=%s\n' "$helper_image_id"
+    printf 'transport_mode=%s\n' "$GFP_TRANSPORT_MODE"
+    printf 'transport_host_policy=%s\n' "$GFP_HOST_POLICY"
+    printf 'transport_allowed_hosts=%s\n' "$transport_allowed_hosts"
+    printf 'transport_http_access=%s\n' "$GFP_HTTP_ACCESS"
+    printf 'transport_http_acknowledged=%s\n' "$transport_http_acknowledged"
+    printf 'transport_probe_host=%s\n' "$GFP_PROBE_HOST"
+    printf 'transport_endpoint_count=%s\n' "$transport_endpoint_count"
+    printf 'transport_primary_kind=%s\n' "$transport_primary_kind"
+    printf 'transport_primary_listen_addr=%s\n' "$transport_primary_listen_addr"
+    printf 'transport_primary_publish_bind=%s\n' "$transport_primary_publish_bind"
+    printf 'transport_primary_publish_port=%s\n' "$transport_primary_publish_port"
+    printf 'transport_secondary_kind=%s\n' "$transport_secondary_kind"
+    printf 'transport_secondary_listen_addr=%s\n' "$transport_secondary_listen_addr"
+    printf 'transport_secondary_publish_bind=%s\n' "$transport_secondary_publish_bind"
+    printf 'transport_secondary_publish_port=%s\n' "$transport_secondary_publish_port"
+    printf 'transport_readiness_kind=%s\n' "$transport_readiness_kind"
+    printf 'transport_http_listener_restore_policy=%s\n' "$transport_http_listener_restore_policy"
+    printf 'transport_trusted_proxy_cidrs=%s\n' "$transport_proxy_contract"
+    printf 'edge_identity=external-unmanaged\n'
+    printf 'backup_confidentiality=recipient-encrypted-reference-test-only\n'
+    printf 'backup_authenticity=detached-signature-reference-test-only\n'
+}
+
+reference_bind_files() {
+    [[ -n ${reference_bind_manifest:-} ]] || return 1
+    printf '%s\n' "$reference_bind_manifest"
+}
+
+reference_current_bind_files() {
+    local key
+    for key in "${!bind_digests[@]}"; do
+        printf '%s sha256:%s\n' "$key" "${bind_digests[$key]}"
+    done | sort
+}
+
+reference_database_lock() {
+    local marker
+    reference_database_lock_name=gfp-reference-${GFP_REFERENCE_ARTIFACT_ID}
+    coproc GFP_REFERENCE_DATABASE_LOCK {
+        docker exec -i "$mysql_container" mysql --defaults-extra-file=/run/secrets/mysql_health.cnf \
+            --batch --skip-column-names --raw --unbuffered --skip-reconnect
+    }
+    reference_database_lock_pid=$GFP_REFERENCE_DATABASE_LOCK_PID
+    reference_database_lock_input=${GFP_REFERENCE_DATABASE_LOCK[1]}
+    reference_database_lock_output=${GFP_REFERENCE_DATABASE_LOCK[0]}
+    printf "FLUSH TABLES WITH READ LOCK; SELECT IF(GET_LOCK('%s', 0) = 1, CONCAT('GFP_REFERENCE_DATABASE_LOCKED:', CONNECTION_ID()), 'GFP_REFERENCE_DATABASE_LOCK_FAILED');\n" \
+        "$reference_database_lock_name" >&"$reference_database_lock_input"
+    if ! IFS= read -r -t 30 marker <&"$reference_database_lock_output" || [[ ! $marker =~ ^GFP_REFERENCE_DATABASE_LOCKED:([1-9][0-9]*)$ ]]; then
+        reference_database_unlock 0
+        fail 'could not acquire the continuous reference database read lock'
+    fi
+    reference_database_connection_id=${BASH_REMATCH[1]}
+}
+
+reference_database_lock_is_held() {
+    local state
+    [[ -n ${reference_database_connection_id:-} ]] || return 1
+    state=$(timeout --signal=KILL 30 "$docker_binary" --host unix:///var/run/docker.sock exec "$mysql_container" \
+        mysql --defaults-extra-file=/run/secrets/mysql_health.cnf \
+        --batch --skip-column-names --raw --skip-reconnect --execute="SELECT COALESCE(CAST(IS_USED_LOCK('$reference_database_lock_name') AS CHAR), 'UNLOCKED');") || return 1
+    [[ $state == "$reference_database_connection_id" ]]
+}
+
+reference_database_lock_is_released() {
+    local state
+    state=$(timeout --signal=KILL 30 "$docker_binary" --host unix:///var/run/docker.sock exec "$mysql_container" \
+        mysql --defaults-extra-file=/run/secrets/mysql_health.cnf \
+        --batch --skip-column-names --raw --skip-reconnect --execute="SELECT COALESCE(CAST(IS_USED_LOCK('$reference_database_lock_name') AS CHAR), 'UNLOCKED');") || return 1
+    [[ $state == UNLOCKED ]]
+}
+
+reference_database_unlock() {
+    local require_held=${1:-1} status=0 pid terminate=0
+    [[ -n ${reference_database_lock_pid:-} ]] || return 0
+    pid=$reference_database_lock_pid
+    if [[ $require_held -eq 1 ]]; then
+        reference_database_lock_is_held || status=1
+    fi
+    if [[ -n ${reference_database_lock_input:-} ]]; then
+        printf "UNLOCK TABLES; DO RELEASE_LOCK('%s');\nquit\n" "$reference_database_lock_name" >&"$reference_database_lock_input" 2>/dev/null || status=1
+        exec {reference_database_lock_input}>&-
+        reference_database_lock_input=
+    else
+        status=1
+        terminate=1
+    fi
+    set +e
+    reference_wait_child "$pid" "$terminate"
+    [[ $? -eq 0 ]] || status=1
+    set -e
+    [[ -z ${reference_database_lock_output:-} ]] || exec {reference_database_lock_output}<&-
+    reference_database_lock_output=
+    if [[ $reference_child_wait_completed -eq 1 ]] && reference_database_lock_is_released; then
+        reference_database_lock_pid=
+        reference_database_connection_id=
+    else
+        reference_database_cleanup_failed=1
+        status=1
+    fi
+    [[ $status -eq 0 ]]
+}
+
+reference_close_fifo_descriptors() {
+    exec 18>&- 19>&- 20>&- 21>&- 22>&- 23>&- 24>&- 25>&- 26>&- 27>&-
+}
+
+reference_wait_child() {
+    local pid=$1 terminate=${2:-0} group=${3:-} attempt state status group_failed=0
+    reference_child_wait_completed=0
+    [[ $terminate -eq 0 ]] || reference_signal_child "$pid" TERM "$group"
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        reference_child_state state "$pid"
+        if [[ -z $state || $state == Z ]]; then
+            reference_child_wait_completed=1
+            if [[ -n $group ]] && reference_process_group_has_live_member "$group" "$pid"; then
+                reference_cleanup_failed=1
+                reference_stop_process_group "$group" "$pid" || true
+                group_failed=1
+            fi
+            wait "$pid" 2>/dev/null
+            status=$?
+            [[ $group_failed -eq 0 ]] || return 1
+            return "$status"
+        fi
+        sleep 0.1
+    done
+    reference_signal_child "$pid" KILL "$group"
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        reference_child_state state "$pid"
+        if [[ -z $state || $state == Z ]]; then
+            reference_child_wait_completed=1
+            if [[ -n $group ]] && reference_process_group_has_live_member "$group" "$pid"; then
+                reference_cleanup_failed=1
+                reference_stop_process_group "$group" "$pid" || true
+            fi
+            wait "$pid" 2>/dev/null || true
+            return 1
+        fi
+        sleep 0.1
+    done
+    reference_cleanup_failed=1
+    [[ -z $group ]] || reference_stop_process_group "$group" "$pid"
+    return 1
+}
+
+reference_stop_process_group() {
+    local group=$1 leader=$2 attempt
+    kill -TERM -- "-$group" 2>/dev/null || true
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        reference_process_group_has_live_member "$group" "$leader" || return 0
+        sleep 0.1
+    done
+    kill -KILL -- "-$group" 2>/dev/null || true
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        reference_process_group_has_live_member "$group" "$leader" || return 0
+        sleep 0.1
+    done
+    reference_cleanup_failed=1
+    return 1
+}
+
+reference_process_group_has_live_member() {
+    local group=$1 leader=$2 stat pid rest state parent process_group
+    for stat in /proc/[0-9]*/stat; do
+        [[ -r $stat ]] || continue
+        pid=${stat#/proc/}
+        pid=${pid%/stat}
+        [[ $pid != "$leader" ]] || continue
+        rest=$(sed -n 's/^.*) //p' "$stat" 2>/dev/null || true)
+        [[ -n $rest ]] || continue
+        read -r state parent process_group _ <<< "$rest"
+        if [[ $process_group == "$group" && $state != Z ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+reference_child_state() {
+    local result=$1 pid=$2 name value detected= parent=
+    if [[ -r /proc/$pid/status ]]; then
+        while read -r name value _; do
+            [[ $name != State: ]] || detected=$value
+            [[ $name != PPid: ]] || parent=$value
+        done < "/proc/$pid/status"
+    fi
+    [[ $parent == "$$" ]] || detected=
+    printf -v "$result" '%s' "$detected"
+}
+
+reference_signal_child() {
+    local pid=$1 signal=$2 group=${3:-} state
+    reference_child_state state "$pid"
+    if [[ -n $state ]]; then
+        if [[ -n $group ]]; then
+            kill -"$signal" -- "-$group" 2>/dev/null || true
+        elif [[ $state != Z ]]; then
+            kill -"$signal" "$pid" 2>/dev/null || true
+        fi
+    fi
+}
+
+reference_forget_database_lock() {
+    [[ -z ${reference_database_lock_input:-} ]] || exec {reference_database_lock_input}>&-
+    [[ -z ${reference_database_lock_output:-} ]] || exec {reference_database_lock_output}<&-
+    reference_database_lock_input=
+    reference_database_lock_output=
+    reference_database_lock_pid=
+    if reference_database_lock_is_released; then
+        reference_database_connection_id=
+        return 0
+    fi
+    reference_database_cleanup_failed=1
+    return 1
+}
+
+reference_remove_fifo_directory() {
+    local directory=${1:-}
+    [[ -n $directory && $directory == /run/go-file-platform-reference/* ]] || return 0
+    rm -f -- "$directory/.ready" "$directory/.start" \
+        "$directory/mysql.sql" "$directory/app-data.tar" "$directory/secrets.tar" "$directory/mysql-tls.tar" \
+        "$directory/deploy-config.tar" "$directory/environment.env" "$directory/images.txt" "$directory/bind-files.txt"
+    rmdir -- "$directory" 2>/dev/null || true
+}
+
+reference_remove_helper_container() {
+    local container=${reference_helper_container:-} remaining
+    [[ -n $container ]] || return 0
+    remaining=$(timeout --signal=KILL 30 "$docker_binary" --host unix:///var/run/docker.sock ps -aq --filter "name=^/${container}$") || {
+        reference_cleanup_failed=1
+        return 1
+    }
+    if [[ -n $remaining ]] && ! timeout --signal=KILL 30 "$docker_binary" --host unix:///var/run/docker.sock rm -f "$container" >/dev/null 2>&1; then
+        reference_cleanup_failed=1
+        return 1
+    fi
+    remaining=$(timeout --signal=KILL 30 "$docker_binary" --host unix:///var/run/docker.sock ps -aq --filter "name=^/${container}$") || {
+        reference_cleanup_failed=1
+        return 1
+    }
+    if [[ -n $remaining ]]; then
+        reference_cleanup_failed=1
+        return 1
+    fi
+    reference_helper_container=
+}
+
+reference_cancel_pass() {
+    local pid=$1 directory=$2 consumer_running=${3:-1} producer=${reference_producer_pid:-} group=${reference_producer_group:-}
+    reference_cli_pid=
+    reference_fifo_dir=
+    reference_producer_pid=
+    reference_producer_group=
+    [[ $consumer_running -eq 0 ]] || reference_signal_child "$pid" TERM
+    reference_close_fifo_descriptors
+    [[ -z $producer ]] || reference_wait_child "$producer" 1 "$group" || true
+    [[ $consumer_running -eq 0 ]] || reference_wait_child "$pid" 0 || true
+    reference_remove_helper_container || true
+    reference_remove_fifo_directory "$directory"
+}
+
+reference_cancel_reconciliation() {
+    local pid=${reference_reconcile_pid:-}
+    reference_reconcile_pid=
+    [[ -z $pid ]] || reference_wait_child "$pid" 1 || true
+}
+
+reference_run_member() {
+    local pid=$1 directory=$2 fifo=$3 descriptor=$4 producer=$5 producer_pid finished= status
+    if [[ $fifo == app-data.tar ]] && ! reference_create_app_data_container; then
+        reference_cancel_pass "$pid" "$directory" 1
+        fail 'reference app-data helper container could not be created with known outcome'
+    fi
+    BASH_ENV=/dev/null ENV=/dev/null setsid --wait bash -ceu '
+        rest=$(sed -n "s/^.*) //p" "/proc/$$/stat")
+        read -r _ _ process_group session _ <<< "$rest"
+        [[ $process_group == "$$" && $session == "$$" ]]
+        "$1"
+    ' _ "$producer" > "$directory/$fifo" &
+    producer_pid=$!
+    reference_producer_pid=$producer_pid
+    reference_producer_group=$producer_pid
+    set +e
+    wait -n -p finished "$producer_pid" "$pid" "$reference_database_lock_pid"
+    status=$?
+    set -e
+    if [[ $finished != "$producer_pid" ]]; then
+        if [[ $finished == "$pid" ]]; then
+            reference_cli_pid=
+            reference_fifo_dir=
+        else
+            reference_forget_database_lock
+        fi
+        reference_producer_pid=
+        reference_producer_group=
+        reference_wait_child "$producer_pid" 1 "$producer_pid" || true
+        if [[ $finished == "$pid" ]]; then
+            reference_cancel_pass "$pid" "$directory" 0
+        else
+            reference_cancel_pass "$pid" "$directory" 1
+        fi
+        fail "reference payload consumer or database lock failed before producer completion: $fifo"
+    fi
+    reference_producer_pid=
+    reference_producer_group=
+    if [[ $status -ne 0 ]]; then
+        reference_cancel_pass "$pid" "$directory" 1
+        fail "reference payload producer failed: $fifo"
+    fi
+    if [[ $fifo == app-data.tar ]] && ! reference_remove_helper_container; then
+        reference_cancel_pass "$pid" "$directory" 1
+        fail 'reference app-data helper container absence could not be proven after producer completion'
+    fi
+    case $descriptor in
+    20) exec 20>&- ;; 21) exec 21>&- ;; 22) exec 22>&- ;; 23) exec 23>&- ;;
+    24) exec 24>&- ;; 25) exec 25>&- ;; 26) exec 26>&- ;; 27) exec 27>&- ;;
+    *) reference_cancel_pass "$pid" "$directory"; fail 'reference FIFO descriptor is invalid' ;;
+    esac
+}
+
+reference_run_pass() {
+    local pass=$1
+    shift
+    local directory=/run/go-file-platform-reference/${GFP_REFERENCE_ARTIFACT_ID}-${pass} pid ready status finished=
+    reference_helper_container=gfp-reference-${GFP_REFERENCE_ARTIFACT_ID}-${pass}-app-data
+    [[ ! -L /run/go-file-platform-reference ]] || fail 'reference FIFO root must not be a link'
+    if [[ ! -e /run/go-file-platform-reference ]]; then
+        install -d -o root -g root -m 0711 -- /run/go-file-platform-reference
+    fi
+    [[ $(stat -Lc '%u:%g:%a:%F' -- /run/go-file-platform-reference) == '0:0:711:directory' ]] ||
+        fail 'reference FIFO root is unsafe'
+    [[ ! -e $directory ]] || fail "reference FIFO directory already exists: $directory"
+    install -d -o "$GFP_REFERENCE_UID" -g "$GFP_REFERENCE_GID" -m 0700 -- "$directory"
+    for fifo in .ready .start mysql.sql app-data.tar secrets.tar mysql-tls.tar deploy-config.tar environment.env images.txt bind-files.txt; do
+        mkfifo -m 0600 -- "$directory/$fifo"
+        chown "$GFP_REFERENCE_UID:$GFP_REFERENCE_GID" -- "$directory/$fifo"
+    done
+    exec 18<>"$directory/.start"
+    exec 19<>"$directory/.ready"
+    setpriv --reuid="$GFP_REFERENCE_UID" --regid="$GFP_REFERENCE_GID" --clear-groups -- \
+        "$GFP_REFERENCE_BACKUPARTIFACT" "$@" --reference-test --fifo-dir "$directory" 18>&- 19>&- &
+    pid=$!
+    reference_cli_pid=$pid
+    reference_fifo_dir=$directory
+    if ! IFS= read -r -t 30 ready <&19 || [[ $ready != READY ]]; then
+        reference_cancel_pass "$pid" "$directory" 1
+        fail 'reference payload consumer did not become ready'
+    fi
+    exec 20>"$directory/mysql.sql"
+    exec 21>"$directory/app-data.tar"
+    exec 22>"$directory/secrets.tar"
+    exec 23>"$directory/mysql-tls.tar"
+    exec 24>"$directory/deploy-config.tar"
+    exec 25>"$directory/environment.env"
+    exec 26>"$directory/images.txt"
+    exec 27>"$directory/bind-files.txt"
+    printf 'START\n' >&18
+    exec 18>&- 19>&-
+    reference_run_member "$pid" "$directory" mysql.sql 20 reference_mysql_sql
+    reference_run_member "$pid" "$directory" app-data.tar 21 reference_app_data
+    reference_run_member "$pid" "$directory" secrets.tar 22 reference_secrets
+    reference_run_member "$pid" "$directory" mysql-tls.tar 23 reference_mysql_tls
+    reference_run_member "$pid" "$directory" deploy-config.tar 24 reference_deploy_config
+    reference_run_member "$pid" "$directory" environment.env 25 reference_environment
+    reference_run_member "$pid" "$directory" images.txt 26 reference_images
+    reference_run_member "$pid" "$directory" bind-files.txt 27 reference_bind_files
+    set +e
+    wait -n -p finished "$pid" "$reference_database_lock_pid"
+    status=$?
+    set -e
+    if [[ $finished != "$pid" ]]; then
+        reference_forget_database_lock
+        reference_cancel_pass "$pid" "$directory" 1
+        fail "reference database lock failed before $pass completion"
+    fi
+    reference_cli_pid=
+    reference_fifo_dir=
+    reference_helper_container=
+    reference_close_fifo_descriptors
+    reference_remove_fifo_directory "$directory"
+    printf '\n'
+    [[ $status -eq 0 ]] || fail "reference payload $pass failed"
+}
+
+reference_verify_source_closure() {
+    local expected_binds=$1 label=$2
+    reference_database_lock_is_held || fail "continuous reference database read lock was lost $label"
+    [[ $(file_digest "$environment_file" "environment file $label") == "$environment_digest" ]] ||
+        fail "environment changed $label"
+    [[ $(deployment_tree_digest "$deploy_dir" "$environment_relative") == "$deployment_digest" ]] ||
+        fail "deployment tree changed $label"
+    [[ $(deployment_tree_digest "$SECRETS_DIR") == "$reference_secrets_digest" ]] || fail "secrets changed $label"
+    [[ $(deployment_tree_digest "$MYSQL_TLS_DIR" private/renewal.lock) == "$reference_mysql_tls_digest" ]] ||
+        fail "MySQL TLS assets changed $label"
+    verify_all_binds
+    [[ $(reference_current_bind_files) == "$expected_binds" ]] || fail "bind sources changed $label"
+    reference_database_lock_is_held || fail "continuous reference database read lock was lost after source closure $label"
+}
+
+reference_reconcile() {
+    local pid finished= status
+    reference_database_lock_is_held || fail 'continuous reference database read lock was lost before reference reconciliation'
+    setpriv --reuid="$GFP_REFERENCE_UID" --regid="$GFP_REFERENCE_GID" --clear-groups -- \
+        "$GFP_REFERENCE_BACKUPARTIFACT" reference reconcile-commit \
+            --root "$GFP_REFERENCE_BACKEND_ROOT" \
+            --policy "$GFP_REFERENCE_POLICY_FILE" \
+            --registry "$GFP_REFERENCE_KEY_REGISTRY" \
+            --identity-file "$GFP_REFERENCE_IDENTITY_FILE" &
+    pid=$!
+    reference_reconcile_pid=$pid
+    set +e
+    wait -n -p finished "$pid" "$reference_database_lock_pid"
+    status=$?
+    set -e
+    if [[ $finished != "$pid" ]]; then
+        reference_forget_database_lock || true
+        reference_cancel_reconciliation
+        fail 'reference database lock failed during reconciliation'
+    fi
+    reference_reconcile_pid=
+    [[ $status -eq 0 ]] || fail 'reference reconciliation failed'
+    reference_database_lock_is_held || fail 'continuous reference database read lock was lost after reference reconciliation'
+}
+
 assert_secure_file "$environment_file" 'environment file' 1
 assert_secure_directory_path "$deploy_dir" 'deployment directory'
 python3 -I "$deploy_dir/scripts/Validate-Environment-Names.py" "$environment_file" >/dev/null ||
@@ -496,7 +1037,85 @@ trusted-proxy)
     fi
     ;;
 esac
-printf '%s\n' 'WARNING: creating an unencrypted, checksum-only test backup; this is not a production backup' >&2
+if [[ $reference_test -eq 1 ]]; then
+    for name in GFP_REFERENCE_BACKUPARTIFACT GFP_REFERENCE_BACKEND_ROOT GFP_REFERENCE_KEY_REGISTRY \
+        GFP_REFERENCE_SIGNING_KEY_FILE GFP_REFERENCE_IDENTITY_FILE GFP_REFERENCE_POLICY_FILE GFP_REFERENCE_ARTIFACT_ID \
+        GFP_REFERENCE_POLICY_ID GFP_REFERENCE_BACKUP_POINT_ID GFP_REFERENCE_CANDIDATE_SHA256 \
+        GFP_REFERENCE_RECIPIENT_KEY_IDS GFP_REFERENCE_SIGNING_KEY_ID GFP_REFERENCE_UID GFP_REFERENCE_GID; do
+        printf -v "$name" '%s' "$(reference_process_value "$name")"
+    done
+    export GFP_REFERENCE_BACKUPARTIFACT GFP_REFERENCE_BACKEND_ROOT GFP_REFERENCE_KEY_REGISTRY
+    export GFP_REFERENCE_SIGNING_KEY_FILE GFP_REFERENCE_IDENTITY_FILE GFP_REFERENCE_POLICY_FILE GFP_REFERENCE_ARTIFACT_ID
+    export GFP_REFERENCE_POLICY_ID GFP_REFERENCE_BACKUP_POINT_ID GFP_REFERENCE_CANDIDATE_SHA256
+    export GFP_REFERENCE_RECIPIENT_KEY_IDS GFP_REFERENCE_SIGNING_KEY_ID GFP_REFERENCE_UID GFP_REFERENCE_GID
+    [[ $GFP_REFERENCE_ARTIFACT_ID =~ ^[0-9a-f]{32}$ && $GFP_REFERENCE_POLICY_ID =~ ^[0-9a-f]{32}$ &&
+        $GFP_REFERENCE_BACKUP_POINT_ID =~ ^[0-9a-f]{32}$ && $GFP_REFERENCE_CANDIDATE_SHA256 =~ ^[0-9a-f]{64}$ ]] ||
+        fail 'reference artifact, policy, backup-point, or candidate identifier is invalid'
+    [[ $GFP_REFERENCE_SIGNING_KEY_ID =~ ^ed25519:[0-9a-f]{64}$ ]] || fail 'GFP_REFERENCE_SIGNING_KEY_ID is invalid'
+    [[ $GFP_REFERENCE_UID =~ ^[1-9][0-9]{0,9}$ && $GFP_REFERENCE_GID =~ ^[1-9][0-9]{0,9}$ ]] ||
+        fail 'GFP_REFERENCE_UID and GFP_REFERENCE_GID must be non-root decimal IDs'
+    reference_account=$(getent passwd "$GFP_REFERENCE_UID") || fail 'GFP_REFERENCE_UID does not identify a local account'
+    IFS=: read -r account_name _ account_uid account_gid _ _ account_shell <<< "$reference_account"
+    [[ $account_name == gfp-backup-reference && $account_uid == "$GFP_REFERENCE_UID" && $account_gid == "$GFP_REFERENCE_GID" &&
+        ( $account_shell == /usr/sbin/nologin || $account_shell == /bin/false ) ]] ||
+        fail 'reference account must be gfp-backup-reference with the requested primary group and a non-login shell'
+    reference_uid_is_active && fail 'reference account is already in use by another process'
+    reference_recipient_arguments=()
+    IFS=, read -r -a reference_recipient_ids <<< "$GFP_REFERENCE_RECIPIENT_KEY_IDS"
+    [[ ${#reference_recipient_ids[@]} -gt 0 ]] || fail 'GFP_REFERENCE_RECIPIENT_KEY_IDS is empty'
+    declare -A reference_seen_recipients=()
+    for key_id in "${reference_recipient_ids[@]}"; do
+        [[ $key_id =~ ^age-x25519:[0-9a-f]{64}$ && -z ${reference_seen_recipients[$key_id]+x} ]] ||
+            fail 'GFP_REFERENCE_RECIPIENT_KEY_IDS is invalid or contains a duplicate'
+        reference_seen_recipients[$key_id]=1
+        reference_recipient_arguments+=(--recipient-key-id "$key_id")
+    done
+    [[ $GFP_REFERENCE_BACKUPARTIFACT = /* && $GFP_REFERENCE_POLICY_FILE = /* ]] || fail 'reference helper and policy paths must be absolute'
+    [[ $(realpath -m -s -- "$GFP_REFERENCE_BACKUPARTIFACT") == "$GFP_REFERENCE_BACKUPARTIFACT" ]] || fail 'reference helper path is not canonical'
+    assert_secure_file "$GFP_REFERENCE_BACKUPARTIFACT" 'reference backup helper'
+    [[ -x $GFP_REFERENCE_BACKUPARTIFACT ]] || fail 'reference backup helper is not executable'
+    GFP_REFERENCE_BACKEND_ROOT=$(canonical_directory "$GFP_REFERENCE_BACKEND_ROOT" GFP_REFERENCE_BACKEND_ROOT)
+    GFP_REFERENCE_KEY_REGISTRY=$(realpath -e -- "$GFP_REFERENCE_KEY_REGISTRY") || fail 'reference key registry does not exist'
+    GFP_REFERENCE_SIGNING_KEY_FILE=$(realpath -e -- "$GFP_REFERENCE_SIGNING_KEY_FILE") || fail 'reference signing key does not exist'
+    GFP_REFERENCE_IDENTITY_FILE=$(realpath -e -- "$GFP_REFERENCE_IDENTITY_FILE") || fail 'reference identity does not exist'
+    [[ $(stat -Lc '%u:%g:%a:%h:%F' -- "$GFP_REFERENCE_KEY_REGISTRY") == "$GFP_REFERENCE_UID:$GFP_REFERENCE_GID:400:1:regular file" ]] ||
+        fail 'reference key registry must be owned by the dedicated identity with mode 0400 and one link'
+    [[ $(stat -Lc '%u:%g:%a:%h:%F' -- "$GFP_REFERENCE_SIGNING_KEY_FILE") == "$GFP_REFERENCE_UID:$GFP_REFERENCE_GID:400:1:regular file" ]] ||
+        fail 'reference signing key must be owned by the dedicated identity with mode 0400 and one link'
+    [[ $(stat -Lc '%u:%g:%a:%h:%F' -- "$GFP_REFERENCE_IDENTITY_FILE") == "$GFP_REFERENCE_UID:$GFP_REFERENCE_GID:400:1:regular file" ]] ||
+        fail 'reference identity must be owned by the dedicated identity with mode 0400 and one link'
+    reference_policy_parent=$(canonical_directory "$(dirname -- "$GFP_REFERENCE_POLICY_FILE")" 'reference policy parent')
+    [[ $(stat -Lc '%u:%g:%a:%F' -- "$GFP_REFERENCE_BACKEND_ROOT") == "$GFP_REFERENCE_UID:$GFP_REFERENCE_GID:700:directory" &&
+        $(stat -Lc '%u:%g:%a:%F' -- "$reference_policy_parent") == "$GFP_REFERENCE_UID:$GFP_REFERENCE_GID:700:directory" ]] ||
+        fail 'reference backend and policy parent must be dedicated-identity-owned mode 0700 directories'
+    [[ $GFP_REFERENCE_POLICY_FILE == "$reference_policy_parent/$GFP_REFERENCE_ARTIFACT_ID.json" && ! -e $GFP_REFERENCE_POLICY_FILE ]] ||
+        fail 'reference policy path must be canonical and unused'
+    [[ $GFP_REFERENCE_BACKEND_ROOT != "$reference_policy_parent" &&
+        $GFP_REFERENCE_BACKEND_ROOT != "$reference_policy_parent"/* && $reference_policy_parent != "$GFP_REFERENCE_BACKEND_ROOT"/* ]] ||
+        fail 'reference backend and policy parent must be disjoint'
+    for path in "$GFP_REFERENCE_BACKEND_ROOT" "$reference_policy_parent"; do
+        [[ $path != "$deploy_dir" && $path != "$deploy_dir"/* && $deploy_dir != "$path"/* &&
+            $path != "$SECRETS_DIR" && $path != "$SECRETS_DIR"/* && $SECRETS_DIR != "$path"/* &&
+            $path != "$MYSQL_TLS_DIR" && $path != "$MYSQL_TLS_DIR"/* && $MYSQL_TLS_DIR != "$path"/* &&
+            $path != "$BACKUP_DIR" && $path != "$BACKUP_DIR"/* && $BACKUP_DIR != "$path"/* ]] ||
+            fail 'reference backend and policy directories must be disjoint from deployment and source assets'
+    done
+    setpriv --reuid="$GFP_REFERENCE_UID" --regid="$GFP_REFERENCE_GID" --clear-groups -- \
+        "$GFP_REFERENCE_BACKUPARTIFACT" --version >/dev/null || fail 'reference identity cannot execute the backup helper'
+    for path in "$GFP_REFERENCE_KEY_REGISTRY" "$GFP_REFERENCE_SIGNING_KEY_FILE" "$GFP_REFERENCE_IDENTITY_FILE"; do
+        setpriv --reuid="$GFP_REFERENCE_UID" --regid="$GFP_REFERENCE_GID" --clear-groups -- cat -- "$path" >/dev/null ||
+            fail 'reference identity cannot read a required private input'
+    done
+    for path in "$GFP_REFERENCE_BACKEND_ROOT" "$reference_policy_parent"; do
+        setpriv --reuid="$GFP_REFERENCE_UID" --regid="$GFP_REFERENCE_GID" --clear-groups -- test -w "$path" ||
+            fail 'reference identity cannot write a required private directory'
+    done
+fi
+if [[ $reference_test -eq 1 ]]; then
+    printf '%s\n' 'WARNING: creating a local reference encrypted backup; production_capable=false, off_host=false, production_gate=NO_GO' >&2
+else
+    printf '%s\n' 'WARNING: creating an unencrypted, checksum-only test backup; this is not a production backup' >&2
+fi
 
 lock_dir=/run/go-file-platform
 [[ ! -L $lock_dir ]] || fail 'deployment lock directory must not be a link'
@@ -517,14 +1136,46 @@ bash "$deploy_dir/scripts/Verify-MySQL-PKI.sh" "$SECRETS_DIR" "$MYSQL_TLS_DIR" >
 if [[ $GFP_TRANSPORT_MODE == direct-https || $GFP_TRANSPORT_MODE == direct-dual ]]; then
     bash "$deploy_dir/scripts/Verify-Direct-TLS.sh" "$GFP_TLS_CERT_FILE" "$GFP_TLS_KEY_FILE" >/dev/null
 fi
+if [[ $reference_test -eq 1 ]]; then
+    setpriv --reuid="$GFP_REFERENCE_UID" --regid="$GFP_REFERENCE_GID" --clear-groups -- \
+        "$GFP_REFERENCE_BACKUPARTIFACT" reference validate-backend --root "$GFP_REFERENCE_BACKEND_ROOT" >/dev/null ||
+        fail 'reference backend did not pass dedicated-identity preflight'
+fi
 
 closed=0
 topology_guard=1
+reference_cli_pid=
+reference_fifo_dir=
+reference_helper_container=
+reference_producer_pid=
+reference_producer_group=
+reference_cleanup_failed=0
+reference_child_wait_completed=0
+reference_database_cleanup_failed=0
+reference_database_lock_pid=
+reference_database_lock_input=
+reference_database_lock_output=
+reference_database_lock_name=
+reference_database_connection_id=
+reference_reconcile_pid=
 cleanup() {
     local status=$? recovery_failed=0 closure_failed=0
     trap - EXIT HUP INT TERM
     trap '' HUP INT TERM
     set +e
+    if [[ -n $reference_cli_pid ]]; then
+        reference_cancel_pass "$reference_cli_pid" "$reference_fifo_dir"
+        reference_cli_pid=
+        reference_fifo_dir=
+    fi
+    if [[ -n $reference_reconcile_pid ]]; then
+        reference_cancel_reconciliation
+    fi
+    if [[ -n $reference_database_lock_pid ]]; then
+        reference_database_unlock 0 || recovery_failed=1
+    fi
+    [[ $reference_cleanup_failed -eq 0 ]] || recovery_failed=1
+    [[ $reference_database_cleanup_failed -eq 0 ]] || recovery_failed=1
     if [[ $status -ne 0 && $topology_guard -eq 1 ]]; then
         bash "$deploy_dir/scripts/Restore-CloseFrontends.sh" >/dev/null 2>&1 || closure_failed=1
         if [[ $closure_failed -eq 0 ]]; then
@@ -533,8 +1184,10 @@ cleanup() {
             printf '%s\n' 'CRITICAL: backup topology validation failed and unpublished frontend closure could not be proven' >&2
         fi
     elif [[ $closed -eq 1 ]]; then
-        docker start "$app_container" >/dev/null 2>&1 || recovery_failed=1
-        bash "$deploy_dir/scripts/Wait-AppReady.sh" "$environment_file" >/dev/null 2>&1 || recovery_failed=1
+        if [[ $recovery_failed -eq 0 ]]; then
+            docker start "$app_container" >/dev/null 2>&1 || recovery_failed=1
+            bash "$deploy_dir/scripts/Wait-AppReady.sh" "$environment_file" >/dev/null 2>&1 || recovery_failed=1
+        fi
         if [[ $recovery_failed -ne 0 ]]; then
             bash "$deploy_dir/scripts/Restore-CloseFrontends.sh" >/dev/null 2>&1 || closure_failed=1
             if [[ $closure_failed -eq 0 ]]; then
@@ -646,6 +1299,65 @@ if [[ -e $deploy_dir/environment.env && $environment_file != "$deploy_dir/enviro
     fail 'deployment tree contains reserved archive member environment.env'
 fi
 deployment_digest=$(deployment_tree_digest "$deploy_dir" "$environment_relative")
+
+if [[ $reference_test -eq 1 ]]; then
+    captured_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    closed=1
+    docker stop "$app_container" >/dev/null
+    [[ $(container_value "$mysql_container" '{{.State.Running}}' 'MySQL running state before reference measurement') == true ]] ||
+        fail 'MySQL stopped before reference measurement'
+    reference_database_lock
+    verify_all_binds
+    reference_bind_manifest=$(reference_current_bind_files)
+    environment_digest=$(file_digest "$environment_file" 'environment file after reference lock')
+    deployment_digest=$(deployment_tree_digest "$deploy_dir" "$environment_relative")
+    reference_secrets_digest=$(deployment_tree_digest "$SECRETS_DIR")
+    reference_mysql_tls_digest=$(deployment_tree_digest "$MYSQL_TLS_DIR" private/renewal.lock)
+    export docker_binary mysql_container reference_helper_container app_volume helper_image helper_image_id SECRETS_DIR MYSQL_TLS_DIR
+    export deploy_dir environment_relative environment_file reference_bind_manifest deployment_digest
+    export app_container APP_IMAGE app_image_id app_config_hash init_config_hash mysql_image mysql_image_id mysql_config_hash
+    export GFP_TRANSPORT_MODE GFP_HOST_POLICY transport_allowed_hosts GFP_HTTP_ACCESS transport_http_acknowledged GFP_PROBE_HOST
+    export transport_endpoint_count transport_primary_kind transport_primary_listen_addr transport_primary_publish_bind
+    export transport_primary_publish_port transport_secondary_kind transport_secondary_listen_addr transport_secondary_publish_bind
+    export transport_secondary_publish_port transport_readiness_kind transport_http_listener_restore_policy transport_proxy_contract
+    export -f docker reference_tar reference_mysql_sql reference_app_data reference_secrets reference_mysql_tls
+    export -f reference_deploy_config reference_environment reference_images reference_bind_files
+    reference_run_pass measure reference measure-application \
+        --registry "$GFP_REFERENCE_KEY_REGISTRY" \
+        --out "$GFP_REFERENCE_POLICY_FILE" \
+        --artifact-id "$GFP_REFERENCE_ARTIFACT_ID" \
+        --policy-id "$GFP_REFERENCE_POLICY_ID" \
+        --candidate-sha256 "$GFP_REFERENCE_CANDIDATE_SHA256" \
+        --backup-point-id "$GFP_REFERENCE_BACKUP_POINT_ID" \
+        --captured-at "$captured_at" \
+        --transport-mode "$GFP_TRANSPORT_MODE" \
+        "${reference_recipient_arguments[@]}" \
+        --signing-key-id "$GFP_REFERENCE_SIGNING_KEY_ID"
+    reference_verify_source_closure "$reference_bind_manifest" 'before reference seal'
+    reference_run_pass seal reference seal-application \
+        --root "$GFP_REFERENCE_BACKEND_ROOT" \
+        --policy "$GFP_REFERENCE_POLICY_FILE" \
+        --registry "$GFP_REFERENCE_KEY_REGISTRY" \
+        --signing-key-file "$GFP_REFERENCE_SIGNING_KEY_FILE"
+    reference_verify_source_closure "$reference_bind_manifest" 'before reference reconciliation'
+    reference_reconcile
+    printf '\n'
+    reference_verify_source_closure "$reference_bind_manifest" 'before reference completion'
+    reference_database_unlock || fail 'could not release the continuous reference database read lock'
+    [[ $(file_digest "$environment_file" 'environment file after reference seal') == "$environment_digest" ]] ||
+        fail 'environment changed during reference backup'
+    [[ $(deployment_tree_digest "$deploy_dir" "$environment_relative") == "$deployment_digest" ]] ||
+        fail 'deployment tree changed during reference backup'
+    docker start "$app_container" >/dev/null
+    bash "$deploy_dir/scripts/Wait-AppReady.sh" "$environment_file" >/dev/null
+    [[ $(compose ps -q app) == "$app_container" && $(compose ps -q mysql) == "$mysql_container" ]] ||
+        fail 'captured containers changed during reference backup'
+    closed=0
+    trap - EXIT HUP INT TERM
+    printf 'artifact_id=%s\npolicy=%s\nproduction_capable=false\noff_host=false\nproduction_gate=NO_GO\n' \
+        "$GFP_REFERENCE_ARTIFACT_ID" "$GFP_REFERENCE_POLICY_FILE"
+    exit 0
+fi
 
 timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 partial=$BACKUP_DIR/.${timestamp}.partial

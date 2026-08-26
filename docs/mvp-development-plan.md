@@ -21,7 +21,7 @@
 | Dockerfile | 已存在 | 构建、版本、非 root、镜像扫描和 digest 固定 |
 | Docker Compose 四 transport | 已实现 `direct-http`、`direct-https`、`direct-dual`、`trusted-proxy` | 用最终 immutable image 对所选模式重跑并绑定 endpoint/readback 证据 |
 | 无监听恢复、文件身份重绑、恢复 bearer 全失效 | 已实现 | 按 MVP clean-host unpublished restore/rollback 合同用最终候选演练 |
-| 备份、恢复和发布回滚 | age/Ed25519 reference helper 与 canonical application payload framing 已实现，helper 可作为独立正式 Linux 候选二进制构建，但确定性成员 producer 和脚本尚未接线；现有脚本仍只有 schema-v6 明文 checksum-only test plumbing 且 production 固定拒绝 | 实现确定性成员 producer、受控 reference profile 和脚本接线、production-capable off-host backend、clean-host restore、unpublished acceptance 和 rollback |
+| 备份、恢复和发布回滚 | age/Ed25519 reference helper、canonical application payload framing 与双门禁 deterministic two-pass reference profile 已实现并接线；旧 schema-v6 明文 checksum-only test plumbing 仍隔离保留，所有 reference 结果固定 `off_host=false`、`production_capable=false`、`production_gate=NO_GO` | 实现 production trusted-control member profile、production-capable off-host backend、clean-host restore、unpublished acceptance 和 rollback |
 
 ## 阶段 1：冻结接口与范围
 

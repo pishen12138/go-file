@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -33,10 +34,46 @@ func TestHelpStatesReferenceBackendIsNotProductionCapable(t *testing.T) {
 	if err := run([]string{"help"}, strings.NewReader(""), &output); err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"production_capable=false", "standard input", "never provides plaintext output"} {
+	for _, required := range []string{"production_capable=false", "standard input or fixed FIFOs", "never provides", "GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY=1"} {
 		if !strings.Contains(output.String(), required) {
 			t.Fatalf("help is missing %q", required)
 		}
+	}
+}
+
+func TestReferenceApplicationCommandsRequireBothGuards(t *testing.T) {
+	t.Setenv("GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY", "")
+	arguments := []string{"--reference-test", "--fifo-dir", "/run/reference"}
+	if _, err := requireReferenceTest(arguments); !errors.Is(err, backupartifact.ErrReferenceOnly) {
+		t.Fatalf("missing environment guard error = %v", err)
+	}
+	t.Setenv("GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY", "1")
+	filtered, err := requireReferenceTest(arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(filtered, " "), "--fifo-dir /run/reference"; got != want {
+		t.Fatalf("filtered arguments = %q, want %q", got, want)
+	}
+	if _, err := requireReferenceTest([]string{"--fifo-dir", "/run/reference"}); !errors.Is(err, backupartifact.ErrReferenceOnly) {
+		t.Fatalf("missing CLI guard error = %v", err)
+	}
+	if _, err := requireReferenceTest([]string{"--reference-test", "--reference-test"}); !errors.Is(err, backupartifact.ErrInvalidRecord) {
+		t.Fatalf("duplicate CLI guard error = %v", err)
+	}
+}
+
+func TestGenericCLIRejectsApplicationCreationBeforeOutput(t *testing.T) {
+	arguments := []string{
+		"--registry", filepath.Join(t.TempDir(), "missing-registry.json"), "--out", filepath.Join(t.TempDir(), "policy.json"),
+		"--artifact-id", strings.Repeat("1", 32), "--policy-id", strings.Repeat("2", 32), "--artifact-kind", backupartifact.ArtifactKindApplication,
+		"--candidate-sha256", strings.Repeat("3", 64), "--backup-point-id", strings.Repeat("4", 32), "--captured-at", "2026-08-26T00:00:00Z",
+		"--transport-mode", "direct-https", "--payload-contract-sha256", backupartifact.ApplicationPayloadContractSHA256(),
+		"--payload-sha256", strings.Repeat("5", 64), "--payload-size", "577", "--recipient-key-id", "age-x25519:" + strings.Repeat("6", 64),
+		"--signing-key-id", "ed25519:" + strings.Repeat("7", 64),
+	}
+	if err := createPolicy(arguments, io.Discard); !errors.Is(err, backupartifact.ErrReferenceOnly) {
+		t.Fatalf("application policy error = %v, want ErrReferenceOnly", err)
 	}
 }
 

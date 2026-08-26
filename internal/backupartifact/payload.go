@@ -95,6 +95,24 @@ type applicationPayloadSummary struct {
 	Size    uint64
 }
 
+// ApplicationPayloadSources fixes the application backup members and their
+// order at the type boundary. Readers are consumed exactly once.
+type ApplicationPayloadSources struct {
+	MySQLSQL        io.Reader
+	AppDataTar      io.Reader
+	SecretsTar      io.Reader
+	MySQLTLSTar     io.Reader
+	DeployConfigTar io.Reader
+	EnvironmentEnv  io.Reader
+	ImagesTXT       io.Reader
+	BindFilesTXT    io.Reader
+}
+
+type ApplicationPayloadMeasurement struct {
+	SHA256 string
+	Size   uint64
+}
+
 func applicationPayloadNames() []string {
 	names := make([]string, len(applicationPayloadMemberNames))
 	copy(names, applicationPayloadMemberNames[:])
@@ -104,6 +122,37 @@ func applicationPayloadNames() []string {
 func ApplicationPayloadContractSHA256() string {
 	digest := sha256.Sum256([]byte(applicationPayloadContract))
 	return hex.EncodeToString(digest[:])
+}
+
+func MeasureApplicationPayload(ctx context.Context, sources ApplicationPayloadSources) (ApplicationPayloadMeasurement, error) {
+	members, err := applicationPayloadMembers(sources)
+	if err != nil {
+		return ApplicationPayloadMeasurement{}, err
+	}
+	summary, err := streamApplicationPayload(ctx, io.Discard, members)
+	if err != nil {
+		return ApplicationPayloadMeasurement{}, err
+	}
+	return ApplicationPayloadMeasurement{SHA256: summary.SHA256, Size: summary.Size}, nil
+}
+
+func applicationPayloadMembers(sources ApplicationPayloadSources) ([]applicationPayloadMember, error) {
+	members := []applicationPayloadMember{
+		{Name: "mysql.sql", Reader: sources.MySQLSQL},
+		{Name: "app-data.tar", Reader: sources.AppDataTar},
+		{Name: "secrets.tar", Reader: sources.SecretsTar},
+		{Name: "mysql-tls.tar", Reader: sources.MySQLTLSTar},
+		{Name: "deploy-config.tar", Reader: sources.DeployConfigTar},
+		{Name: "environment.env", Reader: sources.EnvironmentEnv},
+		{Name: "images.txt", Reader: sources.ImagesTXT},
+		{Name: "bind-files.txt", Reader: sources.BindFilesTXT},
+	}
+	for index, member := range members {
+		if member.Reader == nil || member.Name != applicationPayloadMemberNames[index] {
+			return nil, ErrInvalidPayload
+		}
+	}
+	return members, nil
 }
 
 func streamApplicationPayload(ctx context.Context, destination io.Writer, members []applicationPayloadMember) (applicationPayloadSummary, error) {

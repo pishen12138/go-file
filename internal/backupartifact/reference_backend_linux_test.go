@@ -732,7 +732,7 @@ func TestReferenceBackendReconcilesV2ApplicationBeforePublicationRename(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Seal(context.Background(), policy, bytes.NewReader(payload), fixture.signingKey); !errors.Is(err, ErrCommitUnknown) {
+	if _, err := service.SealApplicationPayload(context.Background(), policy, applicationPayloadTestSources(applicationPayloadTestContents()), fixture.signingKey); !errors.Is(err, ErrCommitUnknown) {
 		t.Fatalf("V2 pre-publication seal error = %v", err)
 	}
 	if err := backend.Close(); err != nil {
@@ -1316,6 +1316,9 @@ func TestReferenceBackendV1RootIsLegacyReadbackOnly(t *testing.T) {
 	}
 	if err := os.WriteFile(configPath, configBytes, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := ValidateReferenceBackendForCreate(context.Background(), root); !errors.Is(err, ErrReferenceOnly) {
+		t.Fatalf("legacy create preflight error = %v, want ErrReferenceOnly", err)
 	}
 	backend, err = OpenReferenceBackend(root)
 	if err != nil {

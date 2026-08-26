@@ -68,11 +68,44 @@ func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io
 	if ctx == nil || payload == nil {
 		return SealResult{}, ErrInvalidRecord
 	}
+	return service.seal(ctx, policyBytes, signingKey, func(ctx context.Context, policy Policy, destination io.Writer) error {
+		boundedPayload := &io.LimitedReader{R: payload, N: int64(policy.PayloadSize) + 1}
+		return consumePayload(ctx, policy, boundedPayload, destination)
+	}, false)
+}
+
+func (service *Service) SealApplicationPayload(ctx context.Context, policyBytes []byte, sources ApplicationPayloadSources, signingKey *BackupSigningKey) (result SealResult, resultErr error) {
+	if ctx == nil {
+		return SealResult{}, ErrInvalidRecord
+	}
+	members, err := applicationPayloadMembers(sources)
+	if err != nil {
+		return SealResult{}, err
+	}
+	return service.seal(ctx, policyBytes, signingKey, func(ctx context.Context, policy Policy, destination io.Writer) error {
+		bounded := &maximumWriter{writer: destination, remaining: policy.PayloadSize}
+		summary, err := streamApplicationPayload(ctx, bounded, members)
+		if err != nil {
+			return err
+		}
+		if bounded.remaining != 0 || summary.Size != policy.PayloadSize || summary.SHA256 != policy.PayloadSHA256 {
+			return ErrArtifactTampered
+		}
+		return nil
+	}, true)
+}
+
+type sealPayload func(context.Context, Policy, io.Writer) error
+
+func (service *Service) seal(ctx context.Context, policyBytes []byte, signingKey *BackupSigningKey, writePayload sealPayload, applicationOnly bool) (result SealResult, resultErr error) {
 	policy, err := DecodePolicy(policyBytes)
 	if err != nil {
 		return SealResult{}, err
 	}
-	if policy.Schema == PolicySchemaV1 && policy.ArtifactKind == ArtifactKindApplication {
+	if applicationOnly && (policy.Schema != PolicySchemaV2 || policy.ArtifactKind != ArtifactKindApplication || policy.PayloadContractSHA256 != ApplicationPayloadContractSHA256()) {
+		return SealResult{}, ErrInvalidRecord
+	}
+	if !applicationOnly && policy.ArtifactKind == ArtifactKindApplication {
 		return SealResult{}, ErrInvalidRecord
 	}
 	if _, err := validateSigningKey(service.registry, signingKey, policy.SigningKeyID); err != nil {
@@ -127,8 +160,7 @@ func (service *Service) Seal(ctx context.Context, policyBytes []byte, payload io
 	}
 	payloadHash := sha256.New()
 	payloadCounter := &countingWriter{writer: io.MultiWriter(encrypted, payloadHash)}
-	boundedPayload := &io.LimitedReader{R: payload, N: int64(policy.PayloadSize) + 1}
-	if err := consumePayload(ctx, policy, boundedPayload, payloadCounter); err != nil {
+	if err := writePayload(ctx, policy, payloadCounter); err != nil {
 		_ = encrypted.Close()
 		return SealResult{}, err
 	}
@@ -370,6 +402,20 @@ func (writer *countingWriter) Write(data []byte) (int, error) {
 type countingReader struct {
 	reader io.Reader
 	count  uint64
+}
+
+type maximumWriter struct {
+	writer    io.Writer
+	remaining uint64
+}
+
+func (writer *maximumWriter) Write(data []byte) (int, error) {
+	if uint64(len(data)) > writer.remaining {
+		return 0, ErrArtifactTampered
+	}
+	written, err := writer.writer.Write(data)
+	writer.remaining -= uint64(written)
+	return written, err
 }
 
 func (reader *countingReader) Read(data []byte) (int, error) {

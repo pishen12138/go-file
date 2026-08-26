@@ -18,6 +18,10 @@ func ProbeReferenceBackendUnknown(string) error {
 	return ErrUnsupportedPlatform
 }
 
+func ValidateReferenceBackendForCreate(context.Context, string) (BackendCapabilities, error) {
+	return BackendCapabilities{}, ErrUnsupportedPlatform
+}
+
 func ReconcileReferenceCommit(context.Context, string, []byte, []byte, *X25519Identity) (VerifyResult, error) {
 	return VerifyResult{}, ErrUnsupportedPlatform
 }

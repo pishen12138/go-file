@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"go-file/internal/backupartifact"
 	"go-file/internal/buildinfo"
@@ -22,12 +24,17 @@ const helpText = `Usage:
   backupartifact policy validate --policy ABS --registry ABS
   backupartifact reference init --root ABS --backend-id H32
   backupartifact reference seal --root ABS --policy ABS --registry ABS --signing-key-file ABS
+	backupartifact reference measure-application --reference-test --fifo-dir ABS --registry ABS --out ABS --artifact-id H32 --policy-id H32 --candidate-sha256 H64 --backup-point-id H32 --captured-at UTC --transport-mode MODE --recipient-key-id KEY_ID... --signing-key-id KEY_ID
+	backupartifact reference seal-application --reference-test --fifo-dir ABS --root ABS --policy ABS --registry ABS --signing-key-file ABS
+	backupartifact reference validate-backend --root ABS
 	backupartifact reference check --root ABS --policy ABS --registry ABS --identity-file ABS
 	backupartifact reference verify --root ABS --policy ABS --registry ABS --identity-file ABS --claim-id H32
 	backupartifact reference reconcile-commit --root ABS --policy ABS --registry ABS --identity-file ABS
 
-The Linux-only reference filesystem backend is production_capable=false. Seal reads the
-plaintext payload only from standard input and never provides plaintext output.
+The Linux-only reference filesystem backend is production_capable=false. Reference
+application commands additionally require GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY=1.
+Seal reads plaintext only from standard input or fixed FIFOs and never provides
+plaintext output.
 `
 
 type parsedFlags struct {
@@ -46,15 +53,32 @@ type result struct {
 }
 
 func main() {
-	os.Exit(realMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = os.Stdin.Close()
+			stop()
+		case <-done:
+		}
+	}()
+	code := realMainContext(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	close(done)
+	stop()
+	os.Exit(code)
 }
 
 func realMain(arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return realMainContext(context.Background(), arguments, stdin, stdout, stderr)
+}
+
+func realMainContext(ctx context.Context, arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := buildinfo.Validate(); err != nil {
 		fmt.Fprintln(stderr, "backupartifact: invalid build metadata")
 		return 1
 	}
-	if err := run(arguments, stdin, stdout); err != nil {
+	if err := runContext(ctx, arguments, stdin, stdout); err != nil {
 		fmt.Fprintln(stderr, redactedError(err))
 		return 1
 	}
@@ -62,6 +86,10 @@ func realMain(arguments []string, stdin io.Reader, stdout, stderr io.Writer) int
 }
 
 func run(arguments []string, stdin io.Reader, stdout io.Writer) error {
+	return runContext(context.Background(), arguments, stdin, stdout)
+}
+
+func runContext(ctx context.Context, arguments []string, stdin io.Reader, stdout io.Writer) error {
 	if len(arguments) == 1 && (arguments[0] == "version" || arguments[0] == "-version" || arguments[0] == "--version") {
 		_, err := fmt.Fprintln(stdout, buildinfo.StringFor("backupartifact"))
 		return err
@@ -123,13 +151,19 @@ func run(arguments []string, stdin io.Reader, stdout io.Writer) error {
 		}
 		return writeResult(stdout, result{BackendID: capabilities.BackendID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "REFERENCE_BACKEND_INITIALIZED"})
 	case "reference seal":
-		return seal(arguments[2:], stdin, stdout)
+		return seal(ctx, arguments[2:], stdin, stdout)
+	case "reference measure-application":
+		return measureApplication(ctx, arguments[2:], stdout)
+	case "reference seal-application":
+		return sealApplication(ctx, arguments[2:], stdout)
+	case "reference validate-backend":
+		return validateReferenceBackend(ctx, arguments[2:], stdout)
 	case "reference check":
-		return check(arguments[2:], stdout, false)
+		return checkContext(ctx, arguments[2:], stdout, false)
 	case "reference verify":
-		return check(arguments[2:], stdout, true)
+		return checkContext(ctx, arguments[2:], stdout, true)
 	case "reference reconcile-commit":
-		return reconcileCommit(arguments[2:], stdout)
+		return reconcileCommitContext(ctx, arguments[2:], stdout)
 	default:
 		return backupartifact.ErrInvalidRecord
 	}
@@ -142,6 +176,9 @@ func createPolicy(arguments []string, stdout io.Writer) error {
 	)
 	if err != nil || len(flags.recipients) == 0 {
 		return backupartifact.ErrInvalidRecord
+	}
+	if flags.values["artifact-kind"] == backupartifact.ArtifactKindApplication {
+		return backupartifact.ErrReferenceOnly
 	}
 	registryBytes, err := readRecord(flags.values["registry"])
 	if err != nil {
@@ -172,8 +209,97 @@ func createPolicy(arguments []string, stdout io.Writer) error {
 	return writeResult(stdout, result{ArtifactID: decoded.ArtifactID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "POLICY_CREATED"})
 }
 
-func seal(arguments []string, stdin io.Reader, stdout io.Writer) error {
+func seal(ctx context.Context, arguments []string, stdin io.Reader, stdout io.Writer) error {
 	flags, err := parseFlags(arguments, "root", "policy", "registry", "signing-key-file")
+	if err != nil {
+		return err
+	}
+	policy, registry, err := readPolicyRegistry(flags)
+	if err != nil {
+		return err
+	}
+	decodedPolicy, err := backupartifact.DecodePolicy(policy)
+	if err != nil {
+		return err
+	}
+	if decodedPolicy.ArtifactKind == backupartifact.ArtifactKindApplication {
+		return backupartifact.ErrReferenceOnly
+	}
+	keyBytes, err := readSecret(flags.values["signing-key-file"], 256)
+	if err != nil {
+		return err
+	}
+	signingKey, err := backupartifact.ParseBackupSigningKey(keyBytes)
+	if err != nil {
+		return err
+	}
+	backend, err := backupartifact.OpenReferenceBackend(flags.values["root"])
+	if err != nil {
+		return err
+	}
+	defer backend.Close()
+	service, err := backupartifact.NewService(backend, registry)
+	if err != nil {
+		return err
+	}
+	sealed, err := service.Seal(ctx, policy, stdin, signingKey)
+	if err != nil {
+		return err
+	}
+	return writeDurableResult(stdout, result{ArtifactID: sealed.ArtifactID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "CREATED_PENDING_INDEPENDENT_READBACK"}, backupartifact.ErrCommitUnknown)
+}
+
+func measureApplication(ctx context.Context, arguments []string, stdout io.Writer) error {
+	arguments, err := requireReferenceTest(arguments)
+	if err != nil {
+		return err
+	}
+	flags, err := parseFlags(arguments,
+		"fifo-dir", "registry", "out", "artifact-id", "policy-id", "candidate-sha256", "backup-point-id", "captured-at",
+		"transport-mode", "recipient-key-id", "signing-key-id",
+	)
+	if err != nil {
+		return err
+	}
+	registryBytes, err := readRecord(flags.values["registry"])
+	if err != nil {
+		return err
+	}
+	registry, err := backupartifact.DecodeKeyRegistry(registryBytes)
+	if err != nil {
+		return err
+	}
+	sources, closeSources, err := openApplicationPayloadFIFOs(ctx, flags.values["fifo-dir"])
+	if err != nil {
+		return err
+	}
+	defer closeSources()
+	measurement, err := backupartifact.MeasureApplicationPayload(ctx, sources)
+	if err != nil {
+		return err
+	}
+	policy, err := backupartifact.NewPolicy(backupartifact.PolicySpec{
+		ArtifactID: flags.values["artifact-id"], ArtifactKind: backupartifact.ArtifactKindApplication, BackupPointID: flags.values["backup-point-id"],
+		CandidateSHA256: flags.values["candidate-sha256"], CapturedAt: flags.values["captured-at"],
+		PayloadContractSHA256: backupartifact.ApplicationPayloadContractSHA256(), PayloadSHA256: measurement.SHA256, PayloadSize: measurement.Size,
+		PolicyID: flags.values["policy-id"], RecipientKeyIDs: flags.recipients, SigningKeyID: flags.values["signing-key-id"],
+		TransportMode: flags.values["transport-mode"],
+	}, registry)
+	if err != nil {
+		return err
+	}
+	if err := writeCreateOnly(flags.values["out"], policy); err != nil {
+		return err
+	}
+	return writeResult(stdout, result{ArtifactID: flags.values["artifact-id"], ProductionCapable: false, ProductionGate: "NO_GO", Status: "REFERENCE_APPLICATION_POLICY_MEASURED"})
+}
+
+func sealApplication(ctx context.Context, arguments []string, stdout io.Writer) error {
+	arguments, err := requireReferenceTest(arguments)
+	if err != nil {
+		return err
+	}
+	flags, err := parseFlags(arguments, "fifo-dir", "root", "policy", "registry", "signing-key-file")
 	if err != nil {
 		return err
 	}
@@ -198,14 +324,59 @@ func seal(arguments []string, stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	sealed, err := service.Seal(context.Background(), policy, stdin, signingKey)
+	sources, closeSources, err := openApplicationPayloadFIFOs(ctx, flags.values["fifo-dir"])
+	if err != nil {
+		return err
+	}
+	defer closeSources()
+	sealed, err := service.SealApplicationPayload(ctx, policy, sources, signingKey)
 	if err != nil {
 		return err
 	}
 	return writeDurableResult(stdout, result{ArtifactID: sealed.ArtifactID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "CREATED_PENDING_INDEPENDENT_READBACK"}, backupartifact.ErrCommitUnknown)
 }
 
+func requireReferenceTest(arguments []string) ([]string, error) {
+	filtered := make([]string, 0, len(arguments)-1)
+	found := false
+	for _, argument := range arguments {
+		if argument == "--reference-test" {
+			if found {
+				return nil, backupartifact.ErrInvalidRecord
+			}
+			found = true
+			continue
+		}
+		filtered = append(filtered, argument)
+	}
+	if !found || os.Getenv("GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY") != "1" {
+		return nil, backupartifact.ErrReferenceOnly
+	}
+	return filtered, nil
+}
+
+func validateReferenceBackend(ctx context.Context, arguments []string, stdout io.Writer) error {
+	flags, err := parseFlags(arguments, "root")
+	if err != nil {
+		return err
+	}
+	if err := backupartifact.ProbeReferenceBackendUnknown(flags.values["root"]); err != nil {
+		return err
+	}
+	capabilities, err := backupartifact.ValidateReferenceBackendForCreate(ctx, flags.values["root"])
+	if err != nil {
+		return err
+	}
+	return writeResult(stdout, result{
+		BackendID: capabilities.BackendID, ProductionCapable: false, ProductionGate: "NO_GO", Status: "REFERENCE_BACKEND_VALID",
+	})
+}
+
 func check(arguments []string, stdout io.Writer, claim bool) error {
+	return checkContext(context.Background(), arguments, stdout, claim)
+}
+
+func checkContext(ctx context.Context, arguments []string, stdout io.Writer, claim bool) error {
 	required := []string{"root", "policy", "registry", "identity-file"}
 	if claim {
 		required = append(required, "claim-id")
@@ -237,9 +408,9 @@ func check(arguments []string, stdout io.Writer, claim bool) error {
 	}
 	var verified backupartifact.VerifyResult
 	if claim {
-		verified, err = service.VerifyAndClaim(context.Background(), policy, identity, flags.values["claim-id"])
+		verified, err = service.VerifyAndClaim(ctx, policy, identity, flags.values["claim-id"])
 	} else {
-		verified, err = service.Check(context.Background(), policy, identity)
+		verified, err = service.Check(ctx, policy, identity)
 	}
 	if err != nil {
 		return err
@@ -261,6 +432,10 @@ func check(arguments []string, stdout io.Writer, claim bool) error {
 }
 
 func reconcileCommit(arguments []string, stdout io.Writer) error {
+	return reconcileCommitContext(context.Background(), arguments, stdout)
+}
+
+func reconcileCommitContext(ctx context.Context, arguments []string, stdout io.Writer) error {
 	var preflightErr error
 	if root, ok := uniqueCanonicalRoot(arguments); ok {
 		preflightErr = backupartifact.ProbeReferenceBackendUnknown(root)
@@ -284,7 +459,7 @@ func reconcileCommit(arguments []string, stdout io.Writer) error {
 	if err != nil {
 		return errors.Join(preflightErr, err)
 	}
-	verified, err := backupartifact.ReconcileReferenceCommit(context.Background(), flags.values["root"], policy, registry, identity)
+	verified, err := backupartifact.ReconcileReferenceCommit(ctx, flags.values["root"], policy, registry, identity)
 	if err != nil {
 		return errors.Join(preflightErr, err)
 	}
@@ -357,7 +532,7 @@ func parseFlags(arguments []string, names ...string) (parsedFlags, error) {
 		if parsed.values[name] == "" {
 			return parsedFlags{}, backupartifact.ErrInvalidRecord
 		}
-		if strings.HasSuffix(name, "file") || name == "registry" || name == "policy" || name == "root" || name == "out" {
+		if strings.HasSuffix(name, "file") || name == "registry" || name == "policy" || name == "root" || name == "out" || name == "fifo-dir" {
 			if !canonicalAbsolutePath(parsed.values[name]) {
 				return parsedFlags{}, backupartifact.ErrUnsafePath
 			}

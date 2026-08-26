@@ -9,7 +9,7 @@
 | 状态 | 内容 |
 |---|---|
 | 当前生产/公网/发布决定 | **`NO-GO`**：明文 transport publication approval、production-capable immutable off-host backup backend、recipient-encrypted backup、detached authenticity、clean-host unpublished acceptance、rollback、扫描、许可证和凭据处置尚未在同一候选关闭 |
-| 已实现于当前代码 | 安全启动、认证与审计、任意字节上传、Resource/Share、嵌入式原生前端、迁移至 v6、迁移前精确 catalog-prefix 校验、无监听恢复 operator、恢复凭据失效、secret-file 输入、健康与就绪检查、单实例数据库租约、Linux 容器镜像、四种 Compose transport，以及尚未接线的 canonical application-backup streaming framing/reference helper |
+| 已实现于当前代码 | 安全启动、认证与审计、任意字节上传、Resource/Share、嵌入式原生前端、迁移至 v6、迁移前精确 catalog-prefix 校验、无监听恢复 operator、恢复凭据失效、secret-file 输入、健康与就绪检查、单实例数据库租约、Linux 容器镜像、四种 Compose transport，以及仅接入双门禁本地 `NO_GO` profile 的 canonical application-backup streaming framing/reference helper |
 | 历史验收结果 | 只能说明对应已冻结候选和环境；任何代码、依赖、部署或文档合同变化后不得替代新候选证据 |
 | 发布前待验证 | 当前候选 Linux 构建/测试、固定 Oracle MySQL 8.4 `partial_revokes=OFF/ON` live proof、所选 transport 真实验收、加密备份与 clean-host 恢复、浏览器与安全验收、扫描和 immutable digest 绑定 |
 

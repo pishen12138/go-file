@@ -229,6 +229,21 @@ func ProbeReferenceBackendUnknown(root string) error {
 	return errors.Join(commitUnknown, stagingUnknown, claimUnknown, rootClosureErr, claimsErr)
 }
 
+func ValidateReferenceBackendForCreate(ctx context.Context, root string) (BackendCapabilities, error) {
+	if err := contextError(ctx); err != nil {
+		return BackendCapabilities{}, err
+	}
+	backend, err := OpenReferenceBackend(root)
+	if err != nil {
+		return BackendCapabilities{}, err
+	}
+	defer backend.Close()
+	if backend.config.Schema != referenceBackendSchema {
+		return BackendCapabilities{}, ErrReferenceOnly
+	}
+	return backend.Capabilities(ctx)
+}
+
 func openReferenceBackend(root, reconcileArtifactID, reconcilePolicySHA256 string) (*ReferenceBackend, error) {
 	if !canonicalAbsolutePath(root) || !safeLinuxAncestors(filepath.Dir(root)) {
 		return nil, ErrUnsafePath

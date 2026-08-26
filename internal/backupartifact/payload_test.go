@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -53,6 +54,28 @@ func TestApplicationPayloadRoundTripIsIndependentOfReadBoundaries(t *testing.T) 
 	}
 	if firstSummary.Members[0].Size != uint64(len(contents[0])) || firstSummary.Members[0].Name != "mysql.sql" {
 		t.Fatalf("first member = %#v", firstSummary.Members[0])
+	}
+}
+
+func TestApplicationPayloadTypedMeasurementUsesFixedOrder(t *testing.T) {
+	contents := applicationPayloadTestContents()
+	measurement, err := MeasureApplicationPayload(context.Background(), applicationPayloadTestSources(contents))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var encoded bytes.Buffer
+	summary, err := streamApplicationPayload(context.Background(), &encoded, applicationPayloadTestMembers(contents, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if measurement.SHA256 != summary.SHA256 || measurement.Size != summary.Size {
+		t.Fatalf("measurement = %#v, want SHA-256 %s size %d", measurement, summary.SHA256, summary.Size)
+	}
+
+	missing := applicationPayloadTestSources(contents)
+	missing.SecretsTar = nil
+	if _, err := MeasureApplicationPayload(context.Background(), missing); !errors.Is(err, ErrInvalidPayload) {
+		t.Fatalf("missing source error = %v, want ErrInvalidPayload", err)
 	}
 }
 
@@ -231,7 +254,7 @@ func TestApplicationPayloadEncodedLimitFailsClosed(t *testing.T) {
 	}
 }
 
-func TestApplicationPayloadSealAndReadbackValidateCanonicalFraming(t *testing.T) {
+func TestApplicationPayloadGenericSealIsRejectedAndTypedSealValidatesCanonicalFraming(t *testing.T) {
 	var encoded bytes.Buffer
 	if _, err := streamApplicationPayload(context.Background(), &encoded, applicationPayloadTestMembers(applicationPayloadTestContents(), 0)); err != nil {
 		t.Fatal(err)
@@ -249,11 +272,113 @@ func TestApplicationPayloadSealAndReadbackValidateCanonicalFraming(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Seal(context.Background(), policy, bytes.NewReader(payload), fixture.signingKey); err != nil {
+	if _, err := service.Seal(context.Background(), policy, bytes.NewReader(payload), fixture.signingKey); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("generic application seal error = %v, want ErrInvalidRecord", err)
+	}
+	if _, err := service.SealApplicationPayload(context.Background(), policy, applicationPayloadTestSources(applicationPayloadTestContents()), fixture.signingKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.Check(context.Background(), policy, fixture.identity); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestApplicationPayloadTypedSealRegeneratesAndMatchesMeasurement(t *testing.T) {
+	contents := applicationPayloadTestContents()
+	measurement, err := MeasureApplicationPayload(context.Background(), applicationPayloadTestSources(contents))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := newFixture(t, []byte("fixture"), 1)
+	spec := policySpec([]byte("fixture"), []string{fixture.identity.KeyID()}, fixture.signingKey.KeyID())
+	spec.ArtifactKind = ArtifactKindApplication
+	spec.PayloadContractSHA256 = ApplicationPayloadContractSHA256()
+	spec.PayloadSHA256 = measurement.SHA256
+	spec.PayloadSize = measurement.Size
+	policy, err := NewPolicy(spec, fixture.registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(fixture.backend, fixture.registryBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SealApplicationPayload(context.Background(), policy, applicationPayloadTestSources(contents), fixture.signingKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Check(context.Background(), policy, fixture.identity); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplicationPayloadTypedSealRejectsEveryMemberMismatchAndAborts(t *testing.T) {
+	contents := applicationPayloadTestContents()
+	measurement, err := MeasureApplicationPayload(context.Background(), applicationPayloadTestSources(contents))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for changed := range contents {
+		t.Run(applicationPayloadMemberNames[changed], func(t *testing.T) {
+			fixture := newFixture(t, []byte("fixture"), 1)
+			spec := policySpec([]byte("fixture"), []string{fixture.identity.KeyID()}, fixture.signingKey.KeyID())
+			spec.ArtifactID = fmt.Sprintf("%032x", changed+1)
+			spec.PolicyID = fmt.Sprintf("%032x", changed+101)
+			spec.ArtifactKind = ArtifactKindApplication
+			spec.PayloadContractSHA256 = ApplicationPayloadContractSHA256()
+			spec.PayloadSHA256 = measurement.SHA256
+			spec.PayloadSize = measurement.Size
+			policy, policyErr := NewPolicy(spec, fixture.registry)
+			if policyErr != nil {
+				t.Fatal(policyErr)
+			}
+			service, serviceErr := NewService(fixture.backend, fixture.registryBytes)
+			if serviceErr != nil {
+				t.Fatal(serviceErr)
+			}
+			mutated := make([][]byte, len(contents))
+			for index := range contents {
+				mutated[index] = append([]byte(nil), contents[index]...)
+			}
+			mutated[changed][0] ^= 1
+			if _, sealErr := service.SealApplicationPayload(context.Background(), policy, applicationPayloadTestSources(mutated), fixture.signingKey); !errors.Is(sealErr, ErrArtifactTampered) {
+				t.Fatalf("mismatch error = %v, want ErrArtifactTampered", sealErr)
+			}
+			if fixture.backend.staging {
+				t.Fatal("mismatch retained backend staging")
+			}
+			if _, sealErr := service.Seal(context.Background(), fixture.policy, bytes.NewReader([]byte("fixture")), fixture.signingKey); sealErr != nil {
+				t.Fatalf("seal after mismatch abort: %v", sealErr)
+			}
+		})
+	}
+}
+
+func TestApplicationPayloadTypedSealRejectsSizeMismatchAndAborts(t *testing.T) {
+	contents := applicationPayloadTestContents()
+	measurement, err := MeasureApplicationPayload(context.Background(), applicationPayloadTestSources(contents))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := newFixture(t, []byte("fixture"), 1)
+	spec := policySpec([]byte("fixture"), []string{fixture.identity.KeyID()}, fixture.signingKey.KeyID())
+	spec.ArtifactKind = ArtifactKindApplication
+	spec.PayloadContractSHA256 = ApplicationPayloadContractSHA256()
+	spec.PayloadSHA256 = measurement.SHA256
+	spec.PayloadSize = measurement.Size
+	policy, err := NewPolicy(spec, fixture.registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(fixture.backend, fixture.registryBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents[0] = append(contents[0], 0)
+	if _, err := service.SealApplicationPayload(context.Background(), policy, applicationPayloadTestSources(contents), fixture.signingKey); !errors.Is(err, ErrArtifactTampered) {
+		t.Fatalf("size mismatch error = %v, want ErrArtifactTampered", err)
+	}
+	if fixture.backend.staging {
+		t.Fatal("size mismatch retained backend staging")
 	}
 }
 
@@ -310,8 +435,8 @@ func TestApplicationPayloadSealRejectsNoncanonicalFramingAndAborts(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Seal(context.Background(), policy, bytes.NewReader(payload), fixture.signingKey); !errors.Is(err, ErrArtifactTampered) {
-		t.Fatalf("noncanonical payload error = %v, want ErrArtifactTampered", err)
+	if _, err := service.Seal(context.Background(), policy, bytes.NewReader(payload), fixture.signingKey); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("generic application payload error = %v, want ErrInvalidRecord", err)
 	}
 	transportPolicy, err := NewPolicy(policySpec(payload, []string{fixture.identity.KeyID()}, fixture.signingKey.KeyID()), fixture.registry)
 	if err != nil {
@@ -382,6 +507,14 @@ func applicationPayloadTestContents() [][]byte {
 		[]byte("APP_IMAGE=example@sha256:" + strings.Repeat("1", 64) + "\n"),
 		[]byte("app_image_id=sha256:" + strings.Repeat("2", 64) + "\n"),
 		[]byte("app:/run/secrets/gfp/audit_hmac_key sha256:" + strings.Repeat("3", 64) + "\n"),
+	}
+}
+
+func applicationPayloadTestSources(contents [][]byte) ApplicationPayloadSources {
+	return ApplicationPayloadSources{
+		MySQLSQL: bytes.NewReader(contents[0]), AppDataTar: bytes.NewReader(contents[1]), SecretsTar: bytes.NewReader(contents[2]),
+		MySQLTLSTar: bytes.NewReader(contents[3]), DeployConfigTar: bytes.NewReader(contents[4]), EnvironmentEnv: bytes.NewReader(contents[5]),
+		ImagesTXT: bytes.NewReader(contents[6]), BindFilesTXT: bytes.NewReader(contents[7]),
 	}
 }
 

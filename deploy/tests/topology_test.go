@@ -531,6 +531,44 @@ func TestBackupManifestProducerAndVerifierKeysMatch(t *testing.T) {
 	}
 }
 
+func TestGuardedReferenceBackupIsTwoPassAndNeverProductionCapable(t *testing.T) {
+	backup := readFile(t, filepath.Join(deployRoot(t), "scripts", "Backup.sh"))
+	for _, required := range []string{
+		"--reference-test", "GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY", "reference measure-application", "reference seal-application",
+		"reference reconcile-commit", "reference_mysql_sql", "reference_app_data", "reference_secrets", "reference_mysql_tls",
+		"reference_deploy_config", "reference_environment", "reference_images", "reference_bind_files",
+		"--skip-comments --order-by-primary", "--sort=name", "delete=atime,delete=ctime", "setpriv --reuid=", "--log-driver none",
+		"gfp-backup-reference", "reference_uid_is_active", "reference validate-backend", "reference_verify_source_closure",
+		"reference_remove_helper_container", "reference_cleanup_failed",
+		"reference_database_cleanup_failed", "reference_reconcile_pid", "reference_database_lock_is_released",
+		"setsid --wait", "set +m", "process_group ==", "reference_producer_group", "reference_stop_process_group",
+		"reference_create_app_data_container", "docker start --attach", "--skip-reconnect", "CONNECTION_ID()",
+		"FLUSH TABLES WITH READ LOCK", "reference_database_lock_is_held", "UNLOCK TABLES",
+		"production_capable=false", "off_host=false", "production_gate=NO_GO",
+	} {
+		if !strings.Contains(backup, required) {
+			t.Errorf("guarded reference backup is missing %q", required)
+		}
+	}
+	measurement := strings.Index(backup, "reference_run_pass measure reference measure-application")
+	seal := strings.Index(backup, "reference_run_pass seal reference seal-application")
+	reconcile := strings.Index(backup, "\n    reference_reconcile\n")
+	if measurement < 0 {
+		t.Fatal("reference measurement marker is missing")
+	}
+	restart := strings.Index(backup[measurement:], `docker start "$app_container"`)
+	if measurement < 0 || seal <= measurement || reconcile <= seal || restart < 0 || measurement+restart <= reconcile {
+		t.Fatal("reference measurement, seal, reconciliation, and app restart order is not closed")
+	}
+	for _, forbidden := range []string{
+		`GFP_ALLOW_REFERENCE_BACKUP_TEST_ONLY=$(environment_value`, `reference_run_pass seal reference seal-application <`,
+	} {
+		if strings.Contains(backup, forbidden) {
+			t.Errorf("reference backup contains forbidden plaintext or deployment-environment path %q", forbidden)
+		}
+	}
+}
+
 func TestBackupBindKeyIsAssignedAfterArguments(t *testing.T) {
 	backup := readFile(t, filepath.Join(deployRoot(t), "scripts", "Backup.sh"))
 	declaration := "local service=$1 container=$2 source=$3 destination=$4 capture=${5:-1} key actual"
