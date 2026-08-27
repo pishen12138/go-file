@@ -212,6 +212,105 @@ func TestAssetsAreSelfContainedAndAvoidInlineCode(t *testing.T) {
 	}
 }
 
+func TestLocalizationAssetsAreCompleteAndChineseByDefault(t *testing.T) {
+	html := string(indexHTML)
+	javascript := string(appJS)
+	if !strings.Contains(html, `<html lang="zh-CN">`) || !strings.Contains(html, `<title>GFS 文件中转台</title>`) {
+		t.Fatal("HTML is not Simplified Chinese by default")
+	}
+	for _, required := range []string{
+		`id="language-switcher"`, `data-locale="zh-CN"`, `data-locale="en"`,
+		`class="language-switcher language-switcher-inline"`, `data-language-switcher`,
+		`data-i18n="login.button"`, `data-i18n="upload.button"`, `data-i18n="share.createButton"`,
+		`data-i18n-aria-label="language.label"`, `applyLocale("zh-CN")`,
+	} {
+		if !strings.Contains(html+javascript, required) {
+			t.Errorf("localization assets are missing %q", required)
+		}
+	}
+
+	zhStart := strings.Index(javascript, `"zh-CN": {`)
+	enStart := strings.Index(javascript, `"en": {`)
+	tablesEnd := strings.Index(javascript, "\n  };\n  let locale")
+	if zhStart < 0 || enStart <= zhStart || tablesEnd <= enStart {
+		t.Fatal("translation tables do not have the expected closed structure")
+	}
+	keyPattern := regexp.MustCompile(`(?m)^\s{6}"([A-Za-z][A-Za-z0-9_.-]+)":`)
+	collect := func(name, table string) map[string]bool {
+		t.Helper()
+		keys := make(map[string]bool)
+		for _, match := range keyPattern.FindAllStringSubmatch(table, -1) {
+			if keys[match[1]] {
+				t.Errorf("%s translation table contains duplicate key %q", name, match[1])
+			}
+			keys[match[1]] = true
+		}
+		if len(keys) < 100 {
+			t.Errorf("%s translation table has only %d keys", name, len(keys))
+		}
+		return keys
+	}
+	zhKeys := collect("zh-CN", javascript[zhStart:enStart])
+	enKeys := collect("en", javascript[enStart:tablesEnd])
+	for key := range zhKeys {
+		if !enKeys[key] {
+			t.Errorf("English translation table is missing %q", key)
+		}
+	}
+	for key := range enKeys {
+		if !zhKeys[key] {
+			t.Errorf("Simplified Chinese translation table is missing %q", key)
+		}
+	}
+
+	attributePattern := regexp.MustCompile(`\bdata-i18n(?:-aria-label|-runtime)?="([A-Za-z][A-Za-z0-9_.-]+)"`)
+	for _, match := range attributePattern.FindAllStringSubmatch(html, -1) {
+		if !zhKeys[match[1]] || !enKeys[match[1]] {
+			t.Errorf("HTML localization key %q is not present in both tables", match[1])
+		}
+	}
+	for _, required := range []string{
+		"login.sessionEnded", "upload.completeWithID", "resources.deleteConfirm", "listener.enableRisk",
+		"share.revokeConfirm", "error.login_failed", "error.origin_rejected", "error.csrf_rejected", "error.commit_unknownWithID",
+	} {
+		if !zhKeys[required] || !enKeys[required] {
+			t.Errorf("runtime localization key %q is not present in both tables", required)
+		}
+	}
+
+	for _, forbidden := range []string{"localStorage", "sessionStorage", "document.cookie =", "location.search", "location.hash"} {
+		if strings.Contains(javascript, forbidden) {
+			t.Errorf("localization persists state through forbidden sink %q", forbidden)
+		}
+	}
+	applyLocale := regexp.MustCompile(`(?s)function applyLocale\(nextLocale\) \{(.*?)\n  \}`).FindStringSubmatch(javascript)
+	if len(applyLocale) != 2 {
+		t.Fatal("applyLocale function was not found")
+	}
+	for _, forbidden := range []string{"renderResources()", "renderShares()", "renderHTTPListenerControl("} {
+		if strings.Contains(applyLocale[1], forbidden) {
+			t.Errorf("language switching rebuilds business controls through %q", forbidden)
+		}
+	}
+	css := string(appCSS)
+	if strings.Contains(css, ".system-note span {") || !strings.Contains(css, `.system-note > span[aria-hidden="true"]`) {
+		t.Error("system-note indicator styling is not limited to the decorative span")
+	}
+	dialogStart := strings.Index(html, `<dialog id="share-dialog"`)
+	dialogEnd := strings.Index(html[dialogStart:], `</dialog>`)
+	if dialogStart < 0 || dialogEnd < 0 || !strings.Contains(html[dialogStart:dialogStart+dialogEnd], `data-language-switcher`) {
+		t.Error("modal Share controls do not contain an operable language switcher")
+	}
+	if strings.Contains(css, "flex-direction: column-reverse") {
+		t.Error("mobile visual order disagrees with DOM focus order")
+	}
+	for _, required := range []string{`copyButtonState: "idle"`, `state.copyButtonState = "copying"`, `state.copyButtonState = "copied"`, `"share.copyingButton"`} {
+		if !strings.Contains(javascript, required) {
+			t.Errorf("copy localization state is missing %q", required)
+		}
+	}
+}
+
 func TestHTTPListenerUIIsHTTPSAdminGatedAndDoesNotPersistSecrets(t *testing.T) {
 	javascript := string(appJS)
 	for _, required := range []string{

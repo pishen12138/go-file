@@ -14,7 +14,7 @@
 | 任意字节上传、私有存储、SHA-256 完整性 | 已实现 | SQLite E2E、Linux 文件系统和容量/故障测试 |
 | Resource 所有者/管理员列表、元数据、下载、删除 | 已实现 | 多用户隔离、管理员覆盖、附件响应验收 |
 | 高熵、可过期、可撤销的同源 Share | 已实现 | 生命周期、日志脱敏和同源剩余风险验收 |
-| 嵌入式 HTML/CSS/原生 JavaScript UI | 已实现 | 桌面/移动端、键盘和无第三方请求检查 |
+| 嵌入式 HTML/CSS/原生 JavaScript UI | 已实现 | 默认简体中文、当前页面英文切换、桌面/移动端、键盘和无第三方请求检查 |
 | 双方言迁移与 live schema 校验，最新 v6 | 已实现，含 v5 Resource authority transition、迁移前精确 prefix 与锁内复核 | 固定 MySQL 8.4 upgrade、drift 和双模式实测 |
 | secret-file 输入、bootstrap 策略、`/healthz`、`/readyz` | 已实现 | Linux 权限负向测试和实际 secrets 挂载验收 |
 | 单应用实例与数据库排他租约 | 已实现 | 第二副本启动失败测试 |
@@ -73,7 +73,7 @@ go run -tags=mysql84integration ./internal/liveproof/cmd/mysql84evidence
 - 下载：普通 Resource 与 Share 都固定 `application/octet-stream`、`attachment`、`nosniff`、`no-store`、CSP、`no-referrer`；正文 SHA-256 相同；任何 `Range` 返回 `400`。
 - Share：验证 token 仅创建时返回、数据库/审计/日志无明文；有效下载成功；到期、主动撤销和 Resource 删除后立即 `404`。
 - 路由：逐项检查 32 条精确 method/path route；旧 `/api/file`、`/upload`、`/image`、`/explorer`、`/video` 及大小写/斜杠变体保持 `404` 且无重定向。
-- UI：在当前桌面与移动浏览器检查登录、上传、分页、下载、删除、Share 创建/复制/撤销；检查键盘基本可用、无横向溢出、无第三方网络请求和无内联脚本放宽 CSP。
+- UI：在当前桌面与移动浏览器检查简体中文默认界面、中英文即时切换、登录、上传、分页、下载、删除、Share 创建/复制/撤销；检查静态及运行时文案无中英混杂、键盘基本可用、无横向溢出、无第三方网络请求和无内联脚本放宽 CSP。
 
 完成条件：功能正向与安全负向用例均通过，失败响应不泄露路径、DSN、secret、对象存在性或完整 Share URL。
 

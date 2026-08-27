@@ -85,6 +85,70 @@ button {
   transform: translateY(0);
 }
 
+.language-switcher {
+  position: fixed;
+  z-index: 110;
+  right: 18px;
+  bottom: 18px;
+  display: inline-flex;
+  border: 1px solid var(--line-light);
+  padding: 3px;
+  gap: 2px;
+  background: rgb(13 16 18 / 0.94);
+  box-shadow: 6px 6px 0 rgb(7 9 10 / 0.72);
+  backdrop-filter: blur(10px);
+}
+
+.language-switcher button {
+  min-width: 48px;
+  min-height: 34px;
+  border: 0;
+  padding: 0 10px;
+  color: var(--paper-muted);
+  background: transparent;
+  cursor: pointer;
+  font-family: ui-monospace, "Cascadia Mono", monospace;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.language-switcher button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--acid);
+}
+
+.language-switcher button:focus-visible {
+  outline: 2px solid var(--acid);
+  outline-offset: 3px;
+}
+
+.language-switcher-inline {
+  position: static;
+  z-index: auto;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+html[lang="zh-CN"] .setup-statement h1,
+html[lang="zh-CN"] .login-statement h1,
+html[lang="zh-CN"] .workspace-heading h1 {
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  letter-spacing: -0.07em;
+  line-height: 0.92;
+}
+
+html[lang="zh-CN"] .eyebrow,
+html[lang="zh-CN"] .sequence,
+html[lang="zh-CN"] .account-label,
+html[lang="zh-CN"] .one-time-label,
+html[lang="zh-CN"] .stacked-form label,
+html[lang="zh-CN"] .field-group label,
+html[lang="zh-CN"] .listener-facts dt,
+html[lang="zh-CN"] .listener-form label {
+  letter-spacing: 0.08em;
+}
+
 .setup-loading {
   display: flex;
   min-height: 100vh;
@@ -323,7 +387,7 @@ button {
   text-transform: uppercase;
 }
 
-.system-note span {
+.system-note > span[aria-hidden="true"] {
   width: 9px;
   height: 9px;
   border-radius: 50%;
@@ -883,6 +947,13 @@ input:focus-visible {
   white-space: nowrap;
 }
 
+.dialog-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+}
+
 .share-create,
 .share-index {
   padding: 30px;
@@ -1099,6 +1170,11 @@ input:focus-visible {
 }
 
 @media (max-width: 640px) {
+  .language-switcher {
+    right: 12px;
+    bottom: 12px;
+  }
+
   .setup-aside,
   .setup-card {
     padding: 28px 22px;
@@ -1235,6 +1311,11 @@ input:focus-visible {
   .share-create,
   .share-index {
     padding: 22px 18px;
+  }
+
+  .dialog-actions {
+    align-items: flex-end;
+    flex-direction: column;
   }
 
   .share-form,
