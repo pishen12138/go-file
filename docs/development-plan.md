@@ -378,7 +378,7 @@ Vue 登录/安装壳（2026-09-27）：登录/安装模板迁入 `AuthShell.vue`
 
 已完成切片（2026-09-30）：私有资源 UTC 创建日期范围、当前公开状态筛选与分页游标绑定；公开列表/卡片文件名和标签展示、图片详情预览、详情/原图链接复制与二维码，以及 Session 公开图片原图二维码均已落地。浏览器回归发现旧 `app.js` 薄 bridge 拒绝新增查询参数，修复后在 Debian 13 使用同源归档通过 Linux/CGO 全仓 test/vet、普通用户 Chromium mock-API 桌面/移动端冒烟，Oracle MySQL 8.4 `partial_revokes=OFF/ON` 均通过含新筛选的 liveproof；Node 44 项、前端构建和 npm audit 0 通过。隔离测试证据仅在仓库外 `_temp/go-file-platform/artifacts/`；这些是开发验证，不是完整真实服务端产品 E2E 或候选发布验收。
 
-真实服务端 E2E 起步（2026-09-30）：新增固定时钟 SQLite fixture 上的本机 TLS HTTP 客户端回归，经过真实 Cookie/CSRF 往返验证网页、初始化、登录、Session 图片上传并公开、私有库公开状态筛选、管理员全站资源读取、匿名原图字节及退出后拒绝；Debian 13 Linux/CGO 全仓 test/vet 通过。此回归不是 Chromium 联通真实服务端的完整产品 E2E，也不覆盖完整管理员治理操作与正式候选矩阵。
+真实服务端 E2E 起步（2026-09-30）：固定时钟 SQLite fixture 上的本机 TLS HTTP 客户端回归，经过真实 Cookie/CSRF 往返验证网页、初始化、登录、Session 图片上传并公开、私有库公开状态筛选、管理员全站资源读取、匿名原图字节及退出后拒绝；Debian 13 Linux/CGO 全仓 test/vet 通过。另有 Debian 13 普通用户 Chromium 连本机实际 HTTP/SQLite 服务端的 opt-in 回归（`-tags browser_e2e`），桌面/移动端窗口验证安装、登录、会话 Cookie/CSRF、网页图片发布及匿名原图、管理员隐藏及匿名链接失效、退出和认证表单焦点。该开发验证只覆盖所列路径；未完成认证控制器迁入 Vue、完整产品 E2E 或正式候选矩阵。
 
 1. 认证控制器过渡状态收口；组件行为、桌面/移动端、键盘和可访问性验证，以及真实服务端产品 E2E（包含管理员治理）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。
 

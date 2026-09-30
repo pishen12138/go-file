@@ -942,6 +942,12 @@ func newSQLiteIntegrationStack(t *testing.T) sqliteIntegrationStack {
 }
 
 func newSQLiteIntegrationStackWithTransport(t *testing.T, httpAccessFull, hstsEnabled bool) sqliteIntegrationStack {
+	return newSQLiteIntegrationStackForHost(t, httpAccessFull, hstsEnabled, "app.example", func() time.Time {
+		return time.Date(2026, 7, 26, 12, 0, 0, 123456000, time.UTC)
+	})
+}
+
+func newSQLiteIntegrationStackForHost(t *testing.T, httpAccessFull, hstsEnabled bool, host string, clock func() time.Time) sqliteIntegrationStack {
 	t.Helper()
 	name := strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())
 	dsn := fmt.Sprintf("file:secureapp-%s?mode=memory&cache=shared&_foreign_keys=on&_busy_timeout=10000", name)
@@ -954,9 +960,6 @@ func newSQLiteIntegrationStackWithTransport(t *testing.T, httpAccessFull, hstsEn
 	t.Cleanup(func() { _ = db.Close() })
 	if err := migrate.Apply(context.Background(), db, migrate.SQLite); err != nil {
 		t.Fatalf("migrate.Apply() error = %v", err)
-	}
-	clock := func() time.Time {
-		return time.Date(2026, 7, 26, 12, 0, 0, 123456000, time.UTC)
 	}
 	if _, err := db.Exec(`UPDATE schema_migrations SET applied_at = ? WHERE version = 12`, clock().UnixMicro()); err != nil {
 		t.Fatalf("align v12 migration cutover with test clock: %v", err)
@@ -1007,7 +1010,7 @@ func newSQLiteIntegrationStackWithTransport(t *testing.T, httpAccessFull, hstsEn
 		t.Fatalf("intake.New() error = %v", err)
 	}
 	t.Cleanup(func() { _ = intakeService.Close() })
-	policy, err := httpsecurity.NewHostPolicy(httpsecurity.HostPolicyAllowlist, []string{"app.example"})
+	policy, err := httpsecurity.NewHostPolicy(httpsecurity.HostPolicyAllowlist, []string{host})
 	if err != nil {
 		t.Fatalf("NewHostPolicy() error = %v", err)
 	}
