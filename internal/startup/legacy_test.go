@@ -87,6 +87,19 @@ func TestApplyMigrationsSQLiteAndReentry(t *testing.T) {
 	if err := ApplyMigrations(ctx, db, migrate.SQLite); err != nil {
 		t.Fatal(err)
 	}
+	preflight, err := inspectMigrationPreflight(ctx, db, migrate.SQLite)
+	if err != nil || !preflight.current {
+		t.Fatalf("second v9 preflight = %+v, %v; want current", preflight, err)
+	}
+	for _, table := range []string{
+		"m3_groups", "m3_user_group_memberships", "m3_user_policy_overrides", "m3_api_tokens", "m3_api_token_scopes", "m3_api_token_authority",
+		"m4_folders", "m4_blobs", "m4_resources", "m4_tags", "m4_resource_tags", "m4_content_authority",
+		"m5_publications", "m5_publication_public_ids", "m5_publication_heads", "m5_publication_blocks", "m5_publication_counters", "m5_publication_access_events",
+	} {
+		if !startupTableExists(t, db, table) {
+			t.Errorf("v9 inventory is missing %q", table)
+		}
+	}
 	if err := ApplyMigrations(ctx, db, migrate.SQLite); err != nil {
 		t.Fatalf("reentry: %v", err)
 	}

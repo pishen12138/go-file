@@ -130,6 +130,59 @@ func inspectMigrationPreflight(ctx context.Context, db *sql.DB, dialect migrate.
 	if applied >= 6 {
 		expected["m1_http_listener_control"] = true
 	}
+	if applied >= 7 {
+		expected["m3_groups"] = true
+		expected["m3_user_group_memberships"] = true
+		expected["m3_user_policy_overrides"] = true
+		expected["m3_api_tokens"] = true
+		expected["m3_api_token_scopes"] = true
+		expected["m3_api_token_authority"] = true
+	}
+	if applied >= 8 {
+		expected["m4_folders"] = true
+		expected["m4_blobs"] = true
+		expected["m4_resources"] = true
+		expected["m4_tags"] = true
+		expected["m4_resource_tags"] = true
+		expected["m4_content_authority"] = true
+	}
+	if applied >= 9 {
+		expected["m5_publications"] = true
+		expected["m5_publication_public_ids"] = true
+		expected["m5_publication_heads"] = true
+		expected["m5_publication_blocks"] = true
+		expected["m5_publication_counters"] = true
+		expected["m5_publication_access_events"] = true
+	}
+	if applied >= 10 {
+		expected["m6_shares"] = true
+		expected["m6_share_download_policies"] = true
+		expected["m6_share_counters"] = true
+		expected["m6_runtime_instances"] = true
+		expected["m6_transfer_attempts"] = true
+		expected["m6_share_access_events"] = true
+		expected["m6_share_authority"] = true
+	}
+	if applied >= 11 {
+		expected["storage_quota_accounts"] = true
+		expected["storage_quota_reservations"] = true
+		expected["storage_quota_objects"] = true
+	}
+	if applied >= 12 {
+		expected["transfer_buckets"] = true
+		expected["traffic_attempts"] = true
+		expected["traffic_attempt_reservations"] = true
+	}
+	if applied >= 13 {
+		expected["recycle_entries"] = true
+		expected["purge_jobs"] = true
+	}
+	if applied >= 14 {
+		expected["resource_derivatives"] = true
+	}
+	if applied >= 15 {
+		expected["site_indexing_setting"] = true
+	}
 	if len(objects) != len(expected) {
 		return migrationPreflight{}, ErrUnsafeInstallState
 	}

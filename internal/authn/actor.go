@@ -15,6 +15,8 @@ type actorRequirements struct {
 	admin       bool
 	sessionOnly bool
 	scopes      []Scope
+	v2Scopes    []TokenScope
+	capability  Capability
 }
 
 type validatedActor struct {
@@ -52,14 +54,17 @@ func (m *Manager) validateActorTx(ctx context.Context, tx *sql.Tx, actor Actor, 
 	if !m.actorProofValid(actor) {
 		return validatedActor{}, ErrUnauthenticated
 	}
-	if requirements.sessionOnly && actor.kind != actorSession {
-		return validatedActor{}, ErrPermissionDenied
+	if requirements.sessionOnly && actor.kind == actorTokenV2 {
+		return validatedActor{}, ErrUnauthenticated
 	}
 	if actor.kind == actorSession {
 		return m.validateSessionActorTx(ctx, tx, actor, requirements)
 	}
 	if actor.kind == actorToken {
 		return m.validateTokenActorTx(ctx, tx, actor, requirements)
+	}
+	if actor.kind == actorTokenV2 {
+		return m.validateTokenV2ActorTx(ctx, tx, actor, requirements)
 	}
 	return validatedActor{}, ErrUnauthenticated
 }
@@ -97,6 +102,24 @@ func (m *Manager) validateSessionActorTx(ctx context.Context, tx *sql.Tx, actor 
 		}
 		return validatedActor{}, &terminalActorError{}
 	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return validatedActor{}, err
+	}
+	if p1Active {
+		policy, err := m.effectivePolicyTx(ctx, tx, userID)
+		if err != nil || !policy.Capabilities.CanLogin || policy.Group.Status != GroupStatusActive {
+			return validatedActor{}, ErrUnauthenticated
+		}
+		if requirements.capability != "" {
+			allowed, known := capabilityAllowed(policy.Capabilities, requirements.capability)
+			if !known || !allowed {
+				return validatedActor{}, ErrPermissionDenied
+			}
+		}
+	} else if requirements.capability != "" {
+		return validatedActor{}, ErrPermissionDenied
+	}
 	if requirements.admin && role != RoleAdmin {
 		return validatedActor{}, ErrPermissionDenied
 	}
@@ -104,6 +127,13 @@ func (m *Manager) validateSessionActorTx(ctx context.Context, tx *sql.Tx, actor 
 }
 
 func (m *Manager) validateTokenActorTx(ctx context.Context, tx *sql.Tx, actor Actor, requirements actorRequirements) (validatedActor, error) {
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return validatedActor{}, err
+	}
+	if p1Active {
+		return validatedActor{}, ErrUnauthenticated
+	}
 	var userID, tokenAuth, currentAuth, reset, created int64
 	var lookup, storedMAC []byte
 	var username, role, status, encodedScopes, keyID string
@@ -112,7 +142,7 @@ func (m *Manager) validateTokenActorTx(ctx context.Context, tx *sql.Tx, actor Ac
 	if m.dialect == migrate.MySQL {
 		query += ` FOR UPDATE`
 	}
-	err := tx.QueryRowContext(ctx, query, actor.credentialID).Scan(&userID, &lookup, &storedMAC, &keyID, &encodedScopes, &tokenAuth, &created, &expires, &revoked, &lastUsed, &username, &role, &status, &reset, &currentAuth)
+	err = tx.QueryRowContext(ctx, query, actor.credentialID).Scan(&userID, &lookup, &storedMAC, &keyID, &encodedScopes, &tokenAuth, &created, &expires, &revoked, &lastUsed, &username, &role, &status, &reset, &currentAuth)
 	if err != nil || userID != actor.userID || subtle.ConstantTimeCompare(lookup, actor.lookup) != 1 || len(storedMAC) != 32 || subtle.ConstantTimeCompare(storedMAC, actor.credentialMAC) != 1 || keyID != m.keys.Tokens.ID {
 		return validatedActor{}, ErrUnauthenticated
 	}
@@ -142,6 +172,9 @@ func (m *Manager) validateTokenActorTx(ctx context.Context, tx *sql.Tx, actor Ac
 	if err != nil {
 		return validatedActor{}, ErrUnauthenticated
 	}
+	if requirements.sessionOnly {
+		return validatedActor{}, ErrPermissionDenied
+	}
 	if requirements.admin && role != RoleAdmin {
 		return validatedActor{}, ErrPermissionDenied
 	}
@@ -166,6 +199,19 @@ func expiredWithSkew(now, expiry time.Time) bool {
 
 func hasScopes(actual, required []Scope) bool {
 	available := make(map[Scope]bool, len(actual))
+	for _, scope := range actual {
+		available[scope] = true
+	}
+	for _, scope := range required {
+		if !available[scope] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasTokenV2Scopes(actual, required []TokenScope) bool {
+	available := make(map[TokenScope]bool, len(actual))
 	for _, scope := range actual {
 		available[scope] = true
 	}

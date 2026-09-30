@@ -298,6 +298,20 @@ func (m *Manager) Login(ctx context.Context, request LoginRequest) (SessionCrede
 	if err != nil || !bytes.Equal(beforeUser.PasswordHash, currentHash) {
 		return SessionCredentials{}, ErrAuditIntegrity
 	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return SessionCredentials{}, err
+	}
+	if p1Active {
+		policy, err := m.effectivePolicyTx(ctx, tx, user.ID)
+		if err != nil || policy.Group.Status != GroupStatusActive || !policy.Capabilities.CanLogin {
+			if err := commit(tx); err != nil {
+				return SessionCredentials{}, err
+			}
+			denialReason = "credentials_rejected"
+			return SessionCredentials{}, ErrInvalidCredentials
+		}
+	}
 	if rehash != "" {
 		result, updateErr := tx.ExecContext(ctx, `UPDATE m1_users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?`, []byte(rehash), now.UnixMicro(), user.ID, currentHash)
 		if updateErr != nil {
@@ -566,6 +580,19 @@ func (m *Manager) AuthenticateSession(ctx context.Context, raw string, metadata 
 			return SessionPrincipal{}, err
 		}
 		return SessionPrincipal{}, ErrUnauthenticated
+	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return SessionPrincipal{}, err
+	}
+	if p1Active {
+		policy, err := m.effectivePolicyTx(ctx, tx, principal.UserID)
+		if err != nil {
+			return SessionPrincipal{}, err
+		}
+		if policy.Group.Status != GroupStatusActive || !policy.Capabilities.CanLogin {
+			return SessionPrincipal{}, ErrPermissionDenied
+		}
 	}
 	if now.Before(principal.IdleExpiresAt) && !now.Before(principal.LastSeenAt.Add(m.sessionLastUseWriteInterval())) {
 		window := m.sessionIdle

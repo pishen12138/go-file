@@ -65,6 +65,10 @@ func TestBuildSQLiteListensOnlyAfterSafetyGates(t *testing.T) {
 	if err := runtime.db.QueryRow(`SELECT COUNT(*) FROM m1_install_state WHERE id = 1 AND installed_at IS NULL`).Scan(&stateRows); err != nil || stateRows != 1 {
 		t.Fatalf("fresh install state rows = %d, %v", stateRows, err)
 	}
+	var runtimeRows int
+	if err := runtime.db.QueryRow(`SELECT COUNT(*) FROM m6_runtime_instances`).Scan(&runtimeRows); err != nil || runtimeRows != 0 {
+		t.Fatalf("pre-bootstrap runtime rows = %d, %v; want 0", runtimeRows, err)
+	}
 	if err := runtime.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -74,6 +78,81 @@ func TestBuildSQLiteListensOnlyAfterSafetyGates(t *testing.T) {
 	if listener.CloseCount() != 1 {
 		t.Fatalf("listener close count = %d, want 1", listener.CloseCount())
 	}
+}
+
+func TestReconcileStartupPurgesClassifiesStorageOutcome(t *testing.T) {
+	storageErr := errors.New("storage outcome uncertain")
+	claim := authn.PurgeClaim{
+		JobID: 1, ResourceID: 2, BlobID: 2, ClaimID: "claim", ClaimExpiresAt: time.Unix(1, 0),
+		StorageKey: strings.Repeat("a", 64), ArtifactID: strings.Repeat("b", 64), ArtifactIdentity: strings.Repeat("c", 48),
+		Size: 3, SHA256: bytes.Repeat([]byte{0x12}, sha256.Size),
+	}
+	for _, test := range []struct {
+		name          string
+		outcome       intake.PurgeOutcome
+		storageErr    error
+		markErr       error
+		wantErr       error
+		wantMarks     int
+		wantCompletes int
+	}{
+		{name: "durably removed", outcome: intake.PurgeDurablyRemoved, wantCompletes: 1},
+		{name: "already absent", outcome: intake.PurgeAlreadyAbsent, wantCompletes: 1},
+		{name: "unknown", outcome: intake.PurgeUnknown, storageErr: storageErr, wantErr: storageErr, wantMarks: 1},
+		{name: "unknown already reconciled", outcome: intake.PurgeUnknown, storageErr: storageErr, markErr: authn.ErrConflict, wantErr: storageErr, wantMarks: 1},
+		{name: "identity or I/O uncertain", outcome: intake.PurgeNotRemoved, storageErr: intake.ErrUnsafeStorage, wantErr: intake.ErrUnsafeStorage},
+		{name: "ordinary failure", outcome: intake.PurgeNotRemoved, storageErr: storageErr, wantErr: storageErr},
+		{name: "never complete with error", outcome: intake.PurgeDurablyRemoved, storageErr: storageErr, wantErr: storageErr},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			authority := &fakeStartupPurgeAuthority{claim: claim, markErr: test.markErr}
+			storage := &fakeStartupPurgeStorage{outcome: test.outcome, err: test.storageErr}
+			err := reconcileStartupPurges(context.Background(), authority, storage)
+			if !errors.Is(err, test.wantErr) || test.wantErr == nil && err != nil {
+				t.Fatalf("reconcileStartupPurges() error = %v, want %v", err, test.wantErr)
+			}
+			if authority.marks != test.wantMarks || authority.completes != test.wantCompletes {
+				t.Fatalf("marks/completes = %d/%d, want %d/%d", authority.marks, authority.completes, test.wantMarks, test.wantCompletes)
+			}
+			if storage.descriptor.SHA256 != hex.EncodeToString(claim.SHA256) {
+				t.Fatalf("descriptor SHA256 = %q", storage.descriptor.SHA256)
+			}
+		})
+	}
+}
+
+type fakeStartupPurgeAuthority struct {
+	claim            authn.PurgeClaim
+	markErr          error
+	marks, completes int
+}
+
+func (fake *fakeStartupPurgeAuthority) NextPurgeReconciliation(context.Context) (authn.PurgeClaim, error) {
+	if fake.completes != 0 {
+		return authn.PurgeClaim{}, authn.ErrNotFound
+	}
+	return fake.claim, nil
+}
+
+func (fake *fakeStartupPurgeAuthority) MarkPurgeReconcileRequired(context.Context, authn.PurgeClaim) error {
+	fake.marks++
+	return fake.markErr
+}
+
+func (fake *fakeStartupPurgeAuthority) CompletePurge(context.Context, authn.PurgeClaim) error {
+	fake.completes++
+	return nil
+}
+
+type fakeStartupPurgeStorage struct {
+	outcome    intake.PurgeOutcome
+	err        error
+	descriptor intake.BlobDescriptor
+}
+
+func (fake *fakeStartupPurgeStorage) PurgeVerifiedBlob(_ context.Context, descriptor intake.BlobDescriptor) (intake.PurgeOutcome, error) {
+	fake.descriptor = descriptor
+	return fake.outcome, fake.err
 }
 
 func TestBuildPreListenFailuresNeverListen(t *testing.T) {
@@ -347,10 +426,20 @@ func TestBuildVerifiesInstalledAuditBeforeTighteningSessions(t *testing.T) {
 		_ = first.Close()
 		t.Fatalf("bootstrap status/body = %d/%q", response.Code, response.Body.String())
 	}
+	var activeRuntimeRows int
+	if err := first.db.QueryRow(`SELECT COUNT(*) FROM m6_runtime_instances WHERE current_marker = 1 AND state = 'active'`).Scan(&activeRuntimeRows); err != nil || activeRuntimeRows != 1 {
+		_ = first.Close()
+		t.Fatalf("post-bootstrap active runtime rows = %d, %v; want 1", activeRuntimeRows, err)
+	}
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
 	db := openPreparedDatabase(t, config.DatabaseSource)
+	var releasedRuntimeRows int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM m6_runtime_instances WHERE current_marker IS NULL AND state = 'released'`).Scan(&releasedRuntimeRows); err != nil || releasedRuntimeRows != 1 {
+		_ = db.Close()
+		t.Fatalf("released runtime rows = %d, %v; want 1", releasedRuntimeRows, err)
+	}
 	now := dependencies.Clock().UnixMicro()
 	idle := dependencies.Clock().Add(6 * time.Hour).UnixMicro()
 	absolute := dependencies.Clock().Add(12 * time.Hour).UnixMicro()
@@ -387,6 +476,19 @@ func TestBuildVerifiesInstalledAuditBeforeTighteningSessions(t *testing.T) {
 	}
 	if storedIdle != idle || storedAbsolute != absolute {
 		t.Fatalf("corrupt startup changed session deadlines to %d/%d, want %d/%d", storedIdle, storedAbsolute, idle, absolute)
+	}
+}
+
+func TestRuntimeLeaseHolderReadinessTracksClosing(t *testing.T) {
+	holder := &runtimeLeaseHolder{}
+	if err := holder.CheckReady(); err != nil {
+		t.Fatalf("CheckReady() before installation error = %v", err)
+	}
+	if err := holder.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if err := holder.CheckReady(); !errors.Is(err, authn.ErrServiceUnavailable) {
+		t.Fatalf("CheckReady() after close error = %v, want ErrServiceUnavailable", err)
 	}
 }
 
@@ -433,7 +535,7 @@ func TestBuildAuthenticatesInstalledAuditBeforePendingMigrations(t *testing.T) {
 	}
 }
 
-func TestBuildUpgradesAuthenticatedV1Installation(t *testing.T) {
+func TestBuildStopsAuthenticatedV1AtLegacyTokenTransitionBoundary(t *testing.T) {
 	config := validStartupConfig(t, ProxyMode)
 	dependencies := testDependencies()
 	db := createInstalledV1Database(t, config, dependencies)
@@ -441,30 +543,42 @@ func TestBuildUpgradesAuthenticatedV1Installation(t *testing.T) {
 		t.Fatal(err)
 	}
 	config.BootstrapSecret = nil
-	listener := newBlockingListener()
-	dependencies.Listen = func(string, string) (net.Listener, error) { return listener, nil }
-	runtime, err := build(context.Background(), config, dependencies, "linux")
-	if err != nil {
-		t.Fatalf("Build(authenticated v1) error = %v", err)
+	listenCalls := 0
+	dependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return newBlockingListener(), nil
 	}
-	if err := runtime.Close(); err != nil {
-		t.Fatal(err)
+	runtime, err := build(context.Background(), config, dependencies, "linux")
+	if runtime != nil || !errors.Is(err, migrate.ErrLegacyTokenAuthorityTransitionRequired) || listenCalls != 0 {
+		if runtime != nil {
+			_ = runtime.Close()
+		}
+		t.Fatalf("Build(authenticated v1) = %v, %v; listener calls=%d", runtime, err, listenCalls)
 	}
 	db = openPreparedDatabase(t, config.DatabaseSource)
 	defer db.Close()
 	var migrations int64
-	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil || migrations != int64(len(migrate.Catalog())) {
-		t.Fatalf("migration rows = %d, %v; want %d", migrations, err, len(migrate.Catalog()))
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil || migrations != 6 {
+		t.Fatalf("migration rows = %d, %v; want clean v6", migrations, err)
 	}
 	if !sqliteColumnExists(t, db, "m1_upload_intakes", "artifact_expected") || !startupTableExists(t, db, "m2_resources") || !startupTableExists(t, db, "m2_resource_shares") || !startupTableExists(t, db, "m2_resource_projection_versions") {
-		t.Fatal("authenticated v1 installation was not fully upgraded")
+		t.Fatal("authenticated v1 installation did not reach the clean v6 transition boundary")
+	}
+	if startupTableExists(t, db, "m3_groups") {
+		t.Fatal("ordinary startup crossed the authenticated v7 transition boundary")
 	}
 }
 
 func TestResourceAuthorityOperatorFlowNeverListensAndAllowsStartup(t *testing.T) {
 	config := validStartupConfig(t, ProxyMode)
 	dependencies := testDependencies()
-	db := createInstalledCurrentDatabase(t, config, dependencies)
+	db := createInstalledV1Database(t, config, dependencies)
+	if err := migrate.Apply(context.Background(), db, migrate.SQLite); !errors.Is(err, migrate.ErrLegacyTokenAuthorityTransitionRequired) {
+		t.Fatalf("prepare installed v6 error = %v, want transition required", err)
+	}
+	if err := migrate.VerifyCatalogPrefixSchema(context.Background(), db, migrate.SQLite, 6); err != nil {
+		t.Fatalf("VerifyCatalogPrefixSchema(v6 Resource fixture) error = %v", err)
+	}
 	hasher, err := password.New(password.Options{Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
@@ -515,7 +629,7 @@ func TestResourceAuthorityOperatorFlowNeverListensAndAllowsStartup(t *testing.T)
 	if result, err := db.Exec(`DELETE FROM schema_migrations WHERE version IN (5, 6)`); err != nil {
 		t.Fatal(err)
 	} else if changed, err := result.RowsAffected(); err != nil || changed != 2 {
-		t.Fatalf("deleted v5/v6 ledger rows = %d, %v", changed, err)
+		t.Fatalf("deleted v5-v6 ledger rows = %d, %v", changed, err)
 	}
 	var auditCount int64
 	if err := db.QueryRow(`SELECT COUNT(*) FROM m1_audit_events`).Scan(&auditCount); err != nil {
@@ -602,6 +716,17 @@ func TestResourceAuthorityOperatorFlowNeverListensAndAllowsStartup(t *testing.T)
 	if err := runResourceAuthorityTransition(context.Background(), config, operatorDependencies, "linux", digest); !errors.Is(err, migrate.ErrResourceAuthorityTransitionComplete) {
 		t.Fatalf("runResourceAuthorityTransition(repeat) error = %v, want complete", err)
 	}
+	output.Reset()
+	if err := runLegacyTokenAuthorityTransition(context.Background(), config, operatorDependencies, "linux", ""); err != nil {
+		t.Fatalf("runLegacyTokenAuthorityTransition(inspect) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	legacyTokenDigest := strings.TrimSpace(output.String())
+	if len(legacyTokenDigest) != sha256.Size*2 || strings.ToLower(legacyTokenDigest) != legacyTokenDigest {
+		t.Fatalf("legacy token inspection digest = %q", legacyTokenDigest)
+	}
+	if err := runLegacyTokenAuthorityTransition(context.Background(), config, operatorDependencies, "linux", legacyTokenDigest); err != nil {
+		t.Fatalf("runLegacyTokenAuthorityTransition(apply) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
 	if listenCalls != 0 {
 		t.Fatalf("operator listener calls = %d, want 0", listenCalls)
 	}
@@ -613,8 +738,40 @@ func TestResourceAuthorityOperatorFlowNeverListensAndAllowsStartup(t *testing.T)
 		return newBlockingListener(), nil
 	}
 	runtime, err := build(context.Background(), config, startupDependencies, "linux")
+	if runtime != nil || !errors.Is(err, migrate.ErrContentAuthorityTransitionRequired) || startupListenCalls != 0 {
+		if runtime != nil {
+			_ = runtime.Close()
+		}
+		t.Fatalf("Build(before Content Authority transition) = %v, %v; listener calls=%d", runtime, err, startupListenCalls)
+	}
+	output.Reset()
+	if err := runContentAuthorityTransition(context.Background(), config, operatorDependencies, "linux", ""); err != nil {
+		t.Fatalf("runContentAuthorityTransition(inspect) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	contentDigest := strings.TrimSpace(output.String())
+	if len(contentDigest) != sha256.Size*2 || strings.ToLower(contentDigest) != contentDigest {
+		t.Fatalf("content authority inspection digest = %q", contentDigest)
+	}
+	if err := runContentAuthorityTransition(context.Background(), config, operatorDependencies, "linux", contentDigest); err != nil {
+		t.Fatalf("runContentAuthorityTransition(apply) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	if listenCalls != 0 {
+		t.Fatalf("operator listener calls after Content Authority transition = %d, want 0", listenCalls)
+	}
+	output.Reset()
+	if err := runShareAuthorityTransition(context.Background(), config, operatorDependencies, "linux", ""); err != nil {
+		t.Fatalf("runShareAuthorityTransition(inspect) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	shareDigest := strings.TrimSpace(output.String())
+	if len(shareDigest) != sha256.Size*2 || strings.ToLower(shareDigest) != shareDigest {
+		t.Fatalf("share authority inspection digest = %q", shareDigest)
+	}
+	if err := runShareAuthorityTransition(context.Background(), config, operatorDependencies, "linux", shareDigest); err != nil {
+		t.Fatalf("runShareAuthorityTransition(apply) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	runtime, err = build(context.Background(), config, startupDependencies, "linux")
 	if err != nil {
-		t.Fatalf("Build(after Resource transition) error = %v (cause %v)", err, errors.Unwrap(err))
+		t.Fatalf("Build(after Content Authority transition) error = %v (cause %v)", err, errors.Unwrap(err))
 	}
 	if startupListenCalls != 1 {
 		_ = runtime.Close()
@@ -622,6 +779,112 @@ func TestResourceAuthorityOperatorFlowNeverListensAndAllowsStartup(t *testing.T)
 	}
 	if err := runtime.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLegacyTokenAuthorityOperatorRoutesTransitionInstalledV6(t *testing.T) {
+	environ := append(validDirectEnvironment(t), "GFP_BOOTSTRAP_SECRET="+encodedTestSecret(6))
+	config, err := ParseConfig(nil, environ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependencies := testDependencies()
+	db := createInstalledV1Database(t, config, dependencies)
+	err = migrate.Apply(context.Background(), db, migrate.SQLite)
+	if !errors.Is(err, migrate.ErrLegacyTokenAuthorityTransitionRequired) {
+		t.Fatalf("prepare installed v6 error = %v, want transition required", err)
+	}
+	if err := migrate.VerifyCatalogPrefixSchema(context.Background(), db, migrate.SQLite, 6); err != nil {
+		t.Fatalf("VerifyCatalogPrefixSchema(v6 fixture) error = %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	config.EraseSecrets()
+	environ = removeEnvironment(environ, "GFP_BOOTSTRAP_SECRET")
+
+	listenCalls := 0
+	operatorDependencies := testDependencies()
+	operatorDependencies.Listen = func(string, string) (net.Listener, error) {
+		listenCalls++
+		return nil, errors.New("operator must not listen")
+	}
+	var output bytes.Buffer
+	operatorDependencies.Output = &output
+	inspectArgs := []string{"operator", "legacy-token-authority-inspect"}
+	if err := run(context.Background(), inspectArgs, environ, operatorDependencies, "linux"); err != nil {
+		t.Fatalf("run(legacy token inspect) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	digest := strings.TrimSpace(output.String())
+	if len(digest) != sha256.Size*2 || strings.ToLower(digest) != digest {
+		t.Fatalf("legacy token inspection digest = %q", digest)
+	}
+	output.Reset()
+	if err := run(context.Background(), inspectArgs, environ, operatorDependencies, "linux"); err != nil || strings.TrimSpace(output.String()) != digest {
+		t.Fatalf("second legacy token inspection = %q, %v; want %q", strings.TrimSpace(output.String()), err, digest)
+	}
+	wrongDigest := strings.Repeat("0", sha256.Size*2)
+	if wrongDigest == digest {
+		wrongDigest = strings.Repeat("1", sha256.Size*2)
+	}
+	transitionArgs := []string{"operator", "legacy-token-authority-transition", wrongDigest}
+	if err := run(context.Background(), transitionArgs, environ, operatorDependencies, "linux"); !errors.Is(err, authn.ErrInvalidInput) {
+		t.Fatalf("run(legacy token transition wrong digest) error = %v, want ErrInvalidInput", err)
+	}
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	if startupTableExists(t, db, "m3_groups") {
+		t.Fatal("rejected legacy token transition created v7 tables")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	transitionArgs[2] = digest
+	if err := run(context.Background(), transitionArgs, environ, operatorDependencies, "linux"); err != nil {
+		t.Fatalf("run(legacy token transition) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	if listenCalls != 0 {
+		t.Fatalf("operator listener calls = %d, want 0", listenCalls)
+	}
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	preflight, err := inspectMigrationPreflight(context.Background(), db, migrate.SQLite)
+	if err != nil || preflight.current {
+		t.Fatalf("post-transition v7 preflight = %+v, %v; want clean non-current boundary", preflight, err)
+	}
+	if err := migrate.VerifyCatalogPrefixSchema(context.Background(), db, migrate.SQLite, 7); err != nil {
+		t.Fatalf("VerifyCatalogPrefixSchema(post-transition v7) error = %v", err)
+	}
+	for _, table := range []string{
+		"m3_groups", "m3_user_group_memberships", "m3_user_policy_overrides", "m3_api_tokens", "m3_api_token_scopes", "m3_api_token_authority",
+	} {
+		if !startupTableExists(t, db, table) {
+			t.Errorf("transitioned v7 inventory is missing %q", table)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	output.Reset()
+	contentInspectArgs := []string{"operator", "content-authority-inspect"}
+	if err := run(context.Background(), contentInspectArgs, environ, operatorDependencies, "linux"); err != nil {
+		t.Fatalf("run(content authority inspect) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	contentDigest := strings.TrimSpace(output.String())
+	if len(contentDigest) != sha256.Size*2 || strings.ToLower(contentDigest) != contentDigest {
+		t.Fatalf("content authority inspection digest = %q", contentDigest)
+	}
+	if err := run(context.Background(), []string{"operator", "content-authority-transition", contentDigest}, environ, operatorDependencies, "linux"); err != nil {
+		t.Fatalf("run(content authority transition) error = %v (cause %v)", err, errors.Unwrap(err))
+	}
+	if listenCalls != 0 {
+		t.Fatalf("operator listener calls after content transition = %d, want 0", listenCalls)
+	}
+	db = openPreparedDatabase(t, config.DatabaseSource)
+	defer db.Close()
+	preflight, err = inspectMigrationPreflight(context.Background(), db, migrate.SQLite)
+	if err != nil || preflight.current {
+		t.Fatalf("post-content-transition v9 preflight = %+v, %v; want clean non-current boundary", preflight, err)
 	}
 }
 
@@ -771,59 +1034,7 @@ func TestBuildRejectsShareProjectionTamperingBeforeListening(t *testing.T) {
 	}
 
 	db := openPreparedDatabase(t, config.DatabaseSource)
-	hasher, err := password.New(password.Options{Rand: rand.Reader})
-	if err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	manager, err := authn.New(authn.Options{
-		DB: db, Dialect: migrate.SQLite, Clock: dependencies.Clock, Random: rand.Reader, PasswordHasher: hasher,
-		Keys: config.Keys, ShareHMACKey: config.ShareHMACKey, SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
-	})
-	if err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	audit := authn.AuditMetadata{RequestID: "0123456789abcdef0123456789abcdef", Source: authn.SourceWeb}
-	preauth, err := manager.BeginLogin(context.Background(), audit)
-	if err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	session, err := manager.Login(context.Background(), authn.LoginRequest{Username: "admin", Password: []byte("correct horse battery staple"), PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: audit})
-	if err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	bound, err := manager.BindActor(context.Background(), session.Session.Actor, audit)
-	if err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	service, err := intake.New(config.IntakeRoot, manager.IntakeStore(), sufficientTestCapacity(), manager.IntakeAudit(), rand.Reader, intake.Options{MaxFileSize: config.MaxUploadBytes})
-	if err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	payload := []byte("startup share projection")
-	size := int64(len(payload))
-	upload, err := service.Upload(context.Background(), intake.Request{Principal: bound, OriginalFilename: "startup-share.bin", DeclaredMIME: "application/octet-stream", ExpectedSize: &size, Payload: bytes.NewReader(payload)})
-	if err != nil {
-		_ = service.Close()
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	share, err := manager.CreateShare(context.Background(), session.Session.Actor, upload.ResourceID, nil, audit)
-	if err != nil {
-		_ = service.Close()
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	if err := service.Close(); err != nil {
-		_ = db.Close()
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE m2_resource_shares SET token_hmac = ? WHERE id = ?`, bytes.Repeat([]byte{0x7b}, 32), share.Metadata.ID); err != nil {
+	if _, err := db.Exec(`UPDATE m6_share_authority SET legacy_inventory_digest = ? WHERE id = 1`, strings.Repeat("7", 64)); err != nil {
 		_ = db.Close()
 		t.Fatal(err)
 	}
@@ -934,6 +1145,7 @@ func TestBuildInstalledReentryRejectsSecretAndSucceedsWithoutIt(t *testing.T) {
 	}
 
 	secondDependencies := testDependencies()
+	secondDependencies.Random = bytes.NewReader(bytes.Repeat([]byte{0x7b}, 1<<20))
 	secondDependencies.Listen = func(string, string) (net.Listener, error) { return newBlockingListener(), nil }
 	if runtime, err := build(context.Background(), config, secondDependencies, "linux"); runtime != nil || !errors.Is(err, ErrBootstrapForbidden) {
 		if runtime != nil {
@@ -991,6 +1203,7 @@ func TestRestoreRebindOperatorNeverListensAndLeavesNormalStartupValid(t *testing
 	}
 
 	restartedDependencies := testDependencies()
+	restartedDependencies.Random = bytes.NewReader(bytes.Repeat([]byte{0x7b}, 1<<20))
 	restartedDependencies.Listen = func(string, string) (net.Listener, error) { return newBlockingListener(), nil }
 	restarted, err := build(context.Background(), config, restartedDependencies, "linux")
 	if err != nil {
@@ -1241,14 +1454,26 @@ func TestLegacySealOperatorExactRouteSealsWithoutListening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Login(context.Background(), authn.LoginRequest{
+	credentials, err := manager.Login(context.Background(), authn.LoginRequest{
 		Username: "admin", Password: []byte("new recovery administrator password"),
 		PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: metadata,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("Login(sealed recovery administrator) error = %v", err)
 	}
 	if _, err := manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("VerifyAuditChain(sealed startup route) error = %v", err)
+	}
+	policy, err := manager.ResolveEffectivePolicy(context.Background(), credentials.Session.Actor)
+	if err != nil || policy.Group.SystemKey == nil || *policy.Group.SystemKey != authn.SystemGroupDefaultAdmin {
+		t.Fatalf("ResolveEffectivePolicy(sealed startup route) = %+v, %v", policy, err)
+	}
+	var groups, memberships, overrides, authorities, transitions int64
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM m3_groups), (SELECT COUNT(*) FROM m3_user_group_memberships), (SELECT COUNT(*) FROM m3_user_policy_overrides), (SELECT COUNT(*) FROM m3_api_token_authority), (SELECT COUNT(*) FROM m1_audit_events WHERE action = 'api_token_authority.transition')`).Scan(&groups, &memberships, &overrides, &authorities, &transitions); err != nil {
+		t.Fatal(err)
+	}
+	if groups != 2 || memberships != 1 || overrides != 1 || authorities != 1 || transitions != 1 {
+		t.Fatalf("sealed startup P1 groups/memberships/overrides/authority/transitions = %d/%d/%d/%d/%d", groups, memberships, overrides, authorities, transitions)
 	}
 }
 
@@ -2322,8 +2547,9 @@ type startupLegacyAuditEvent struct {
 
 func createMinimalLegacyDatabase(t *testing.T, config Config) {
 	t.Helper()
-	db := migratedDatabase(t, config.DatabaseSource)
+	db := openPreparedDatabase(t, config.DatabaseSource)
 	defer db.Close()
+	applyStartupMigrationPrefix(t, db, 7)
 	occurred := time.Date(2026, 7, 25, 12, 0, 0, 123456000, time.UTC).UnixMicro()
 	actorID := int64(1)
 	beforeJSON := json.RawMessage(`{}`)
@@ -2359,6 +2585,41 @@ func createMinimalLegacyDatabase(t *testing.T, config Config) {
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func applyStartupMigrationPrefix(t *testing.T, db *sql.DB, applied int) {
+	t.Helper()
+	catalog := migrate.Catalog()
+	if applied < 1 || applied > len(catalog) {
+		t.Fatalf("invalid startup migration prefix %d", applied)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_migrations (version INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, dirty INTEGER NOT NULL CHECK (dirty IN (0, 1)), applied_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_migration_lock (id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migration_lock (id) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range catalog[:applied] {
+		statements, err := migration.Statements(migrate.SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatalf("apply startup migration %d: %v", migration.Version(), err)
+			}
+		}
+		checksum, err := migration.Checksum(migrate.SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, ?, ?, 0, ?)`, migration.Version(), migration.Name(), checksum, migration.Version()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

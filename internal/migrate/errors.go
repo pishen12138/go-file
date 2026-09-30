@@ -6,19 +6,26 @@ import (
 )
 
 var (
-	ErrNilDatabase                         = errors.New("migrate: nil database")
-	ErrUnsupportedDialect                  = errors.New("migrate: unsupported dialect")
-	ErrDirtyMigration                      = errors.New("migrate: dirty migration")
-	ErrChecksumMismatch                    = errors.New("migrate: checksum mismatch")
-	ErrCatalogMismatch                     = errors.New("migrate: catalog mismatch")
-	ErrNewerVersion                        = errors.New("migrate: database has a newer migration version")
-	ErrMigrationFailed                     = errors.New("migrate: migration failed")
-	ErrLockUnavailable                     = errors.New("migrate: migration lock unavailable")
-	ErrLockRelease                         = errors.New("migrate: migration lock release failed")
-	ErrDatabaseSettings                    = errors.New("migrate: incompatible database settings")
-	ErrSchemaDrift                         = errors.New("migrate: live schema differs from catalog")
-	ErrResourceAuthorityTransitionRequired = errors.New("migrate: offline Resource authority transition required")
-	ErrResourceAuthorityTransitionComplete = errors.New("migrate: Resource authority transition is already complete")
+	ErrNilDatabase                            = errors.New("migrate: nil database")
+	ErrUnsupportedDialect                     = errors.New("migrate: unsupported dialect")
+	ErrDirtyMigration                         = errors.New("migrate: dirty migration")
+	ErrChecksumMismatch                       = errors.New("migrate: checksum mismatch")
+	ErrCatalogMismatch                        = errors.New("migrate: catalog mismatch")
+	ErrNewerVersion                           = errors.New("migrate: database has a newer migration version")
+	ErrMigrationFailed                        = errors.New("migrate: migration failed")
+	ErrLockUnavailable                        = errors.New("migrate: migration lock unavailable")
+	ErrLockRelease                            = errors.New("migrate: migration lock release failed")
+	ErrDatabaseSettings                       = errors.New("migrate: incompatible database settings")
+	ErrReadOnlyDDL                            = errors.New("migrate: read-only transaction rejected schema change")
+	ErrSchemaDrift                            = errors.New("migrate: live schema differs from catalog")
+	ErrResourceAuthorityTransitionRequired    = errors.New("migrate: offline Resource authority transition required")
+	ErrResourceAuthorityTransitionComplete    = errors.New("migrate: Resource authority transition is already complete")
+	ErrLegacyTokenAuthorityTransitionRequired = errors.New("migrate: offline legacy token authority transition required")
+	ErrLegacyTokenAuthorityTransitionComplete = errors.New("migrate: legacy token authority transition is already complete")
+	ErrContentAuthorityTransitionRequired     = errors.New("migrate: offline content authority transition required")
+	ErrContentAuthorityTransitionComplete     = errors.New("migrate: content authority transition is already complete")
+	ErrShareAuthorityTransitionRequired       = errors.New("migrate: offline Share authority transition required")
+	ErrShareAuthorityTransitionComplete       = errors.New("migrate: Share authority transition is already complete")
 )
 
 // ResourceAuthorityTransitionError prevents ordinary migration from assigning
@@ -37,6 +44,54 @@ func (e *ResourceAuthorityTransitionError) Unwrap() error {
 
 func (e *ResourceAuthorityTransitionError) Is(target error) bool {
 	return target == ErrResourceAuthorityTransitionRequired || target == ErrSchemaDrift
+}
+
+// LegacyTokenAuthorityTransitionError prevents ordinary migration from
+// assigning v2 token and group authority for an installed v6 database.
+type LegacyTokenAuthorityTransitionError struct{}
+
+func (e *LegacyTokenAuthorityTransitionError) Error() string {
+	return ErrLegacyTokenAuthorityTransitionRequired.Error()
+}
+
+func (e *LegacyTokenAuthorityTransitionError) Unwrap() error {
+	return ErrLegacyTokenAuthorityTransitionRequired
+}
+
+func (e *LegacyTokenAuthorityTransitionError) Is(target error) bool {
+	return target == ErrLegacyTokenAuthorityTransitionRequired || target == ErrSchemaDrift
+}
+
+// ContentAuthorityTransitionError prevents ordinary migration from assigning
+// content authority to a legacy Resource projection without operator sealing.
+type ContentAuthorityTransitionError struct{}
+
+func (e *ContentAuthorityTransitionError) Error() string {
+	return ErrContentAuthorityTransitionRequired.Error()
+}
+
+func (e *ContentAuthorityTransitionError) Unwrap() error {
+	return ErrContentAuthorityTransitionRequired
+}
+
+func (e *ContentAuthorityTransitionError) Is(target error) bool {
+	return target == ErrContentAuthorityTransitionRequired || target == ErrSchemaDrift
+}
+
+// ShareAuthorityTransitionError prevents ordinary migration from replacing
+// legacy Share bearer authority without digest-bound operator acceptance.
+type ShareAuthorityTransitionError struct{}
+
+func (e *ShareAuthorityTransitionError) Error() string {
+	return ErrShareAuthorityTransitionRequired.Error()
+}
+
+func (e *ShareAuthorityTransitionError) Unwrap() error {
+	return ErrShareAuthorityTransitionRequired
+}
+
+func (e *ShareAuthorityTransitionError) Is(target error) bool {
+	return target == ErrShareAuthorityTransitionRequired || target == ErrSchemaDrift
 }
 
 // SchemaDriftError identifies a structural invariant without exposing row data.

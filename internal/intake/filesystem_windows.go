@@ -105,6 +105,12 @@ func openPrivateForVerification(path string) (*os.File, error) {
 	return file, nil
 }
 
+// Windows opens staged payloads without write sharing, so the retained handle
+// is already immutable to other openers for its lifetime.
+func snapshotVerifiedPrivateFile(source *os.File, _ int64, _ string) (*os.File, error) {
+	return source, nil
+}
+
 func openPrivateRoot(path string) (*privateDirectory, error) {
 	pointer, err := windows.UTF16PtrFromString(path)
 	if err != nil {

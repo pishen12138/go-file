@@ -303,9 +303,64 @@ func applySQLite(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
+	initialPrefix := len(rows)
 
 	for _, migration := range plan {
 		if err := validateMigrationDataBoundary(ctx, conn, migration.Version); err != nil {
+			if migration.Version == 7 && initialPrefix > 0 && initialPrefix < 6 && errors.Is(err, ErrLegacyTokenAuthorityTransitionRequired) {
+				boundaryRows, readErr := readLedger(ctx, conn)
+				if readErr != nil {
+					return readErr
+				}
+				if len(boundaryRows) != 6 {
+					return &CatalogMismatchError{Version: 7, Detail: "installed SQLite upgrade did not reach the exact v6 transition boundary"}
+				}
+				if verifyErr := validateLedger(SQLite, boundaryRows); verifyErr != nil {
+					return verifyErr
+				}
+				if verifyErr := verifySQLiteCatalogPrefixWith(ctx, conn, 6); verifyErr != nil {
+					return verifyErr
+				}
+				if _, commitErr := conn.ExecContext(ctx, `COMMIT`); commitErr != nil {
+					return fmt.Errorf("migrate: commit SQLite legacy token transition boundary: %w", commitErr)
+				}
+			}
+			if migration.Version == 8 && initialPrefix > 0 && initialPrefix <= 7 && errors.Is(err, ErrContentAuthorityTransitionRequired) {
+				boundaryRows, readErr := readLedger(ctx, conn)
+				if readErr != nil {
+					return readErr
+				}
+				if len(boundaryRows) != 7 {
+					return &CatalogMismatchError{Version: 8, Detail: "installed SQLite upgrade did not reach the exact v7 transition boundary"}
+				}
+				if verifyErr := validateLedger(SQLite, boundaryRows); verifyErr != nil {
+					return verifyErr
+				}
+				if verifyErr := verifySQLiteCatalogPrefixWith(ctx, conn, 7); verifyErr != nil {
+					return verifyErr
+				}
+				if _, commitErr := conn.ExecContext(ctx, `COMMIT`); commitErr != nil {
+					return fmt.Errorf("migrate: commit SQLite content authority transition boundary: %w", commitErr)
+				}
+			}
+			if migration.Version == 10 && initialPrefix > 0 && initialPrefix <= 9 && errors.Is(err, ErrShareAuthorityTransitionRequired) {
+				boundaryRows, readErr := readLedger(ctx, conn)
+				if readErr != nil {
+					return readErr
+				}
+				if len(boundaryRows) != 9 {
+					return &CatalogMismatchError{Version: 10, Detail: "installed SQLite upgrade did not reach the exact v9 transition boundary"}
+				}
+				if verifyErr := validateLedger(SQLite, boundaryRows); verifyErr != nil {
+					return verifyErr
+				}
+				if verifyErr := verifySQLiteCatalogPrefixWith(ctx, conn, 9); verifyErr != nil {
+					return verifyErr
+				}
+				if _, commitErr := conn.ExecContext(ctx, `COMMIT`); commitErr != nil {
+					return fmt.Errorf("migrate: commit SQLite Share authority transition boundary: %w", commitErr)
+				}
+			}
 			return err
 		}
 		appliedAt := time.Now().UTC().UnixMicro()
@@ -549,15 +604,39 @@ func applyMySQLLocked(ctx context.Context, conn *sql.Conn) error {
 }
 
 func validateMigrationDataBoundary(ctx context.Context, query schemaQueryer, version int64) error {
-	if version != 5 {
-		return nil
-	}
-	var resources int64
-	if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m2_resources`).Scan(&resources); err != nil {
-		return fmt.Errorf("migrate: inspect Resource authority boundary: %w", err)
-	}
-	if resources != 0 {
-		return &ResourceAuthorityTransitionError{Resources: resources}
+	switch version {
+	case 5:
+		var resources int64
+		if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m2_resources`).Scan(&resources); err != nil {
+			return fmt.Errorf("migrate: inspect Resource authority boundary: %w", err)
+		}
+		if resources != 0 {
+			return &ResourceAuthorityTransitionError{Resources: resources}
+		}
+	case 7:
+		var installed int64
+		if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_install_state WHERE installed_at IS NOT NULL`).Scan(&installed); err != nil {
+			return fmt.Errorf("migrate: inspect legacy token authority boundary: %w", err)
+		}
+		if installed != 0 {
+			return &LegacyTokenAuthorityTransitionError{}
+		}
+	case 8:
+		var installed int64
+		if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_install_state WHERE installed_at IS NOT NULL`).Scan(&installed); err != nil {
+			return fmt.Errorf("migrate: inspect content authority boundary: %w", err)
+		}
+		if installed != 0 {
+			return &ContentAuthorityTransitionError{}
+		}
+	case 10:
+		var installed int64
+		if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_install_state WHERE installed_at IS NOT NULL`).Scan(&installed); err != nil {
+			return fmt.Errorf("migrate: inspect Share authority boundary: %w", err)
+		}
+		if installed != 0 {
+			return &ShareAuthorityTransitionError{}
+		}
 	}
 	return nil
 }

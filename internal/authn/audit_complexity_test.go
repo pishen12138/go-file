@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"go-file/internal/migrate"
 
@@ -246,6 +248,78 @@ func TestUnknownCanonicalBearersUseConstantReadOnlyQueryShape(t *testing.T) {
 			if after := tableRowCount(t, db, "m1_audit_events"); after != before {
 				t.Fatalf("audit event count changed from %d to %d", before, after)
 			}
+		})
+	}
+}
+
+func TestContentAuthorityRootReplayScalesLinearly(t *testing.T) {
+	var baselineRows int
+	for _, userCount := range []int{10, 100} {
+		t.Run(strconv.Itoa(userCount), func(t *testing.T) {
+			environment := newTestEnvironmentAtVersion(t, 4, 8)
+			bootstrapAdmin(t, environment)
+			for index := 0; index < userCount-1; index++ {
+				addUser(t, environment, fmt.Sprintf("replay-user-%03d", index), RoleUser)
+			}
+			manager, db := countingManager(t, environment)
+			auditStatementCounter.reset()
+			if _, err := manager.VerifyAuditChain(context.Background()); err != nil {
+				t.Fatalf("VerifyAuditChain() error = %v", err)
+			}
+			statements, rowsRead := auditStatementCounter.snapshot()
+			rootReplayQueries := 0
+			for _, statement := range statements {
+				if strings.Contains(strings.ToUpper(statement), "FOLDER.ROOT.CREATE") && strings.Contains(strings.ToUpper(statement), "ORDER BY EVENT_ID") {
+					rootReplayQueries++
+				}
+			}
+			if rootReplayQueries != 1 {
+				t.Fatalf("root replay query count = %d, statements = %#v", rootReplayQueries, statements)
+			}
+			if userCount == 10 {
+				baselineRows = rowsRead
+			} else if rowsRead > baselineRows*15 {
+				t.Fatalf("root replay rows read grew superlinearly: 10 users=%d, 100 users=%d", baselineRows, rowsRead)
+			}
+			_ = db
+		})
+	}
+}
+
+func TestContentAuthorityResourceActorReplayQueriesRemainConstant(t *testing.T) {
+	baselineQueries := -1
+	for _, resourceCount := range []int{2, 20} {
+		t.Run(strconv.Itoa(resourceCount), func(t *testing.T) {
+			environment := newP1TestEnvironment(t, 4)
+			admin := bootstrapAdmin(t, environment)
+			session := beginAndLogin(t, environment, admin.Username, testPassword, SourceWeb)
+			for index := 0; index < resourceCount; index++ {
+				resource := insertStagedResource(t, environment, admin.ID, byte(index+81))
+				environment.clock.Set(environment.clock.Now().Add(time.Microsecond))
+				if err := environment.manager.DeleteResource(context.Background(), session.Session.Actor, resource.ID, requestAudit(SourceWeb)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			applyContentAuthorityTransitionForTest(t, environment)
+			manager, db := countingManager(t, environment)
+			auditStatementCounter.reset()
+			if _, err := manager.VerifyAuditChain(context.Background()); err != nil {
+				t.Fatalf("VerifyAuditChain() error = %v", err)
+			}
+			statements, _ := auditStatementCounter.snapshot()
+			userReplays := 0
+			for _, statement := range statements {
+				upper := strings.ToUpper(statement)
+				if strings.Contains(upper, "TARGET_TYPE = 'USER' AND ACTION IN") && strings.Contains(upper, "ORDER BY EVENT_ID") {
+					userReplays++
+				}
+			}
+			if baselineQueries == -1 {
+				baselineQueries = userReplays
+			} else if userReplays != baselineQueries {
+				t.Fatalf("user authority replay queries grew with resources: baseline=%d current=%d statements=%#v", baselineQueries, userReplays, statements)
+			}
+			_ = db
 		})
 	}
 }

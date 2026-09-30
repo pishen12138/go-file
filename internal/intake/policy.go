@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const maxDeclaredMIMELength = 1024
+const maxDeclaredMIMELength = 255
 
 func normalizeDeclaredMIME(value string) (string, error) {
 	if value == "" {

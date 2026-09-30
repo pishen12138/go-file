@@ -157,6 +157,9 @@ func install(ctx context.Context, config Config, dependencies Dependencies, goos
 	if _, err := manager.VerifyAuditChain(ctx); err != nil {
 		return startupFailure("verify installed audit chain", err)
 	}
+	if err := manager.VerifyStorageQuota(ctx); err != nil {
+		return startupFailure("verify storage quota", err)
+	}
 	return writeLine(dependencies.Output, "PASS installation complete")
 }
 

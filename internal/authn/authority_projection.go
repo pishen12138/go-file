@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -186,8 +187,22 @@ func activeAuditAdministrator(state userAuditState) bool {
 }
 
 func (m *Manager) verifyResourceDeleteActorAuthorityTx(ctx context.Context, tx *sql.Tx, eventID, ownerID int64, record auditRecord) error {
+	return m.verifyResourceLifecycleActorAuthorityTx(ctx, tx, eventID, ownerID, record, nil)
+}
+
+func (m *Manager) verifyResourceDeleteActorAuthorityModeTx(ctx context.Context, tx *sql.Tx, eventID, ownerID int64, record auditRecord, authorized map[int64]bool) error {
+	return m.verifyResourceLifecycleActorAuthorityTx(ctx, tx, eventID, ownerID, record, authorized)
+}
+
+func (m *Manager) verifyResourceLifecycleActorAuthorityTx(ctx context.Context, tx *sql.Tx, eventID, ownerID int64, record auditRecord, authorized map[int64]bool) error {
 	if eventID <= 0 || ownerID <= 0 || record.ActorUserID == nil || record.AuthMethod != AuthMethodSession {
 		return ErrAuditIntegrity
+	}
+	if authorized != nil {
+		if !authorized[eventID] {
+			return ErrAuditIntegrity
+		}
+		return nil
 	}
 	states, err := m.userAuthorityStatesBeforeTx(ctx, tx, eventID)
 	if err != nil {
@@ -198,6 +213,87 @@ func (m *Manager) verifyResourceDeleteActorAuthorityTx(ctx context.Context, tx *
 		return ErrAuditIntegrity
 	}
 	return nil
+}
+
+func (m *Manager) resourceActorAuthoritiesTx(ctx context.Context, tx *sql.Tx, owners map[int64]int64) (map[int64]bool, error) {
+	if len(owners) == 0 {
+		return map[int64]bool{}, nil
+	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	var p1Cutover int64
+	if p1Active {
+		if err := tx.QueryRowContext(ctx, `SELECT cutover_event_id FROM m3_api_token_authority WHERE id = 1`).Scan(&p1Cutover); err != nil || p1Cutover <= 0 {
+			return nil, ErrAuditIntegrity
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE target_type = 'resource' AND action IN ('resource.create', 'resource.delete', 'resource.restore') ORDER BY event_id`)
+	if err != nil {
+		return nil, ErrAuditIntegrity
+	}
+	defer rows.Close()
+	type request struct {
+		eventID, actorID, ownerID int64
+		action                    string
+	}
+	requests := make([]request, 0)
+	stateRequests := make(map[int64][]int64)
+	seenCreates := make(map[int64]bool)
+	for rows.Next() {
+		eventID, _, _, _, record, err := m.verifyStoredAuditEventRowAt(rows)
+		if err != nil || eventID <= 0 || record.ActorUserID == nil {
+			return nil, ErrAuditIntegrity
+		}
+		resourceID, ok := auditPositiveDecimal(record.Event.TargetID)
+		ownerID, exists := owners[resourceID]
+		if !ok || !exists || ownerID <= 0 {
+			return nil, ErrAuditIntegrity
+		}
+		switch record.Event.Action {
+		case "resource.create":
+			if seenCreates[resourceID] || *record.ActorUserID != ownerID {
+				return nil, ErrAuditIntegrity
+			}
+			seenCreates[resourceID] = true
+			if !p1Active || eventID <= p1Cutover {
+				continue
+			}
+		case "resource.delete":
+		case "resource.restore":
+		default:
+			return nil, ErrAuditIntegrity
+		}
+		if record.AuthMethod != AuthMethodSession {
+			return nil, ErrAuditIntegrity
+		}
+		request := request{eventID: eventID, actorID: *record.ActorUserID, ownerID: ownerID, action: record.Event.Action}
+		requests = append(requests, request)
+		stateRequests[eventID] = append(stateRequests[eventID], request.actorID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, ErrAuditIntegrity
+	}
+	states, err := m.userAuthorityStatesAtEventsTx(ctx, tx, stateRequests)
+	if err != nil {
+		return nil, err
+	}
+	// The map is used only after the user history has been replayed. Keep both
+	// lifecycle mutations in it; restore has the same owner/admin authority as
+	// delete, but is not an offline artifact rebind.
+	deleteAuthority := make(map[int64]bool)
+	for _, request := range requests {
+		state, ok := states[request.eventID][request.actorID]
+		if !ok || !activeAuditUser(state) || request.action == "resource.create" && request.actorID != request.ownerID ||
+			(request.action == "resource.delete" || request.action == "resource.restore") && request.actorID != request.ownerID && !activeAuditAdministrator(state) {
+			return nil, ErrAuditIntegrity
+		}
+		if request.action == "resource.delete" || request.action == "resource.restore" {
+			deleteAuthority[request.eventID] = true
+		}
+	}
+	return deleteAuthority, nil
 }
 
 // userAuthorityStatesBeforeTx replays the authenticated user authority
@@ -222,9 +318,7 @@ func (m *Manager) userAuthorityStatesBeforeTx(ctx context.Context, tx *sql.Tx, b
 		return nil, ErrAuditIntegrity
 	}
 	defer rows.Close()
-	states := make(map[int64]userAuditState)
-	bootstrapSeen := startEventID != 0
-	loginAdministrators := 0
+	replay := newUserAuthorityReplay(startEventID != 0, boundary)
 	for rows.Next() {
 		eventID, occurred, _, _, record, err := m.verifyStoredAuditEventRowAt(rows)
 		if err != nil {
@@ -239,61 +333,172 @@ func (m *Manager) userAuthorityStatesBeforeTx(ctx context.Context, tx *sql.Tx, b
 		if record.ActorUserID != nil {
 			item.actor = sql.NullInt64{Int64: *record.ActorUserID, Valid: true}
 		}
-		current, exists := states[item.target]
-		afterState := item.after
-		if item.action == "install.bootstrap" {
-			if !auditExactFields(item.after, "auth_version", "binding", "created_at", "key_set_binding", "reset_required", "role", "status", "updated_at", "username", "verifier_binding") {
-				return nil, ErrAuditIntegrity
-			}
-			afterState = make(map[string]interface{}, len(item.after)-1)
-			for name, value := range item.after {
-				if name != "key_set_binding" {
-					afterState[name] = value
-				}
-			}
+		if err := replay.apply(m, item); err != nil {
+			return nil, err
 		}
-		next, nextOK := readUserAuditState(item.target, afterState)
-		if !nextOK || next.UpdatedAt != item.occurred {
-			return nil, ErrAuditIntegrity
-		}
-		switch item.action {
-		case "user.authority_seal":
-			if boundary.eventID == 0 || exists || item.actor.Valid || item.method != AuthMethodSystem || !auditExactFields(item.before) ||
-				item.target == boundary.recoveryUser && (next.Role != RoleAdmin || next.Status != UserStatusActive || next.ResetRequired) ||
-				item.target != boundary.recoveryUser && (next.Role != RoleUser || !next.ResetRequired) {
-				return nil, ErrAuditIntegrity
-			}
-		case "install.bootstrap":
-			if bootstrapSeen || exists || !item.actor.Valid || item.actor.Int64 != item.target || item.method != AuthMethodBootstrap ||
-				!auditExactFields(item.before) || next.Role != RoleAdmin || next.Status != UserStatusActive || next.ResetRequired || next.AuthVersion != 1 ||
-				next.CreatedAt != item.occurred || next.UpdatedAt != next.CreatedAt {
-				return nil, ErrAuditIntegrity
-			}
-			bootstrapSeen = true
-		case "user.create":
-			if !bootstrapSeen || exists || !validUserAuthorityCreation(states, item, next) {
-				return nil, ErrAuditIntegrity
-			}
-		default:
-			if !bootstrapSeen || !exists || !validUserAuthorityMutation(states, item, current, next) {
-				return nil, ErrAuditIntegrity
-			}
-		}
-		if exists && activeAuditAdministrator(current) {
-			loginAdministrators--
-		}
-		if activeAuditAdministrator(next) {
-			loginAdministrators++
-		}
-		if loginAdministrators < 1 {
-			return nil, ErrAuditIntegrity
-		}
-		states[item.target] = next
 	}
-	if err := rows.Err(); err != nil || !bootstrapSeen {
+	if err := rows.Err(); err != nil || !replay.bootstrapSeen {
 		return nil, ErrAuditIntegrity
 	}
-	return states, nil
+	return replay.states, nil
+}
+
+func (m *Manager) userAuthorityStatesAtEventsTx(ctx context.Context, tx *sql.Tx, requests map[int64][]int64) (map[int64]map[int64]userAuditState, error) {
+	results := make(map[int64]map[int64]userAuditState, len(requests))
+	if len(requests) == 0 {
+		return results, nil
+	}
+	boundary, err := legacySealBoundaryTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	segments := [2][]int64{}
+	for eventID := range requests {
+		if eventID <= 0 {
+			return nil, ErrAuditIntegrity
+		}
+		segment := 0
+		if boundary.eventID != 0 && eventID > boundary.eventID {
+			segment = 1
+		}
+		segments[segment] = append(segments[segment], eventID)
+	}
+	for segment, eventIDs := range segments {
+		if len(eventIDs) == 0 {
+			continue
+		}
+		sort.Slice(eventIDs, func(left, right int) bool { return eventIDs[left] < eventIDs[right] })
+		startEventID := int64(0)
+		actions := "'install.bootstrap', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+		if segment == 1 {
+			startEventID = boundary.eventID
+			actions = "'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE event_id > ? AND event_id < ? AND target_type = 'user' AND action IN (`+actions+`) ORDER BY event_id`, startEventID, eventIDs[len(eventIDs)-1])
+		if err != nil {
+			return nil, ErrAuditIntegrity
+		}
+		replay := newUserAuthorityReplay(startEventID != 0, boundary)
+		requestIndex := 0
+		capture := func(beforeEventID int64) error {
+			captured := make(map[int64]userAuditState, len(requests[beforeEventID]))
+			for _, userID := range requests[beforeEventID] {
+				if userID <= 0 {
+					return ErrAuditIntegrity
+				}
+				state, ok := replay.states[userID]
+				if ok {
+					captured[userID] = state
+				}
+			}
+			results[beforeEventID] = captured
+			return nil
+		}
+		for rows.Next() {
+			eventID, occurred, _, _, record, err := m.verifyStoredAuditEventRowAt(rows)
+			if err != nil {
+				_ = rows.Close()
+				return nil, ErrAuditIntegrity
+			}
+			for requestIndex < len(eventIDs) && eventIDs[requestIndex] <= eventID {
+				if err := capture(eventIDs[requestIndex]); err != nil {
+					_ = rows.Close()
+					return nil, err
+				}
+				requestIndex++
+			}
+			target, ok := auditPositiveDecimal(record.Event.TargetID)
+			if !ok || eventID <= 0 || occurred <= 0 || replay.apply(m, userAuthorityTransition{
+				eventID: eventID, occurred: occurred, actor: nullableAuditActor(record.ActorUserID), method: record.AuthMethod,
+				target: target, action: record.Event.Action, before: record.Event.Before, after: record.Event.After,
+			}) != nil {
+				_ = rows.Close()
+				return nil, ErrAuditIntegrity
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, ErrAuditIntegrity
+		}
+		if err := rows.Close(); err != nil {
+			return nil, ErrAuditIntegrity
+		}
+		for requestIndex < len(eventIDs) {
+			if err := capture(eventIDs[requestIndex]); err != nil {
+				return nil, err
+			}
+			requestIndex++
+		}
+		if !replay.bootstrapSeen {
+			return nil, ErrAuditIntegrity
+		}
+	}
+	return results, nil
+}
+
+type userAuthorityReplay struct {
+	states              map[int64]userAuditState
+	boundary            legacySealBoundary
+	bootstrapSeen       bool
+	loginAdministrators int
+}
+
+func newUserAuthorityReplay(bootstrapSeen bool, boundary legacySealBoundary) *userAuthorityReplay {
+	return &userAuthorityReplay{states: make(map[int64]userAuditState), boundary: boundary, bootstrapSeen: bootstrapSeen}
+}
+
+func (replay *userAuthorityReplay) apply(m *Manager, item userAuthorityTransition) error {
+	current, exists := replay.states[item.target]
+	afterState := item.after
+	if item.action == "install.bootstrap" {
+		if !auditExactFields(item.after, "auth_version", "binding", "created_at", "key_set_binding", "reset_required", "role", "status", "updated_at", "username", "verifier_binding") {
+			return ErrAuditIntegrity
+		}
+		afterState = make(map[string]interface{}, len(item.after)-1)
+		for name, value := range item.after {
+			if name != "key_set_binding" {
+				afterState[name] = value
+			}
+		}
+	}
+	next, nextOK := readUserAuditState(item.target, afterState)
+	if !nextOK || next.UpdatedAt != item.occurred {
+		return ErrAuditIntegrity
+	}
+	switch item.action {
+	case "user.authority_seal":
+		if replay.boundary.eventID == 0 || exists || item.actor.Valid || item.method != AuthMethodSystem || !auditExactFields(item.before) ||
+			item.target == replay.boundary.recoveryUser && (next.Role != RoleAdmin || next.Status != UserStatusActive || next.ResetRequired) ||
+			item.target != replay.boundary.recoveryUser && (next.Role != RoleUser || !next.ResetRequired) {
+			return ErrAuditIntegrity
+		}
+	case "install.bootstrap":
+		if replay.bootstrapSeen || exists || !item.actor.Valid || item.actor.Int64 != item.target || item.method != AuthMethodBootstrap ||
+			!auditExactFields(item.before) || next.Role != RoleAdmin || next.Status != UserStatusActive || next.ResetRequired || next.AuthVersion != 1 ||
+			next.CreatedAt != item.occurred || next.UpdatedAt != next.CreatedAt {
+			return ErrAuditIntegrity
+		}
+		replay.bootstrapSeen = true
+	case "user.create":
+		if !replay.bootstrapSeen || exists || !validUserAuthorityCreation(replay.states, item, next) {
+			return ErrAuditIntegrity
+		}
+	default:
+		if !replay.bootstrapSeen || !exists || !validUserAuthorityMutation(replay.states, item, current, next) {
+			return ErrAuditIntegrity
+		}
+	}
+	if exists && activeAuditAdministrator(current) {
+		replay.loginAdministrators--
+	}
+	if activeAuditAdministrator(next) {
+		replay.loginAdministrators++
+	}
+	if replay.loginAdministrators < 1 {
+		return ErrAuditIntegrity
+	}
+	replay.states[item.target] = next
+	return nil
 }
 
 func validUserAuthorityCreation(states map[int64]userAuditState, item userAuthorityTransition, next userAuditState) bool {

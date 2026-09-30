@@ -72,6 +72,27 @@ func TestActorOwnershipScopeAdminAndStaleness(t *testing.T) {
 	_ = admin
 }
 
+func TestExpiredLegacyTokenActorOnSessionOnlyOperationIsRevoked(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, "admin", testPassword, SourceWeb)
+	expires := environment.clock.Now().Add(time.Minute)
+	token := createToken(t, environment, session.Session.Actor, "short", []Scope{ScopeUpload}, &expires)
+	actor := authenticateToken(t, environment, token.Token, ScopeUpload).Actor
+
+	environment.clock.Set(expires.Add(ClockSkew + time.Microsecond))
+	if _, err := environment.manager.ListResources(context.Background(), actor, 0, 1); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("ListResources(expired token actor) error = %v, want ErrUnauthenticated", err)
+	}
+	var revoked int64
+	if err := environment.db.QueryRow(`SELECT revoked_at FROM m1_api_tokens WHERE id = ?`, token.Metadata.ID).Scan(&revoked); err != nil || revoked == 0 {
+		t.Fatalf("terminal token revoked_at = %d, %v", revoked, err)
+	}
+	if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain() error = %v", err)
+	}
+}
+
 func TestPasswordChangeTokenCreateRace(t *testing.T) {
 	environment := newTestEnvironment(t, 8)
 	bootstrapAdmin(t, environment)

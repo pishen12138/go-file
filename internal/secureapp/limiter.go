@@ -9,6 +9,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"go-file/internal/authn"
 )
 
 const (
@@ -335,14 +337,17 @@ func capabilityPseudonym(key []byte, token string) [32]byte {
 }
 
 type downloadAdmission struct {
-	mu           sync.Mutex
-	global       int
-	clients      map[[16]byte]int
-	capabilities map[[32]byte]int
+	mu            sync.Mutex
+	maximum       int
+	perClient     int
+	perCapability int
+	global        int
+	clients       map[[16]byte]int
+	capabilities  map[[32]byte]int
 }
 
-func newDownloadAdmission() *downloadAdmission {
-	return &downloadAdmission{clients: make(map[[16]byte]int), capabilities: make(map[[32]byte]int)}
+func newDownloadAdmission(maximum, perClient, perCapability int) *downloadAdmission {
+	return &downloadAdmission{maximum: maximum, perClient: perClient, perCapability: perCapability, clients: make(map[[16]byte]int), capabilities: make(map[[32]byte]int)}
 }
 
 func (a *downloadAdmission) TryAcquire(clientIP net.IP, capability *[32]byte) (func(), bool) {
@@ -351,7 +356,7 @@ func (a *downloadAdmission) TryAcquire(clientIP net.IP, capability *[32]byte) (f
 		return nil, false
 	}
 	a.mu.Lock()
-	if a.global >= maxConcurrentDownloads || a.clients[ip] >= maxDownloadsPerIP || capability != nil && a.capabilities[*capability] >= maxDownloadsPerShare {
+	if a.global >= a.maximum || a.clients[ip] >= a.perClient || capability != nil && a.capabilities[*capability] >= a.perCapability {
 		a.mu.Unlock()
 		return nil, false
 	}
@@ -384,19 +389,27 @@ func (a *downloadAdmission) TryAcquire(clientIP net.IP, capability *[32]byte) (f
 
 type aggregateBandwidthLimiter struct {
 	mu     sync.Mutex
+	clock  func() time.Time
+	limit  int64
+	global bandwidthBucket
+	groups map[int64]*bandwidthBucket
+	users  map[int64]*bandwidthBucket
+}
+
+type bandwidthBucket struct {
 	tokens float64
 	last   time.Time
 }
 
-func newAggregateBandwidthLimiter() *aggregateBandwidthLimiter {
-	return &aggregateBandwidthLimiter{tokens: downloadBandwidthBurst, last: time.Now()}
+func newAggregateBandwidthLimiter(clock func() time.Time, limit int64) *aggregateBandwidthLimiter {
+	return &aggregateBandwidthLimiter{clock: clock, limit: limit, groups: make(map[int64]*bandwidthBucket), users: make(map[int64]*bandwidthBucket)}
 }
 
-func (l *aggregateBandwidthLimiter) Wait(ctx context.Context, size int) error {
+func (l *aggregateBandwidthLimiter) Wait(ctx context.Context, policy authn.DownloadBandwidthPolicy, size int) error {
 	if ctx == nil {
 		return context.Canceled
 	}
-	if size < 1 || size > downloadCopyBufferSize {
+	if size < 1 || size > downloadCopyBufferSize || policy.GlobalBPS < 0 || policy.GroupBPS < 0 || policy.UserBPS < 0 || policy.GroupBPS > 0 && policy.GroupID <= 0 || policy.UserBPS > 0 && policy.UserID <= 0 {
 		return errInvalidOptions
 	}
 	for {
@@ -404,18 +417,37 @@ func (l *aggregateBandwidthLimiter) Wait(ctx context.Context, size int) error {
 			return err
 		}
 		l.mu.Lock()
-		now := time.Now()
-		if now.After(l.last) {
-			l.tokens = math.Min(downloadBandwidthBurst, l.tokens+now.Sub(l.last).Seconds()*downloadBytesPerSecond)
-			l.last = now
+		now := l.clock()
+		tiers := []struct {
+			rate   int64
+			bucket *bandwidthBucket
+		}{
+			{l.limit, &l.global},
+			{policy.GroupBPS, bandwidthMapBucket(l.groups, policy.GroupID, policy.GroupBPS)},
+			{policy.UserBPS, bandwidthMapBucket(l.users, policy.UserID, policy.UserBPS)},
 		}
-		if l.tokens >= float64(size) {
-			l.tokens -= float64(size)
+		wait := time.Duration(0)
+		for _, tier := range tiers {
+			if tier.rate == 0 {
+				continue
+			}
+			refillBandwidthBucket(tier.bucket, now, tier.rate)
+			if missing := float64(size) - tier.bucket.tokens; missing > 0 {
+				candidate := time.Duration(math.Ceil(missing / float64(tier.rate) * float64(time.Second)))
+				if candidate > wait {
+					wait = candidate
+				}
+			}
+		}
+		if wait == 0 {
+			for _, tier := range tiers {
+				if tier.rate > 0 {
+					tier.bucket.tokens -= float64(size)
+				}
+			}
 			l.mu.Unlock()
 			return nil
 		}
-		missing := float64(size) - l.tokens
-		wait := time.Duration(math.Ceil(missing / downloadBytesPerSecond * float64(time.Second)))
 		if wait < time.Microsecond {
 			wait = time.Microsecond
 		}
@@ -436,20 +468,62 @@ func (l *aggregateBandwidthLimiter) Wait(ctx context.Context, size int) error {
 	}
 }
 
+func bandwidthMapBucket(buckets map[int64]*bandwidthBucket, id, rate int64) *bandwidthBucket {
+	if rate == 0 {
+		return nil
+	}
+	if buckets[id] == nil {
+		buckets[id] = &bandwidthBucket{}
+	}
+	return buckets[id]
+}
+
+func refillBandwidthBucket(bucket *bandwidthBucket, now time.Time, rate int64) {
+	if bucket.last.IsZero() {
+		bucket.tokens = math.Min(downloadBandwidthBurst, float64(rate))
+		bucket.last = now
+		return
+	}
+	if now.After(bucket.last) {
+		bucket.tokens = math.Min(downloadBandwidthBurst, bucket.tokens+now.Sub(bucket.last).Seconds()*float64(rate))
+		bucket.last = now
+	}
+}
+
 type bandwidthWriter struct {
 	ctx     context.Context
 	writer  io.Writer
 	limiter *aggregateBandwidthLimiter
+	policy  authn.DownloadBandwidthPolicy
 }
 
 func (w *bandwidthWriter) Write(value []byte) (int, error) {
 	if len(value) == 0 {
 		return w.writer.Write(value)
 	}
-	if err := w.limiter.Wait(w.ctx, len(value)); err != nil {
-		return 0, err
+	chunk := downloadCopyBufferSize
+	for _, rate := range []int64{w.policy.GlobalBPS, w.policy.GroupBPS, w.policy.UserBPS} {
+		if rate > 0 && rate < int64(chunk) {
+			chunk = int(rate)
+		}
 	}
-	return w.writer.Write(value)
+	written := 0
+	for written < len(value) {
+		start := written
+		end := min(len(value), start+chunk)
+		if err := w.limiter.Wait(w.ctx, w.policy, end-start); err != nil {
+			return written, err
+		}
+		n, err := w.writer.Write(value[start:end])
+		written += n
+		if err != nil || n != end-start {
+			if err == nil {
+				err = io.ErrShortWrite
+			}
+			return written, err
+		}
+	}
+	return written, nil
 }
 
 type rateLimitError struct{ retryAfter time.Duration }

@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -47,6 +49,18 @@ func privateRemovalName(name string) string { return name + removalSuffix }
 
 func (identity privateFileIdentity) String() string {
 	return fmt.Sprintf("%016x%016x%016x", identity.values[0], identity.values[1], identity.values[2])
+}
+
+func (identity privateFileIdentity) matches(value string) bool {
+	if value == identity.String() {
+		return true
+	}
+	// Linux identities written before the generation field was populated used
+	// zero in the final slot. Keep those durable records verifiable.
+	first, firstErr := strconv.ParseUint(value[:min(len(value), 16)], 16, 64)
+	second, secondErr := strconv.ParseUint(value[min(len(value), 16):min(len(value), 32)], 16, 64)
+	third, thirdErr := strconv.ParseUint(value[min(len(value), 32):], 16, 64)
+	return runtime.GOOS == "linux" && len(value) == 48 && firstErr == nil && secondErr == nil && thirdErr == nil && first == identity.values[0] && second == identity.values[1] && third == 0
 }
 
 func validatePrivateFileIdentity(value string) error {

@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -50,6 +51,83 @@ func TestUploadStreamsAfterReservation(t *testing.T) {
 	}
 	if !bytes.Equal(staged, payload) {
 		t.Fatal("staged payload differs from source")
+	}
+}
+
+func TestUploadMetadataIsCanonicalAndDefensivelyCopied(t *testing.T) {
+	store := newFakeStore()
+	service, _, _ := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("metadata payload")
+	request := textRequest("owner-1", "metadata.txt", payload, bytes.NewReader(payload))
+	request.Metadata = Metadata{FolderID: 12, Title: "Quarterly report", Description: "Source archive", TagIDs: []int64{3, 8, 21}}
+
+	result, err := service.Upload(context.Background(), request)
+	if err != nil {
+		t.Fatalf("Upload() error = %v", err)
+	}
+	want := request.Metadata
+	reserved := store.reservation(result.StorageKey)
+	if !sameMetadata(reserved.Metadata, want) || !sameMetadata(result.Metadata, want) {
+		t.Fatalf("metadata reservation=%+v result=%+v want=%+v", reserved.Metadata, result.Metadata, want)
+	}
+	request.Metadata.TagIDs[0] = 99
+	result.Metadata.TagIDs[0] = 100
+	reserved = store.reservation(result.StorageKey)
+	store.mu.Lock()
+	committed := store.states[result.StorageKey].result
+	store.mu.Unlock()
+	if reserved.Metadata.TagIDs[0] != 3 || committed.Metadata.TagIDs[0] != 3 {
+		t.Fatalf("metadata aliases caller slices: reservation=%v committed=%v", reserved.Metadata.TagIDs, committed.Metadata.TagIDs)
+	}
+
+	for _, tags := range [][]int64{{2, 1}, {1, 1}, {0}} {
+		invalidStore := newFakeStore()
+		invalidService, _, _ := newTestService(t, invalidStore, goodCapacity(), Options{})
+		invalid := textRequest("owner-1", "invalid.txt", payload, panicReader{})
+		invalid.Metadata.TagIDs = tags
+		if _, err := invalidService.Upload(context.Background(), invalid); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("Upload(tags=%v) error = %v; want ErrInvalidRequest", tags, err)
+		}
+		if invalidStore.reserveCalls != 0 {
+			t.Fatalf("Upload(tags=%v) reserve calls = %d; want zero", tags, invalidStore.reserveCalls)
+		}
+	}
+}
+
+func TestUploadImageValidationRunsAfterReservationAndCompensates(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("not an image")
+	size := int64(len(payload))
+	validated := false
+	request := Request{
+		Principal: principal("owner-1"), OriginalFilename: "image.png", DeclaredMIME: "image/png",
+		ExpectedSize: &size, Payload: bytes.NewReader(payload), Metadata: Metadata{Image: &ImageMetadata{DetectedMIME: "image/png"}},
+		Validate: func(_ context.Context, complete []byte) error {
+			validated = true
+			if store.reserveCalls != 1 || !bytes.Equal(complete, payload) {
+				t.Fatalf("validation reserve calls/payload = %d/%q", store.reserveCalls, complete)
+			}
+			return ErrTypeMismatch
+		},
+	}
+	if _, err := service.Upload(context.Background(), request); !errors.Is(err, ErrTypeMismatch) {
+		t.Fatalf("Upload() error = %v; want ErrTypeMismatch", err)
+	}
+	if !validated || store.commitCalls != 0 {
+		t.Fatalf("validated/commit calls = %v/%d", validated, store.commitCalls)
+	}
+	assertFailedAndClean(t, store, root)
+
+	missingStore := newFakeStore()
+	missingService, _, _ := newTestService(t, missingStore, goodCapacity(), Options{})
+	request.Payload = panicReader{}
+	request.Validate = nil
+	if _, err := missingService.Upload(context.Background(), request); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("Upload(without validator) error = %v; want ErrInvalidRequest", err)
+	}
+	if missingStore.reserveCalls != 0 {
+		t.Fatalf("reserve calls after missing validator = %d; want 0", missingStore.reserveCalls)
 	}
 }
 
@@ -584,7 +662,7 @@ func TestUncertainCommitLeavesPrivateBlobAndReservation(t *testing.T) {
 		t.Fatalf("Upload() error = %v; want ErrCommitUnknown wrapping commit failure", err)
 	}
 	var unknown *CommitUnknownError
-	if !errors.As(err, &unknown) || unknown.Result != result || unknown.Result.StorageKey == "" {
+	if !errors.As(err, &unknown) || !reflect.DeepEqual(unknown.Result, result) || unknown.Result.StorageKey == "" {
 		t.Fatalf("CommitUnknownError = %#v, result = %+v; want exact reconciler result", unknown, result)
 	}
 	if store.failCalls != 0 {
@@ -2038,7 +2116,7 @@ func TestChecksumModeAndPrivatePlacement(t *testing.T) {
 		t.Fatal("atomic committed audit event was not persisted")
 	}
 	committed := store.committed(result.StorageKey)
-	if committed != result {
+	if !sameResult(committed, result) {
 		t.Fatalf("committed result = %+v; want %+v", committed, result)
 	}
 }
@@ -2368,7 +2446,7 @@ func (s *fakeStore) ExpectArtifact(_ context.Context, reservation Reservation) e
 		s.expectHook()
 	}
 	state := s.states[reservation.StorageKey]
-	if state == nil || state.status != "reserved" || state.reservation != reservation {
+	if state == nil || state.status != "reserved" || !sameReservation(state.reservation, reservation) {
 		return errors.New("not reserved")
 	}
 	if s.expectErr != nil {
@@ -2526,7 +2604,7 @@ func (s *fakeStore) CommitWithAudit(_ context.Context, result Result, audit Audi
 		return 0, errors.New("resource identity changed")
 	}
 	result.ResourceID = state.resourceID
-	if state.status == "committed" && state.result == result && state.audit == audit {
+	if state.status == "committed" && sameResult(state.result, result) && state.audit == audit {
 		return state.resourceID, nil
 	}
 	if state.status != "reserved" || !state.artifactExpected {
@@ -2585,7 +2663,20 @@ func sameFailure(left, right Failure) bool {
 	return left.StorageKey == right.StorageKey && left.OwnerID == right.OwnerID && left.Reason == right.Reason &&
 		left.ArtifactExpected == right.ArtifactExpected && left.ArtifactIdentity == right.ArtifactIdentity && left.CleanupPending == right.CleanupPending &&
 		left.Principal != nil && right.Principal != nil && left.Principal.OwnerID() == right.Principal.OwnerID() &&
-		left.Principal.AuthMethod() == right.Principal.AuthMethod() && left.Principal.RequestSource() == right.Principal.RequestSource()
+		left.Principal.AuthMethod() == right.Principal.AuthMethod() && left.Principal.RequestSource() == right.Principal.RequestSource() &&
+		sameMetadata(left.Metadata, right.Metadata)
+}
+
+func sameMetadata(left, right Metadata) bool {
+	return reflect.DeepEqual(left, right)
+}
+
+func sameReservation(left, right Reservation) bool {
+	return reflect.DeepEqual(left, right)
+}
+
+func sameResult(left, right Result) bool {
+	return reflect.DeepEqual(left, right)
 }
 
 func (s *fakeStore) ListRecovery(_ context.Context, query RecoveryQuery) ([]RecoveryRecord, error) {
@@ -2605,7 +2696,7 @@ func (s *fakeStore) ListRecovery(_ context.Context, query RecoveryQuery) ([]Reco
 		if state.status != "reserved" && !(query.IncludeStaged && state.status == "committed") && !(state.status == "failed" && state.artifactExpected) {
 			continue
 		}
-		record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved", ArtifactExpected: state.artifactExpected, ArtifactIdentity: state.artifactIdentity}
+		record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved", ArtifactExpected: state.artifactExpected, ArtifactIdentity: state.artifactIdentity, Metadata: cloneMetadata(state.reservation.Metadata)}
 		if state.status == "committed" {
 			record.Status = "staged"
 			record.ReceivedSize = state.result.Size
@@ -2632,7 +2723,7 @@ func (s *fakeStore) LookupRecovery(_ context.Context, key string) (RecoveryRecor
 	if state == nil || (state.status != "reserved" && state.status != "committed" && !(state.status == "failed" && state.artifactExpected)) {
 		return RecoveryRecord{}, false, nil
 	}
-	record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved", ArtifactExpected: state.artifactExpected, ArtifactIdentity: state.artifactIdentity}
+	record := RecoveryRecord{StorageKey: key, ArtifactID: state.reservation.ArtifactID, OwnerID: state.reservation.OwnerID, OriginalFilename: state.reservation.OriginalFilename, DeclaredMIME: state.reservation.DeclaredMIME, ExpectedSize: state.reservation.ExpectedSize, Status: "reserved", ArtifactExpected: state.artifactExpected, ArtifactIdentity: state.artifactIdentity, Metadata: cloneMetadata(state.reservation.Metadata)}
 	if state.status == "committed" {
 		record.Status = "staged"
 		record.ReceivedSize = state.result.Size
@@ -2657,7 +2748,7 @@ func (s *fakeStore) ConfirmCommit(_ context.Context, result Result) error {
 		return s.recoverErr
 	}
 	state := s.states[result.StorageKey]
-	if state != nil && state.status == "committed" && state.result == result && state.audit.Action == AuditCommitted {
+	if state != nil && state.status == "committed" && sameResult(state.result, result) && state.audit.Action == AuditCommitted {
 		return nil
 	}
 	return errors.New("commit not confirmed")

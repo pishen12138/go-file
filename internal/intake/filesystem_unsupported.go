@@ -14,6 +14,9 @@ func openExclusivePrivate(string) (*os.File, error)     { return nil, errUnsuppo
 func openPrivateForVerification(string) (*os.File, error) {
 	return nil, errUnsupportedPlatform
 }
+func snapshotVerifiedPrivateFile(*os.File, int64, string) (*os.File, error) {
+	return nil, errUnsupportedPlatform
+}
 func openPrivateRoot(string) (*privateDirectory, error) { return nil, errUnsupportedPlatform }
 func securePrivateDirectory(*os.File) error             { return errUnsupportedPlatform }
 func openPrivateDirectory(*os.File, string, string) (*privateDirectory, error) {

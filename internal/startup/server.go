@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"go-file/internal/authn"
 	"go-file/internal/intake"
 )
 
@@ -88,18 +89,115 @@ type Runtime struct {
 	endpoints   []runtimeServer
 	// listener and serveTLS retain internal compatibility for single-listener
 	// tests and callers. Dual-listener code uses endpoints.
-	listener      *onceListener
-	db            *sql.DB
-	databaseLease io.Closer
-	intake        *intake.Service
-	authority     io.Closer
-	requests      *requestTracker
-	httpListener  *dynamicHTTPListener
-	serveTLS      bool
-	drainTimeout  time.Duration
+	listener         *onceListener
+	db               *sql.DB
+	databaseLease    io.Closer
+	intake           *intake.Service
+	authority        io.Closer
+	runtimeLease     io.Closer
+	purgeWorker      *duePurgeWorker
+	startPurgeWorker bool
+	requests         *requestTracker
+	httpListener     *dynamicHTTPListener
+	serveTLS         bool
+	drainTimeout     time.Duration
 
 	closeOnce sync.Once
 	closeErr  error
+}
+
+type runtimeLeaseHolder struct {
+	mu      sync.Mutex
+	lease   *authn.RuntimeLease
+	closing bool
+}
+
+func (holder *runtimeLeaseHolder) Activate(ctx context.Context, manager *authn.Manager) error {
+	if holder == nil || manager == nil {
+		return authn.ErrInvalidOptions
+	}
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
+	if holder.closing {
+		return authn.ErrServiceUnavailable
+	}
+	if holder.lease != nil {
+		return nil
+	}
+	status, err := manager.InstallationStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if !status.Installed {
+		return nil
+	}
+	lease, err := manager.RegisterRuntime(ctx)
+	if err != nil {
+		return err
+	}
+	holder.lease = lease
+	return nil
+}
+
+func (holder *runtimeLeaseHolder) Set(lease *authn.RuntimeLease) error {
+	if holder == nil || lease == nil {
+		return authn.ErrInvalidOptions
+	}
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
+	if holder.closing || holder.lease != nil {
+		return authn.ErrConflict
+	}
+	holder.lease = lease
+	return nil
+}
+
+func (holder *runtimeLeaseHolder) CheckReady() error {
+	if holder == nil {
+		return authn.ErrServiceUnavailable
+	}
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
+	if holder.closing || holder.lease != nil && !holder.lease.Healthy() {
+		return authn.ErrServiceUnavailable
+	}
+	return nil
+}
+
+func (holder *runtimeLeaseHolder) HealthyLease() bool {
+	if holder == nil {
+		return false
+	}
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
+	return !holder.closing && holder.lease != nil && holder.lease.Healthy()
+}
+
+func (holder *runtimeLeaseHolder) HealthLost() <-chan struct{} {
+	if holder == nil {
+		return nil
+	}
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
+	if holder.lease == nil {
+		return nil
+	}
+	return holder.lease.HealthLost()
+}
+
+func (holder *runtimeLeaseHolder) Close() error {
+	if holder == nil {
+		return nil
+	}
+	holder.mu.Lock()
+	holder.closing = true
+	lease := holder.lease
+	holder.lease = nil
+	holder.mu.Unlock()
+	if lease == nil {
+		return nil
+	}
+	return lease.Close()
 }
 
 type requestTracker struct {
@@ -170,6 +268,12 @@ func (runtime *Runtime) Serve(ctx context.Context) error {
 			return errors.New("startup: runtime is not initialized")
 		}
 	}
+	if runtime.startPurgeWorker && ctx.Err() == nil {
+		if err := runtime.purgeWorker.Start(); err != nil {
+			_ = runtime.Close()
+			return err
+		}
+	}
 
 	type serveResult struct{ err error }
 	results := make(chan serveResult, len(runtime.endpoints))
@@ -208,6 +312,10 @@ func (runtime *Runtime) Serve(ctx context.Context) error {
 	if runtime.httpListener != nil {
 		httpFailures = runtime.httpListener.Failures()
 	}
+	var purgeFailures <-chan error
+	if runtime.purgeWorker != nil {
+		purgeFailures = runtime.purgeWorker.failures
+	}
 	select {
 	case <-ctx.Done():
 	case result := <-results:
@@ -216,6 +324,10 @@ func (runtime *Runtime) Serve(ctx context.Context) error {
 			serveErr = result.err
 		}
 	case serveErr = <-httpFailures:
+	case serveErr = <-purgeFailures:
+	}
+	if runtime.purgeWorker != nil {
+		runtime.purgeWorker.Stop()
 	}
 	shutdownErr := runtime.shutdownServers()
 	// Shutdown can race a Serve goroutine before net/http registers its
@@ -231,6 +343,9 @@ func (runtime *Runtime) Serve(ctx context.Context) error {
 		}
 	}
 	closeErr := runtime.Close()
+	if runtime.purgeWorker != nil && runtime.purgeWorker.Err() != nil && serveErr == nil {
+		serveErr = runtime.purgeWorker.Err()
+	}
 
 	if serveErr != nil {
 		return serveErr
@@ -296,6 +411,9 @@ func (runtime *Runtime) Close() error {
 			}
 		}
 		drained := runtime.requests.BeginClose()
+		if runtime.purgeWorker != nil {
+			runtime.purgeWorker.Stop()
+		}
 		timeout := runtime.drainTimeout
 		if timeout <= 0 {
 			timeout = requestDrainTimeout
@@ -324,8 +442,16 @@ func (runtime *Runtime) Close() error {
 
 func (runtime *Runtime) closeOwnedResources() []error {
 	var errs []error
+	if runtime.purgeWorker != nil {
+		runtime.purgeWorker.Wait()
+	}
 	if runtime.intake != nil {
 		if err := runtime.intake.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if runtime.runtimeLease != nil {
+		if err := runtime.runtimeLease.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}

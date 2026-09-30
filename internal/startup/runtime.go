@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -73,12 +74,16 @@ type Config struct {
 	HTTPAccess               HTTPAccess
 	InsecureHTTPAcknowledged bool
 
-	Keys            authn.KeySet
-	ShareHMACKey    []byte
-	BootstrapSecret []byte
-	MaxUploadBytes  int64
-	SessionIdle     time.Duration
-	SessionAbsolute time.Duration
+	Keys                 authn.KeySet
+	ShareHMACKey         []byte
+	BootstrapSecret      []byte
+	MaxUploadBytes       int64
+	DownloadBandwidthBPS int64
+	MaxDownloads         int
+	MaxDownloadsPerIP    int
+	MaxDownloadsPerShare int
+	SessionIdle          time.Duration
+	SessionAbsolute      time.Duration
 }
 
 // Dependencies are the process capabilities used at startup. Random is
@@ -231,7 +236,7 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		if !installed && len(config.BootstrapSecret) != 32 {
 			return nil, startupFailure("validate bootstrap policy", ErrBootstrapRequired)
 		}
-		if !preflight.current || !installed {
+		if !preflight.current || installed {
 			authorityPhase, err = authn.NewMaintenance(authn.MaintenanceOptions{
 				DB: db, Dialect: config.DatabaseDialect, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey,
 				SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
@@ -266,7 +271,7 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		if len(config.BootstrapSecret) != 0 {
 			return nil, startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
 		}
-		if authorityPhase != nil {
+		if authorityPhase != nil && !preflight.current {
 			if err := authorityPhase.ReconcileLegacyResources(ctx); err != nil {
 				return nil, startupFailure("reconcile authenticated projections", err)
 			}
@@ -299,6 +304,7 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		AuthenticationDenialSink: denialSink,
 		SessionIdle:              config.SessionIdle,
 		SessionAbsolute:          config.SessionAbsolute,
+		SystemPolicyLimits:       authn.SystemPolicyLimits{DownloadBandwidthBPS: config.DownloadBandwidthBPS},
 		OperatorHTTPListener:     operatorHTTPListenerConfig(config),
 	})
 	eraseBytes(bootstrapSecret)
@@ -342,12 +348,38 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 			_ = intakeService.Close()
 		}
 	}()
+	if err := reconcileStartupPurges(ctx, manager, intakeService); err != nil {
+		return nil, startupFailure("reconcile pending purges", err)
+	}
 	if err := intakeService.ReconcileStartup(ctx); err != nil {
 		return nil, startupFailure("reconcile private intake", err)
 	}
 	if err := manager.ReconcileResources(ctx); err != nil {
 		return nil, startupFailure("reconcile committed resources", err)
 	}
+	if installed {
+		if err := manager.VerifyStorageQuota(ctx); err != nil {
+			return nil, startupFailure("verify storage quota", err)
+		}
+	}
+	runtimeHolder := &runtimeLeaseHolder{}
+	if installed {
+		runtimeLease, registerErr := manager.RegisterRuntime(ctx)
+		if registerErr != nil {
+			return nil, startupFailure("register durable runtime", registerErr)
+		}
+		if setErr := runtimeHolder.Set(runtimeLease); setErr != nil {
+			_ = runtimeLease.Close()
+			return nil, startupFailure("register durable runtime", setErr)
+		}
+	}
+	closeRuntimeLease := true
+	defer func() {
+		if closeRuntimeLease {
+			_ = runtimeHolder.Close()
+		}
+	}()
+	purgeWorker := newDuePurgeWorker(runtimeHolder.HealthyLease, runtimeHolder.HealthLost, manager, intakeService, dependencies.Clock)
 	hostPolicy, err := httpsecurity.NewHostPolicy(config.HostPolicy, config.AllowedHosts)
 	if err != nil {
 		return nil, startupFailure("construct host policy", err)
@@ -363,6 +395,12 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	ready := func(requestContext context.Context) error {
 		checkContext, cancel := context.WithTimeout(requestContext, 3*time.Second)
 		defer cancel()
+		if err := runtimeHolder.CheckReady(); err != nil {
+			return err
+		}
+		if err := purgeWorker.Err(); err != nil {
+			return authn.ErrServiceUnavailable
+		}
 		if err := db.PingContext(checkContext); err != nil {
 			return err
 		}
@@ -381,9 +419,22 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		Clock:                 dependencies.Clock,
 		RequestIDRandom:       sharedRandom,
 		MaxUploadBytes:        config.MaxUploadBytes,
+		DownloadBandwidthBPS:  config.DownloadBandwidthBPS,
+		MaxDownloads:          config.MaxDownloads,
+		MaxDownloadsPerIP:     config.MaxDownloadsPerIP,
+		MaxDownloadsPerShare:  config.MaxDownloadsPerShare,
 		HTTPAccessFull:        config.HTTPAccess == HTTPAccessFull,
 		HSTSEnabled:           hstsEnabled(config),
 		Ready:                 ready,
+		ActivateRuntime: func(activationContext context.Context) error {
+			if err := runtimeHolder.Activate(activationContext, manager); err != nil {
+				return err
+			}
+			if runtimeHolder.HealthyLease() {
+				return purgeWorker.Start()
+			}
+			return nil
+		},
 	}
 	if httpListener != nil {
 		applicationOptions.HTTPListenerControl = httpListener
@@ -492,21 +543,71 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	closeDatabaseLease = false
 	closeIntake = false
 	closeManager = false
+	closeRuntimeLease = false
 	return &Runtime{
-		Server:        server,
-		HTTPServer:    httpServer,
-		HTTPSServer:   httpsServer,
-		endpoints:     endpoints,
-		listener:      endpoints[0].listener,
-		db:            db,
-		databaseLease: databaseLease,
-		intake:        intakeService,
-		authority:     manager,
-		requests:      requests,
-		httpListener:  httpListener,
-		serveTLS:      endpoints[0].serveTLS,
-		drainTimeout:  requestDrainTimeout,
+		Server:           server,
+		HTTPServer:       httpServer,
+		HTTPSServer:      httpsServer,
+		endpoints:        endpoints,
+		listener:         endpoints[0].listener,
+		db:               db,
+		databaseLease:    databaseLease,
+		intake:           intakeService,
+		authority:        manager,
+		runtimeLease:     runtimeHolder,
+		purgeWorker:      purgeWorker,
+		startPurgeWorker: installed,
+		requests:         requests,
+		httpListener:     httpListener,
+		serveTLS:         endpoints[0].serveTLS,
+		drainTimeout:     requestDrainTimeout,
 	}, nil
+}
+
+type startupPurgeAuthority interface {
+	NextPurgeReconciliation(context.Context) (authn.PurgeClaim, error)
+	MarkPurgeReconcileRequired(context.Context, authn.PurgeClaim) error
+	CompletePurge(context.Context, authn.PurgeClaim) error
+}
+
+type startupPurgeStorage interface {
+	PurgeVerifiedBlob(context.Context, intake.BlobDescriptor) (intake.PurgeOutcome, error)
+}
+
+func reconcileStartupPurges(ctx context.Context, authority startupPurgeAuthority, storage startupPurgeStorage) error {
+	seen := make(map[int64]struct{})
+	for {
+		claim, err := authority.NextPurgeReconciliation(ctx)
+		if errors.Is(err, authn.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, repeated := seen[claim.JobID]; repeated {
+			return errors.New("purge reconciliation made no progress")
+		}
+		seen[claim.JobID] = struct{}{}
+		outcome, purgeErr := storage.PurgeVerifiedBlob(ctx, intake.BlobDescriptor{
+			StorageKey: claim.StorageKey, ArtifactID: claim.ArtifactID, ArtifactIdentity: claim.ArtifactIdentity,
+			Size: claim.Size, SHA256: hex.EncodeToString(claim.SHA256),
+		})
+		if purgeErr == nil && (outcome == intake.PurgeDurablyRemoved || outcome == intake.PurgeAlreadyAbsent) {
+			if err := authority.CompletePurge(ctx, claim); err != nil {
+				return err
+			}
+			continue
+		}
+		if outcome == intake.PurgeUnknown {
+			if err := authority.MarkPurgeReconcileRequired(ctx, claim); err != nil && !errors.Is(err, authn.ErrConflict) {
+				return errors.Join(purgeErr, err)
+			}
+		}
+		if purgeErr != nil {
+			return purgeErr
+		}
+		return fmt.Errorf("unexpected purge outcome %d", outcome)
+	}
 }
 
 func operatorHTTPListenerConfig(config Config) *authn.OperatorHTTPListenerConfig {
@@ -528,6 +629,9 @@ func validateConfig(config Config) error {
 	}
 	if config.MaxUploadBytes < 1 || config.MaxUploadBytes > intake.HardMaxFileSize {
 		return fmt.Errorf("%w: maximum upload size", ErrInvalidStartupConfig)
+	}
+	if config.DownloadBandwidthBPS < 0 || config.MaxDownloads < 0 || config.MaxDownloadsPerIP < 0 || config.MaxDownloadsPerShare < 0 {
+		return fmt.Errorf("%w: download limits", ErrInvalidStartupConfig)
 	}
 	if config.SessionIdle < time.Second || config.SessionIdle > authn.SessionIdleLifetime || config.SessionAbsolute < time.Second || config.SessionAbsolute > authn.SessionAbsoluteLifetime || config.SessionIdle > config.SessionAbsolute {
 		return fmt.Errorf("%w: session lifetimes", ErrInvalidStartupConfig)

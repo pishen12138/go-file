@@ -3,8 +3,10 @@ package authn
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,7 +19,129 @@ import (
 
 	"go-file/internal/intake"
 	"go-file/internal/migrate"
+
+	"github.com/mattn/go-sqlite3"
 )
+
+const deleteCommitFaultDriverName = "authn-delete-commit-fault-sqlite3"
+
+var deleteCommitFaults = &deleteCommitFaultController{}
+
+func init() {
+	sql.Register(deleteCommitFaultDriverName, &deleteCommitFaultDriver{Driver: &sqlite3.SQLiteDriver{}, faults: deleteCommitFaults})
+}
+
+type deleteCommitFaultMode uint8
+
+const (
+	deleteCommitNoFault deleteCommitFaultMode = iota
+	deleteCommitAppliedError
+	deleteCommitRolledBackError
+	deleteCommitAppliedConfirmationUnavailable
+)
+
+type deleteCommitFaultController struct {
+	mu                      sync.Mutex
+	mode                    deleteCommitFaultMode
+	confirmationUnavailable bool
+}
+
+func (faults *deleteCommitFaultController) arm(mode deleteCommitFaultMode) {
+	faults.mu.Lock()
+	faults.mode = mode
+	faults.confirmationUnavailable = false
+	faults.mu.Unlock()
+}
+
+func (faults *deleteCommitFaultController) begin() (deleteCommitFaultMode, error) {
+	faults.mu.Lock()
+	defer faults.mu.Unlock()
+	if faults.confirmationUnavailable {
+		faults.confirmationUnavailable = false
+		return deleteCommitNoFault, errors.New("injected delete confirmation failure")
+	}
+	mode := faults.mode
+	faults.mode = deleteCommitNoFault
+	return mode, nil
+}
+
+type deleteCommitFaultDriver struct {
+	driver.Driver
+	faults *deleteCommitFaultController
+}
+
+func (faultDriver *deleteCommitFaultDriver) Open(name string) (driver.Conn, error) {
+	connection, err := faultDriver.Driver.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &deleteCommitFaultConn{Conn: connection, faults: faultDriver.faults}, nil
+}
+
+type deleteCommitFaultConn struct {
+	driver.Conn
+	faults *deleteCommitFaultController
+}
+
+func (connection *deleteCommitFaultConn) BeginTx(ctx context.Context, options driver.TxOptions) (driver.Tx, error) {
+	mode, err := connection.faults.begin()
+	if err != nil {
+		return nil, err
+	}
+	beginner, ok := connection.Conn.(driver.ConnBeginTx)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	transaction, err := beginner.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return &deleteCommitFaultTx{Tx: transaction, faults: connection.faults, mode: mode}, nil
+}
+
+func (connection *deleteCommitFaultConn) ExecContext(ctx context.Context, query string, arguments []driver.NamedValue) (driver.Result, error) {
+	executor, ok := connection.Conn.(driver.ExecerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	return executor.ExecContext(ctx, query, arguments)
+}
+
+func (connection *deleteCommitFaultConn) QueryContext(ctx context.Context, query string, arguments []driver.NamedValue) (driver.Rows, error) {
+	queryer, ok := connection.Conn.(driver.QueryerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	return queryer.QueryContext(ctx, query, arguments)
+}
+
+type deleteCommitFaultTx struct {
+	driver.Tx
+	faults *deleteCommitFaultController
+	mode   deleteCommitFaultMode
+}
+
+func (transaction *deleteCommitFaultTx) Commit() error {
+	switch transaction.mode {
+	case deleteCommitRolledBackError:
+		if err := transaction.Tx.Rollback(); err != nil {
+			return err
+		}
+		return errors.New("injected delete rollback reported as commit error")
+	case deleteCommitAppliedError, deleteCommitAppliedConfirmationUnavailable:
+		if err := transaction.Tx.Commit(); err != nil {
+			return err
+		}
+		if transaction.mode == deleteCommitAppliedConfirmationUnavailable {
+			transaction.faults.mu.Lock()
+			transaction.faults.confirmationUnavailable = true
+			transaction.faults.mu.Unlock()
+		}
+		return errors.New("injected delete commit response loss")
+	default:
+		return transaction.Tx.Commit()
+	}
+}
 
 func TestResourceAccessPaginationAndSessionOnlyListing(t *testing.T) {
 	environment := newTestEnvironment(t, 4)
@@ -297,6 +421,118 @@ func TestDeleteResourcePostMutationVerificationRollsBack(t *testing.T) {
 	}
 	if status != ResourceStatusActive || deletedAt.Valid || updatedAt != resource.UpdatedAt.UnixMicro() || auditEventCount(t, environment.db) != auditsBefore {
 		t.Fatalf("post-verification rollback state status=%q deleted=%v updated=%d audit delta=%d", status, deletedAt, updatedAt, auditEventCount(t, environment.db)-auditsBefore)
+	}
+}
+
+func TestDeleteResourceClassifiesCommitOutcomes(t *testing.T) {
+	tests := []struct {
+		name      string
+		mode      deleteCommitFaultMode
+		want      error
+		committed bool
+	}{
+		{name: "committed response lost", mode: deleteCommitAppliedError, committed: true},
+		{name: "rolled back commit error", mode: deleteCommitRolledBackError, want: ErrInternal},
+		{name: "confirmation unavailable", mode: deleteCommitAppliedConfirmationUnavailable, want: ErrDeleteResourceUnknown, committed: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			environment := newTestEnvironmentAtVersion(t, 6, 8)
+			owner := bootstrapAdmin(t, environment)
+			session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+			service := newIntakeService(t, environment)
+			resource := uploadAuditedResource(t, environment, service, session.Session.Actor, "commit-outcome.bin")
+			share, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, nil, requestAudit(SourceWeb))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			faultDB, err := sql.Open(deleteCommitFaultDriverName, environment.dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			faultDB.SetMaxOpenConns(4)
+			t.Cleanup(func() { _ = faultDB.Close() })
+			faultManager, err := New(Options{
+				DB: faultDB, Dialect: migrate.SQLite, Clock: environment.clock.Now, Random: rand.Reader,
+				PasswordHasher: environment.manager.password, Keys: environment.keys, ShareHMACKey: environment.shareKey,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = faultManager.Close() })
+			principal, err := faultManager.AuthenticateSession(context.Background(), session.Cookie.Value, requestAudit(SourceWeb))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			deleteCommitFaults.arm(test.mode)
+			err = faultManager.DeleteResource(context.Background(), principal.Actor, resource.ID, requestAudit(SourceWeb))
+			if !errors.Is(err, test.want) || test.want == nil && err != nil {
+				t.Fatalf("DeleteResource() error = %v, want %v", err, test.want)
+			}
+			if test.want != ErrDeleteResourceUnknown && errors.Is(err, ErrDeleteResourceUnknown) {
+				t.Fatalf("DeleteResource() error = %v, unexpectedly unknown", err)
+			}
+
+			var status, contentState string
+			var deletedAt, recycledAt, revokedAt sql.NullInt64
+			if err := environment.db.QueryRow(`SELECT status, deleted_at FROM m2_resources WHERE id = ?`, resource.ID).Scan(&status, &deletedAt); err != nil {
+				t.Fatal(err)
+			}
+			if err := environment.db.QueryRow(`SELECT state, recycled_at FROM m4_resources WHERE id = ?`, resource.ID).Scan(&contentState, &recycledAt); err != nil {
+				t.Fatal(err)
+			}
+			if err := environment.db.QueryRow(`SELECT revoked_at FROM m2_resource_shares WHERE id = ?`, share.Metadata.ID).Scan(&revokedAt); err != nil {
+				t.Fatal(err)
+			}
+			var deleteAudits, revokeAudits int64
+			if err := environment.db.QueryRow(`SELECT
+				(SELECT COUNT(*) FROM m1_audit_events WHERE target_type = 'resource' AND target_id = ? AND action = 'resource.delete'),
+				(SELECT COUNT(*) FROM m1_audit_events WHERE target_type = 'share' AND target_id = ? AND action = 'share.revoke')`,
+				strconv.FormatInt(resource.ID, 10), strconv.FormatInt(share.Metadata.ID, 10)).Scan(&deleteAudits, &revokeAudits); err != nil {
+				t.Fatal(err)
+			}
+			if test.committed {
+				if status != ResourceStatusDeleted || !deletedAt.Valid || contentState != "recycled" || !recycledAt.Valid || recycledAt.Int64 != deletedAt.Int64 ||
+					!revokedAt.Valid || revokedAt.Int64 != deletedAt.Int64 || deleteAudits != 1 || revokeAudits != 1 {
+					t.Fatalf("committed delete state m2=%q/%v m4=%q/%v share=%v audits=%d/%d", status, deletedAt, contentState, recycledAt, revokedAt, deleteAudits, revokeAudits)
+				}
+			} else if status != ResourceStatusActive || deletedAt.Valid || contentState != "active" || recycledAt.Valid || revokedAt.Valid || deleteAudits != 0 || revokeAudits != 0 {
+				t.Fatalf("rolled-back delete state m2=%q/%v m4=%q/%v share=%v audits=%d/%d", status, deletedAt, contentState, recycledAt, revokedAt, deleteAudits, revokeAudits)
+			}
+			if !test.committed {
+				tx, err := faultDB.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rollback(tx)
+				before, err := faultManager.readResourceProjectionTx(context.Background(), tx, resource.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				shares, err := faultManager.readShareProjectionsTx(context.Background(), tx, resource.ID, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var unrelatedEventID int64
+				if err := tx.QueryRow(`SELECT event_id FROM m1_audit_events WHERE action = 'install.bootstrap'`).Scan(&unrelatedEventID); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+				if outcome := faultManager.confirmDeleteResourceOutcome(context.Background(), before, before, shares, validatedActor{}, requestAudit(SourceWeb), true, false, unrelatedEventID); outcome != deleteResourceUnknown {
+					t.Fatalf("confirmation with unrelated audit event = %v, want unknown", outcome)
+				}
+			}
+			if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
+				t.Fatalf("VerifyAuditChain() error = %v", err)
+			}
+			if err := environment.manager.VerifyCommittedResourceProjection(context.Background()); err != nil {
+				t.Fatalf("VerifyCommittedResourceProjection() error = %v", err)
+			}
+		})
 	}
 }
 

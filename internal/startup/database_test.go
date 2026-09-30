@@ -453,6 +453,29 @@ func TestMySQLDriverIntegerRejectsUint64Overflow(t *testing.T) {
 	}
 }
 
+func TestMySQLReadOnlyDDLRecognizesLeadingComments(t *testing.T) {
+	for _, query := range []string{
+		"ALTER TABLE m1_users ADD COLUMN probe BIGINT",
+		"/* comment */ CREATE TABLE probe (id BIGINT)",
+		"-- comment\nDROP TABLE probe",
+		"# comment\nTRUNCATE TABLE probe",
+	} {
+		if !mysqlReadOnlyDDL(query) {
+			t.Errorf("mysqlReadOnlyDDL(%q) = false, want true", query)
+		}
+	}
+	for _, query := range []string{
+		"SELECT 1",
+		"INSERT INTO m1_users (username) VALUES ('probe')",
+		"UPDATE m1_users SET username = 'probe'",
+		"DELETE FROM m1_users",
+	} {
+		if mysqlReadOnlyDDL(query) {
+			t.Errorf("mysqlReadOnlyDDL(%q) = true, want false", query)
+		}
+	}
+}
+
 func TestValidMySQLDriverSessionAcceptsNullFlushMethodOnlyOn84OrNewer(t *testing.T) {
 	values := []driver.Value{[]byte("STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"), int64(1), int64(1), []byte("+00:00"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4"), []byte("utf8mb4_bin"), int64(1), int64(1), int64(1), int64(1), nil, []byte("Linux")}
 	if !validMySQLDriverSession(values, migrate.MySQLCompatibility{Major: 8, Minor: 4}) {

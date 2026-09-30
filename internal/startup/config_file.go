@@ -50,8 +50,12 @@ type yamlDatabaseConfig struct {
 }
 
 type yamlStorageConfig struct {
-	IntakeRoot     string `yaml:"intake_root"`
-	MaxUploadBytes int64  `yaml:"max_upload_bytes"`
+	IntakeRoot           string `yaml:"intake_root"`
+	MaxUploadBytes       int64  `yaml:"max_upload_bytes"`
+	DownloadBandwidthBPS int64  `yaml:"download_bandwidth_bps,omitempty"`
+	MaxDownloads         int    `yaml:"max_downloads,omitempty"`
+	MaxDownloadsPerIP    int    `yaml:"max_downloads_per_ip,omitempty"`
+	MaxDownloadsPerShare int    `yaml:"max_downloads_per_share,omitempty"`
 }
 
 type yamlSecurityConfig struct {
@@ -225,19 +229,23 @@ func validateYAMLNode(node *yaml.Node) error {
 
 func convertYAMLConfig(file yamlConfig, dependencies configFileDependencies) (Config, error) {
 	config := Config{
-		Network:           "tcp",
-		Address:           yamlString(file.Transport.ListenAddress),
-		HTTPAddress:       yamlString(file.Transport.HTTPListenAddress),
-		HTTPSAddress:      yamlString(file.Transport.HTTPSListenAddress),
-		Mode:              Mode(file.Transport.Mode),
-		TLSCertFile:       file.Transport.TLSCertFile,
-		TLSKeyFile:        file.Transport.TLSKeyFile,
-		HTTPAccess:        HTTPAccess(file.Transport.HTTPAccess),
-		HostPolicy:        httpsecurity.HostPolicyMode(file.Security.HostPolicy),
-		AllowedHosts:      append([]string(nil), file.Security.AllowedHosts...),
-		TrustedProxyCIDRs: append([]string(nil), file.Transport.TrustedProxyCIDRs...),
-		IntakeRoot:        file.Storage.IntakeRoot,
-		MaxUploadBytes:    file.Storage.MaxUploadBytes,
+		Network:              "tcp",
+		Address:              yamlString(file.Transport.ListenAddress),
+		HTTPAddress:          yamlString(file.Transport.HTTPListenAddress),
+		HTTPSAddress:         yamlString(file.Transport.HTTPSListenAddress),
+		Mode:                 Mode(file.Transport.Mode),
+		TLSCertFile:          file.Transport.TLSCertFile,
+		TLSKeyFile:           file.Transport.TLSKeyFile,
+		HTTPAccess:           HTTPAccess(file.Transport.HTTPAccess),
+		HostPolicy:           httpsecurity.HostPolicyMode(file.Security.HostPolicy),
+		AllowedHosts:         append([]string(nil), file.Security.AllowedHosts...),
+		TrustedProxyCIDRs:    append([]string(nil), file.Transport.TrustedProxyCIDRs...),
+		IntakeRoot:           file.Storage.IntakeRoot,
+		MaxUploadBytes:       file.Storage.MaxUploadBytes,
+		DownloadBandwidthBPS: file.Storage.DownloadBandwidthBPS,
+		MaxDownloads:         file.Storage.MaxDownloads,
+		MaxDownloadsPerIP:    file.Storage.MaxDownloadsPerIP,
+		MaxDownloadsPerShare: file.Storage.MaxDownloadsPerShare,
 		Keys: authn.KeySet{
 			Sessions: authn.HMACKey{ID: "session-hmac-v1"},
 			Tokens:   authn.HMACKey{ID: "token-hmac-v1"},
@@ -245,8 +253,13 @@ func convertYAMLConfig(file yamlConfig, dependencies configFileDependencies) (Co
 			CSRF:     authn.HMACKey{ID: "csrf-hmac-v1"},
 		},
 	}
+	if config.DownloadBandwidthBPS == 0 {
+		config.DownloadBandwidthBPS = defaultDownloadBandwidthBPS
+	}
 	valid := file.Version == 1 && canonicalAbsolutePath(config.IntakeRoot) &&
-		file.Storage.MaxUploadBytes >= 1 && file.Storage.MaxUploadBytes <= intake.HardMaxFileSize
+		file.Storage.MaxUploadBytes >= 1 && file.Storage.MaxUploadBytes <= intake.HardMaxFileSize &&
+		config.DownloadBandwidthBPS >= 0 && config.MaxDownloads >= 0 && config.MaxDownloads <= 4096 &&
+		config.MaxDownloadsPerIP >= 0 && config.MaxDownloadsPerIP <= 4096 && config.MaxDownloadsPerShare >= 0 && config.MaxDownloadsPerShare <= 4096
 	if !valid {
 		return config, invalidConfig("file values")
 	}

@@ -427,6 +427,13 @@ func (m *Manager) resourceAuthorityRestoresTx(ctx context.Context, tx *sql.Tx, r
 		if err != nil {
 			return nil, "", ErrAuditIntegrity
 		}
+		if event.ActorUserID != nil || event.AuthMethod != AuthMethodSystem || event.Metadata.Source != SourceCLI ||
+			event.Metadata.RequestID != "operator-restore-rebind" || event.Event.TargetType != "upload" ||
+			event.Event.Result != "success" || event.Event.Reason != "restored_artifact_rebound" ||
+			!auditExactFields(event.Event.Before, "artifact_identity", "prepare_event_id") ||
+			!auditExactFields(event.Event.After, "artifact_id", "artifact_identity", "marker_restored", "owner_id", "resource_id", "sha256", "size") {
+			return nil, "", ErrAuditIntegrity
+		}
 		prior, priorOK := auditStringField(event.Event.Before, "artifact_identity")
 		next, nextOK := auditStringField(event.Event.After, "artifact_identity")
 		artifactID, artifactOK := auditStringField(event.Event.After, "artifact_id")

@@ -320,6 +320,9 @@ func openMySQLDatabaseWithMode(ctx context.Context, source, caFile string, readO
 		return nil, err
 	}
 	cfg.TLS = tlsConfig
+	// Preserve MySQL's read-only transaction error for doctor verification;
+	// the driver's failover handling otherwise converts error 1792 to BadConn.
+	cfg.RejectReadOnly = !readOnly
 	base, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return nil, &StartupDatabaseError{Operation: "open MySQL database", Cause: err}
@@ -378,6 +381,24 @@ func dedicatedMySQLTLSConfig(caFile, address string) (*tls.Config, error) {
 type leasedMySQLConnector struct {
 	driver.Connector
 	readOnly bool
+}
+
+type guardedMySQLConn struct {
+	driver.Conn
+	readOnly           *bool
+	connectionReadOnly bool
+}
+
+type guardedMySQLTx struct {
+	driver.Tx
+	readOnly           *bool
+	connectionReadOnly bool
+}
+
+type guardedMySQLStmt struct {
+	driver.Stmt
+	query    string
+	readOnly *bool
 }
 
 func (connector *leasedMySQLConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -439,7 +460,194 @@ func (connector *leasedMySQLConnector) Connect(ctx context.Context) (driver.Conn
 		_ = connection.Close()
 		return nil, errDatabaseLeaseHeld
 	}
-	return connection, nil
+	readOnly := connector.readOnly
+	return &guardedMySQLConn{Conn: connection, readOnly: &readOnly, connectionReadOnly: connector.readOnly}, nil
+}
+
+func (connection *guardedMySQLConn) Begin() (driver.Tx, error) {
+	tx, err := connection.Conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	return &guardedMySQLTx{Tx: tx, readOnly: connection.readOnly, connectionReadOnly: connection.connectionReadOnly}, nil
+}
+
+func (connection *guardedMySQLConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	beginner, ok := connection.Conn.(driver.ConnBeginTx)
+	if !ok {
+		return nil, errors.New("startup: MySQL driver cannot begin contextual transactions")
+	}
+	tx, err := beginner.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	if opts.ReadOnly || connection.connectionReadOnly {
+		*connection.readOnly = true
+		return &guardedMySQLTx{Tx: tx, readOnly: connection.readOnly, connectionReadOnly: connection.connectionReadOnly}, nil
+	}
+	return tx, nil
+}
+
+func (connection *guardedMySQLConn) Prepare(query string) (driver.Stmt, error) {
+	statement, err := connection.Conn.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	return &guardedMySQLStmt{Stmt: statement, query: query, readOnly: connection.readOnly}, nil
+}
+
+func (connection *guardedMySQLConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if preparer, ok := connection.Conn.(driver.ConnPrepareContext); ok {
+		statement, err := preparer.PrepareContext(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		return &guardedMySQLStmt{Stmt: statement, query: query, readOnly: connection.readOnly}, nil
+	}
+	return connection.Prepare(query)
+}
+
+func (connection *guardedMySQLConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if *connection.readOnly && mysqlReadOnlyDDL(query) {
+		return nil, migrate.ErrReadOnlyDDL
+	}
+	if execer, ok := connection.Conn.(driver.ExecerContext); ok {
+		return execer.ExecContext(ctx, query, args)
+	}
+	if execer, ok := connection.Conn.(driver.Execer); ok {
+		values, err := mysqlDriverNamedValues(args)
+		if err != nil {
+			return nil, err
+		}
+		return execer.Exec(query, values)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (connection *guardedMySQLConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if *connection.readOnly && mysqlReadOnlyDDL(query) {
+		return nil, migrate.ErrReadOnlyDDL
+	}
+	if queryer, ok := connection.Conn.(driver.QueryerContext); ok {
+		return queryer.QueryContext(ctx, query, args)
+	}
+	if queryer, ok := connection.Conn.(driver.Queryer); ok {
+		values, err := mysqlDriverNamedValues(args)
+		if err != nil {
+			return nil, err
+		}
+		return queryer.Query(query, values)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (tx *guardedMySQLTx) Commit() error {
+	err := tx.Tx.Commit()
+	*tx.readOnly = tx.connectionReadOnly
+	return err
+}
+
+func (tx *guardedMySQLTx) Rollback() error {
+	err := tx.Tx.Rollback()
+	*tx.readOnly = tx.connectionReadOnly
+	return err
+}
+
+func (statement *guardedMySQLStmt) Exec(args []driver.Value) (driver.Result, error) {
+	if *statement.readOnly && mysqlReadOnlyDDL(statement.query) {
+		return nil, migrate.ErrReadOnlyDDL
+	}
+	return statement.Stmt.Exec(args)
+}
+
+func (statement *guardedMySQLStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	if *statement.readOnly && mysqlReadOnlyDDL(statement.query) {
+		return nil, migrate.ErrReadOnlyDDL
+	}
+	if execer, ok := statement.Stmt.(driver.StmtExecContext); ok {
+		return execer.ExecContext(ctx, args)
+	}
+	values, err := mysqlDriverNamedValues(args)
+	if err != nil {
+		return nil, err
+	}
+	return statement.Stmt.Exec(values)
+}
+
+func (statement *guardedMySQLStmt) Query(args []driver.Value) (driver.Rows, error) {
+	if *statement.readOnly && mysqlReadOnlyDDL(statement.query) {
+		return nil, migrate.ErrReadOnlyDDL
+	}
+	return statement.Stmt.Query(args)
+}
+
+func (statement *guardedMySQLStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	if *statement.readOnly && mysqlReadOnlyDDL(statement.query) {
+		return nil, migrate.ErrReadOnlyDDL
+	}
+	if queryer, ok := statement.Stmt.(driver.StmtQueryContext); ok {
+		return queryer.QueryContext(ctx, args)
+	}
+	values, err := mysqlDriverNamedValues(args)
+	if err != nil {
+		return nil, err
+	}
+	return statement.Stmt.Query(values)
+}
+
+func (statement *guardedMySQLStmt) NumInput() int { return statement.Stmt.NumInput() }
+
+func mysqlDriverNamedValues(args []driver.NamedValue) ([]driver.Value, error) {
+	values := make([]driver.Value, len(args))
+	for index, arg := range args {
+		if arg.Name != "" {
+			return nil, errors.New("startup: named MySQL parameters are unsupported")
+		}
+		value, err := driver.DefaultParameterConverter.ConvertValue(arg.Value)
+		if err != nil {
+			return nil, err
+		}
+		values[index] = value
+	}
+	return values, nil
+}
+
+func mysqlReadOnlyDDL(query string) bool {
+	query = strings.TrimSpace(query)
+	for {
+		switch {
+		case strings.HasPrefix(query, "--"):
+			if newline := strings.IndexByte(query, '\n'); newline >= 0 {
+				query = strings.TrimSpace(query[newline+1:])
+				continue
+			}
+			return false
+		case strings.HasPrefix(query, "/*"):
+			if end := strings.Index(query[2:], "*/"); end >= 0 {
+				query = strings.TrimSpace(query[end+4:])
+				continue
+			}
+			return false
+		case strings.HasPrefix(query, "#"):
+			if newline := strings.IndexByte(query, '\n'); newline >= 0 {
+				query = strings.TrimSpace(query[newline+1:])
+				continue
+			}
+			return false
+		}
+		break
+	}
+	keywordEnd := 0
+	for keywordEnd < len(query) && ((query[keywordEnd] >= 'A' && query[keywordEnd] <= 'Z') || (query[keywordEnd] >= 'a' && query[keywordEnd] <= 'z')) {
+		keywordEnd++
+	}
+	keyword := strings.ToUpper(query[:keywordEnd])
+	switch keyword {
+	case "ALTER", "CREATE", "DROP", "RENAME", "TRUNCATE":
+		return true
+	default:
+		return false
+	}
 }
 
 func queryMySQLDriverRow(ctx context.Context, queryer driver.QueryerContext, query string, columns int) ([]driver.Value, error) {

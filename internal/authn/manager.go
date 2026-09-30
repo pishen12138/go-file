@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ const (
 	secretLength       = 32
 	maxUsernameLength  = 191
 	maxNameLength      = 255
+	maxGroupNameLength = 255
 	maxRequestIDLength = 191
 	maxBootstrapSecret = 4096
 	denialSinkInterval = time.Minute
@@ -46,21 +48,23 @@ type Options struct {
 	SessionIdle              time.Duration
 	SessionAbsolute          time.Duration
 	OperatorHTTPListener     *OperatorHTTPListenerConfig
+	SystemPolicyLimits       SystemPolicyLimits
 }
 
 // MaintenanceOptions constructs the narrow audit and intake coordinator used
 // by offline operator commands. All authority keys are required so continuity
 // can be proved before restore mutates durable state.
 type MaintenanceOptions struct {
-	DB              *sql.DB
-	Dialect         migrate.Dialect
-	Clock           func() time.Time
-	Keys            KeySet
-	ShareHMACKey    []byte
-	Random          io.Reader
-	PasswordHasher  *password.Hasher
-	SessionIdle     time.Duration
-	SessionAbsolute time.Duration
+	DB                 *sql.DB
+	Dialect            migrate.Dialect
+	Clock              func() time.Time
+	Keys               KeySet
+	ShareHMACKey       []byte
+	Random             io.Reader
+	PasswordHasher     *password.Hasher
+	SessionIdle        time.Duration
+	SessionAbsolute    time.Duration
+	SystemPolicyLimits SystemPolicyLimits
 }
 
 // Maintenance exposes only operations required by offline, lease-protected
@@ -89,12 +93,15 @@ type Manager struct {
 	denialSink                  func(AuthenticationDenialRequest)
 	sessionIdle                 time.Duration
 	sessionAbsolute             time.Duration
+	systemPolicyLimits          SystemPolicyLimits
 
 	randomMu          sync.Mutex
 	bootstrapMu       sync.Mutex
 	loginSlots        chan struct{}
 	mutationMu        *sync.Mutex
 	usageMu           *sync.Mutex
+	runtimeMu         sync.Mutex
+	runtime           *RuntimeLease
 	bootstrapMAC      []byte
 	bootstrapConsumed bool
 	denialMu          sync.Mutex
@@ -142,6 +149,10 @@ func NewManager(options Options) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	systemPolicyLimits, err := validatedSystemPolicyLimits(options.SystemPolicyLimits)
+	if err != nil {
+		return nil, err
+	}
 
 	var coordinatorKey interface{} = options.DB
 	if options.Dialect == migrate.SQLite {
@@ -163,6 +174,7 @@ func NewManager(options Options) (*Manager, error) {
 		loginSlots:                  make(chan struct{}, MaxPendingPasswordVerifications),
 		sessionIdle:                 sessionIdle,
 		sessionAbsolute:             sessionAbsolute,
+		systemPolicyLimits:          systemPolicyLimits,
 	}
 	constructed := false
 	defer func() {
@@ -216,6 +228,10 @@ func NewMaintenance(options MaintenanceOptions) (*Maintenance, error) {
 	if err != nil {
 		return nil, err
 	}
+	systemPolicyLimits, err := validatedSystemPolicyLimits(options.SystemPolicyLimits)
+	if err != nil {
+		return nil, err
+	}
 	var coordinatorKey interface{} = options.DB
 	if options.Dialect == migrate.SQLite {
 		coordinatorKey = sqliteProcessCoordinatorKey
@@ -228,6 +244,7 @@ func NewMaintenance(options MaintenanceOptions) (*Maintenance, error) {
 		random: options.Random, password: options.PasswordHasher,
 		mutationMu: &coordinator.mutation, usageMu: &coordinator.usage,
 		sessionIdle: sessionIdle, sessionAbsolute: sessionAbsolute,
+		systemPolicyLimits: systemPolicyLimits,
 	}
 	return &Maintenance{manager: manager}, nil
 }
@@ -237,6 +254,12 @@ func NewMaintenance(options MaintenanceOptions) (*Maintenance, error) {
 func (m *Manager) Close() error {
 	if m == nil {
 		return nil
+	}
+	m.runtimeMu.Lock()
+	runtime := m.runtime
+	m.runtimeMu.Unlock()
+	if runtime != nil {
+		_ = runtime.Close()
 	}
 	m.closeOnce.Do(func() {
 		m.bootstrapMu.Lock()
@@ -372,7 +395,7 @@ func (maintenance *Maintenance) RecoveryStore() (intake.Store, error) {
 	if !maintenance.verified || maintenance.restoreStarted {
 		return nil, ErrAuditIntegrity
 	}
-	return &maintenanceIntakeStore{maintenance: maintenance, generation: maintenance.generation}, nil
+	return &maintenanceStore{maintenance: maintenance, generation: maintenance.generation}, nil
 }
 
 // BeginRestore atomically reconciles restored legacy projections and durably
@@ -414,7 +437,7 @@ func (maintenance *Maintenance) RestoreStore() (intake.RestoreStore, error) {
 	if !verified || !started {
 		return nil, ErrAuditIntegrity
 	}
-	return &maintenanceIntakeStore{maintenance: maintenance, generation: maintenance.generation, restore: true}, nil
+	return &maintenanceRestoreStore{maintenanceStore: &maintenanceStore{maintenance: maintenance, generation: maintenance.generation, restore: true}}, nil
 }
 
 // FinalizeRestore invalidates restored bearer authority after artifact rebind.
@@ -467,6 +490,22 @@ func validatedSessionLifetimes(idle, absolute time.Duration) (time.Duration, tim
 		return 0, 0, fmt.Errorf("%w: invalid session lifetimes", ErrInvalidOptions)
 	}
 	return idle, absolute, nil
+}
+
+func validatedSystemPolicyLimits(limits SystemPolicyLimits) (SystemPolicyLimits, error) {
+	if limits.MaxFileSizeBytes == 0 {
+		limits.MaxFileSizeBytes = intake.HardMaxFileSize
+	}
+	if limits.MaxShareLifetimeSeconds == 0 {
+		limits.MaxShareLifetimeSeconds = MaxShareLifetimeSeconds
+	}
+	if limits.MaxFileSizeBytes < 1 || limits.MaxFileSizeBytes > intake.HardMaxFileSize ||
+		limits.MaxShareLifetimeSeconds != MaxShareLifetimeSeconds ||
+		limits.StorageQuotaBytes != 0 || limits.MaxFileCount != 0 || limits.MonthlyEgressBytes != 0 ||
+		limits.DownloadBandwidthBPS < 0 || limits.MaxShareDownloads != 0 {
+		return SystemPolicyLimits{}, fmt.Errorf("%w: invalid system policy limits", ErrInvalidOptions)
+	}
+	return limits, nil
 }
 
 func (m *Manager) effectiveSessionDeadlines(created, lastSeen, storedIdle, storedAbsolute time.Time) (time.Time, time.Time) {
@@ -673,7 +712,7 @@ func validateContext(ctx context.Context) error {
 }
 
 func validateUsername(username string) error {
-	if username == "" || len(username) > maxUsernameLength || !utf8.ValidString(username) || strings.TrimSpace(username) != username {
+	if username == "" || !utf8.ValidString(username) || utf8.RuneCountInString(username) > maxUsernameLength || strings.TrimSpace(username) != username {
 		return fmt.Errorf("%w: invalid username", ErrInvalidInput)
 	}
 	for _, r := range username {
@@ -692,12 +731,24 @@ func validatePasswordInput(value []byte) error {
 }
 
 func validateName(value string) error {
-	if value == "" || len(value) > maxNameLength || !utf8.ValidString(value) || strings.TrimSpace(value) != value {
+	if value == "" || !utf8.ValidString(value) || utf8.RuneCountInString(value) > maxNameLength || strings.TrimSpace(value) != value {
 		return fmt.Errorf("%w: invalid name", ErrInvalidInput)
 	}
 	for _, r := range value {
 		if unicode.IsControl(r) {
 			return fmt.Errorf("%w: invalid name", ErrInvalidInput)
+		}
+	}
+	return nil
+}
+
+func validateGroupName(value string) error {
+	if value == "" || !utf8.ValidString(value) || utf8.RuneCountInString(value) > maxGroupNameLength || strings.TrimSpace(value) != value {
+		return fmt.Errorf("%w: invalid group name", ErrInvalidInput)
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("%w: invalid group name", ErrInvalidInput)
 		}
 	}
 	return nil
@@ -834,8 +885,27 @@ func (m *Manager) lockOnlineAuthorityTx(ctx context.Context, tx *sql.Tx) error {
 	if isolation != "REPEATABLE-READ" && isolation != "SERIALIZABLE" {
 		return ErrAuditIntegrity
 	}
-	for _, query := range []string{
-		`SELECT id FROM m1_install_state ORDER BY id FOR UPDATE`,
+	// Establish the lock-order fence before any consistent read can create a
+	// stale REPEATABLE READ snapshot in a competing process.
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM m1_install_state ORDER BY id FOR UPDATE`)
+	if err != nil {
+		return ErrInternal
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil || id <= 0 {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return ErrInternal
+	}
+	if err := rows.Close(); err != nil {
+		return ErrInternal
+	}
+	queries := []string{
 		`SELECT id FROM m1_audit_head ORDER BY id FOR UPDATE`,
 		`SELECT event_id FROM m1_audit_events ORDER BY event_id FOR UPDATE`,
 		`SELECT id FROM m1_http_listener_control ORDER BY id FOR UPDATE`,
@@ -846,7 +916,110 @@ func (m *Manager) lockOnlineAuthorityTx(ctx context.Context, tx *sql.Tx) error {
 		`SELECT id FROM m2_resources ORDER BY id FOR UPDATE`,
 		`SELECT id FROM m2_resource_shares ORDER BY id FOR UPDATE`,
 		`SELECT resource_id FROM m2_resource_projection_versions ORDER BY resource_id FOR UPDATE`,
-	} {
+	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if p1Active {
+		queries = append(queries,
+			`SELECT id FROM m3_groups ORDER BY id FOR UPDATE`,
+			`SELECT user_id FROM m3_user_group_memberships ORDER BY user_id FOR UPDATE`,
+			`SELECT user_id FROM m3_user_policy_overrides ORDER BY user_id FOR UPDATE`,
+			`SELECT id FROM m3_api_tokens ORDER BY id FOR UPDATE`,
+			`SELECT token_id FROM m3_api_token_scopes ORDER BY token_id, scope FOR UPDATE`,
+			`SELECT id FROM m3_api_token_authority ORDER BY id FOR UPDATE`,
+		)
+	}
+	contentActive, err := contentSchemaCleanTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if contentActive {
+		queries = append(queries,
+			`SELECT id FROM m4_folders ORDER BY id FOR UPDATE`,
+			`SELECT id FROM m4_blobs ORDER BY id FOR UPDATE`,
+			`SELECT id FROM m4_resources ORDER BY id FOR UPDATE`,
+			`SELECT id FROM m4_tags ORDER BY id FOR UPDATE`,
+			`SELECT resource_id FROM m4_resource_tags ORDER BY resource_id, tag_id FOR UPDATE`,
+			`SELECT id FROM m4_content_authority ORDER BY id FOR UPDATE`,
+		)
+	}
+	publicationState, err := publicationSchemaStateTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if publicationState == publicationSchemaDirty {
+		return ErrAuditIntegrity
+	}
+	if publicationState == publicationSchemaClean {
+		queries = append(queries,
+			`SELECT id FROM m5_publications ORDER BY id FOR UPDATE`,
+			`SELECT publication_id FROM m5_publication_public_ids ORDER BY public_id FOR UPDATE`,
+			`SELECT resource_id FROM m5_publication_heads ORDER BY resource_id FOR UPDATE`,
+			`SELECT resource_id FROM m5_publication_blocks ORDER BY resource_id FOR UPDATE`,
+			`SELECT publication_id FROM m5_publication_counters ORDER BY publication_id FOR UPDATE`,
+			`SELECT publication_id FROM m5_publication_access_events ORDER BY event_id FOR UPDATE`,
+		)
+	}
+	shareState, err := shareSchemaStateTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if shareState == shareAuthoritySchemaDirty {
+		return ErrAuditIntegrity
+	}
+	if shareState == shareAuthoritySchemaClean {
+		queries = append(queries,
+			`SELECT id FROM m6_shares ORDER BY id FOR UPDATE`,
+			`SELECT share_id FROM m6_share_download_policies ORDER BY share_id FOR UPDATE`,
+			`SELECT share_id FROM m6_share_counters ORDER BY share_id FOR UPDATE`,
+			`SELECT fencing_token FROM m6_runtime_instances ORDER BY fencing_token FOR UPDATE`,
+			`SELECT share_id FROM m6_transfer_attempts ORDER BY id FOR UPDATE`,
+			`SELECT share_id FROM m6_share_access_events ORDER BY event_id FOR UPDATE`,
+			`SELECT id FROM m6_share_authority ORDER BY id FOR UPDATE`,
+		)
+	}
+	quotaActive, err := quotaSchemaActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if quotaActive {
+		queries = append(queries,
+			`SELECT user_id FROM storage_quota_accounts ORDER BY user_id FOR UPDATE`,
+			`SELECT id FROM storage_quota_reservations ORDER BY id FOR UPDATE`,
+			`SELECT id FROM storage_quota_objects ORDER BY id FOR UPDATE`,
+		)
+	}
+	trafficActive, err := trafficSchemaActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if trafficActive {
+		queries = append(queries,
+			`SELECT owner_user_id FROM transfer_buckets ORDER BY owner_user_id, period_start_utc FOR UPDATE`,
+			`SELECT resource_id FROM traffic_attempts ORDER BY id FOR UPDATE`,
+			`SELECT period_start_utc FROM traffic_attempt_reservations ORDER BY traffic_attempt_id FOR UPDATE`,
+		)
+	}
+	recyclePurgeActive, err := recyclePurgeSchemaActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if recyclePurgeActive {
+		queries = append(queries,
+			`SELECT resource_id FROM recycle_entries ORDER BY resource_id FOR UPDATE`,
+			`SELECT id FROM purge_jobs ORDER BY id FOR UPDATE`,
+		)
+	}
+	derivativeActive, err := derivativeSchemaActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if derivativeActive {
+		queries = append(queries, `SELECT id FROM resource_derivatives ORDER BY id FOR UPDATE`)
+	}
+	for _, query := range queries {
 		rows, err := tx.QueryContext(ctx, query)
 		if err != nil {
 			return ErrInternal
@@ -886,6 +1059,7 @@ func (m *Manager) GlobalEpoch(ctx context.Context) (int64, error) {
 }
 
 type rowQueryer interface {
+	QueryContext(context.Context, string, ...interface{}) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...interface{}) *sql.Row
 }
 
@@ -897,6 +1071,10 @@ func encodeInt64(value int64) []byte {
 	return encoded[:]
 }
 
+func base64RawURLEncode(value []byte) string {
+	return base64.RawURLEncoding.EncodeToString(value)
+}
+
 func (m *Manager) newActor(kind actorKind, credentialID, userID int64, lookup, credentialMAC []byte, metadata AuditMetadata, browserOrigin ...string) Actor {
 	origin := ""
 	if len(browserOrigin) == 1 {
@@ -905,9 +1083,12 @@ func (m *Manager) newActor(kind actorKind, credentialID, userID int64, lookup, c
 	actor := Actor{manager: m, kind: kind, credentialID: credentialID, userID: userID, lookup: append([]byte(nil), lookup...), credentialMAC: append([]byte(nil), credentialMAC...), source: metadata.Source, requestID: metadata.RequestID, browserOrigin: origin}
 	key := m.keys.Sessions
 	domain := "session-actor"
-	if kind == actorToken {
+	if kind == actorToken || kind == actorTokenV2 {
 		key = m.keys.Tokens
 		domain = "token-actor"
+		if kind == actorTokenV2 {
+			domain = "token-v2-actor"
+		}
 	}
 	actor.proof = keyedHMAC(key, domain, encodeInt64(credentialID), encodeInt64(userID), lookup, credentialMAC, []byte(metadata.Source), []byte(metadata.RequestID), []byte(origin))
 	return actor
@@ -923,6 +1104,9 @@ func (m *Manager) actorProofValid(actor Actor) bool {
 		return false
 	}
 	if !validBoundedASCII(actor.requestID, maxRequestIDLength) {
+		return false
+	}
+	if actor.kind != actorSession && actor.kind != actorToken && actor.kind != actorTokenV2 {
 		return false
 	}
 	expected := m.newActor(actor.kind, actor.credentialID, actor.userID, actor.lookup, actor.credentialMAC, AuditMetadata{Source: actor.source, RequestID: actor.requestID}, actor.browserOrigin)

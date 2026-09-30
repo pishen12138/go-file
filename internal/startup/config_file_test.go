@@ -28,6 +28,12 @@ func TestLoadConfigFileStrictYAML(t *testing.T) {
 		{name: "noncanonical integer", mutate: func(value string) string {
 			return strings.Replace(value, "max_upload_bytes: 1048576", "max_upload_bytes: 01048576", 1)
 		}},
+		{name: "negative bandwidth", mutate: func(value string) string {
+			return strings.Replace(value, "max_upload_bytes: 1048576", "max_upload_bytes: 1048576\n  download_bandwidth_bps: -1", 1)
+		}},
+		{name: "too many concurrent downloads", mutate: func(value string) string {
+			return strings.Replace(value, "max_upload_bytes: 1048576", "max_upload_bytes: 1048576\n  max_downloads: 4097", 1)
+		}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -38,6 +44,19 @@ func TestLoadConfigFileStrictYAML(t *testing.T) {
 				t.Fatalf("loadConfigFile() error = %v, want ErrInvalidStartupConfig", err)
 			}
 		})
+	}
+}
+
+func TestLoadConfigFileDownloadLimits(t *testing.T) {
+	value := strings.Replace(strictTestConfig(t), "max_upload_bytes: 1048576", "max_upload_bytes: 1048576\n  download_bandwidth_bps: 4096\n  max_downloads: 8\n  max_downloads_per_ip: 2\n  max_downloads_per_share: 3", 1)
+	path, dependencies := writeStrictTestConfig(t, value)
+	config, err := loadConfigFile(path, dependencies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer config.EraseSecrets()
+	if config.DownloadBandwidthBPS != 4096 || config.MaxDownloads != 8 || config.MaxDownloadsPerIP != 2 || config.MaxDownloadsPerShare != 3 {
+		t.Fatalf("download limits = %+v", config)
 	}
 }
 

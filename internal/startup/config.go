@@ -18,6 +18,7 @@ import (
 const (
 	defaultListenAddress         = "127.0.0.1:3000"
 	defaultMaxUpload             = int64(1 << 30)
+	defaultDownloadBandwidthBPS  = int64(128 << 20)
 	maximumDSNSecretFileBytes    = int64(64 << 10)
 	maximumEncodedSecretFileSize = int64(44)
 	insecureHTTPAcknowledgement  = "I ACCEPT INSECURE HTTP"
@@ -54,6 +55,10 @@ var acceptedEnvironmentNames = map[string]bool{
 	"GFP_BOOTSTRAP_SECRET":                 true,
 	"GFP_BOOTSTRAP_SECRET_FILE":            true,
 	"GFP_MAX_UPLOAD_BYTES":                 true,
+	"GFP_DOWNLOAD_BANDWIDTH_BPS":           true,
+	"GFP_MAX_DOWNLOADS":                    true,
+	"GFP_MAX_DOWNLOADS_PER_IP":             true,
+	"GFP_MAX_DOWNLOADS_PER_SHARE":          true,
 	"GFP_SESSION_IDLE_TIMEOUT_SECONDS":     true,
 	"GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS": true,
 }
@@ -235,6 +240,30 @@ func ParseConfig(args, environ []string) (config Config, err error) {
 			return config, invalidConfig("maximum upload size")
 		}
 		config.MaxUploadBytes = maximum
+	}
+	for _, limit := range []struct {
+		name  string
+		value *int
+	}{
+		{"GFP_MAX_DOWNLOADS", &config.MaxDownloads},
+		{"GFP_MAX_DOWNLOADS_PER_IP", &config.MaxDownloadsPerIP},
+		{"GFP_MAX_DOWNLOADS_PER_SHARE", &config.MaxDownloadsPerShare},
+	} {
+		if raw, present := values[limit.name]; present {
+			parsed, parseErr := strconv.Atoi(raw)
+			if parseErr != nil || parsed < 1 || parsed > 4096 || strconv.Itoa(parsed) != raw {
+				return config, invalidConfig("download concurrency")
+			}
+			*limit.value = parsed
+		}
+	}
+	config.DownloadBandwidthBPS = defaultDownloadBandwidthBPS
+	if raw, present := values["GFP_DOWNLOAD_BANDWIDTH_BPS"]; present {
+		parsed, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil || parsed < 1 || strconv.FormatInt(parsed, 10) != raw {
+			return config, invalidConfig("download bandwidth")
+		}
+		config.DownloadBandwidthBPS = parsed
 	}
 	config.SessionIdle = authn.SessionIdleLifetime
 	config.SessionAbsolute = authn.SessionAbsoluteLifetime

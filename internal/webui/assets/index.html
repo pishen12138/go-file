@@ -7,7 +7,9 @@
   <meta name="theme-color" content="#111416">
   <title>GFS 文件中转台</title>
   <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/vue.css">
   <script defer src="/assets/app.js"></script>
+  <script type="module" src="/assets/vue.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#workspace" data-i18n="skip.files">跳到文件列表</a>
@@ -24,75 +26,9 @@
     <span data-i18n="setup.loading">正在检查安装状态...</span>
   </main>
 
-  <main id="setup-view" class="setup-shell" hidden>
-    <section class="setup-aside" aria-labelledby="setup-title">
-      <div class="brand-lockup" aria-label="GFS 文件中转台" data-i18n-aria-label="brand.label">
-        <span class="brand-mark" aria-hidden="true">GFS</span>
-        <span class="brand-name" data-i18n="brand.name">文件中转台</span>
-      </div>
-      <div class="setup-statement">
-        <p class="eyebrow" data-i18n="setup.eyebrow">一次性初始化</p>
-        <h1 id="setup-title"><span data-i18n="setup.titleLine1">创建首个</span><br><span data-i18n="setup.titleLine2">管理空间</span></h1>
-        <p data-i18n="setup.description">创建初始管理员账户。数据库、监听器、TLS、代理和密钥设置仍由运维人员控制。</p>
-      </div>
-      <ol class="setup-steps" aria-label="初始化进度" data-i18n-aria-label="setup.progressLabel">
-        <li class="active"><span>01</span> <span data-i18n="setup.progressAdmin">管理员</span></li>
-        <li><span>02</span> <span data-i18n="setup.progressLogin">登录</span></li>
-      </ol>
-    </section>
+  <div id="public-app"></div>
 
-    <section class="setup-card" aria-labelledby="setup-form-title">
-      <div>
-        <p class="sequence" data-i18n="setup.sequence">01 / 管理员</p>
-        <h2 id="setup-form-title" data-i18n="setup.formTitle">初始化访问权限</h2>
-        <p class="muted" data-i18n="setup.help">使用运行中进程直接提供的一次性初始化令牌。</p>
-      </div>
-      <form id="setup-form" class="stacked-form">
-        <label for="setup-username" data-i18n="setup.username">管理员用户名</label>
-        <input id="setup-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-        <label for="setup-password" data-i18n="common.password">密码</label>
-        <input id="setup-password" type="password" autocomplete="new-password" required>
-        <label for="setup-password-confirm" data-i18n="setup.confirmPassword">确认密码</label>
-        <input id="setup-password-confirm" type="password" autocomplete="new-password" required>
-        <label for="setup-token" data-i18n="setup.token">初始化令牌</label>
-        <input id="setup-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="text" required>
-        <p class="field-hint" data-i18n="setup.tokenHint">43 个字符，使用规范的无填充 base64url 格式。</p>
-        <button id="setup-button" class="button button-primary button-wide" type="submit" data-i18n="setup.createButton">创建管理员</button>
-      </form>
-      <p id="setup-status" class="status-line" role="status" aria-live="polite"></p>
-    </section>
-  </main>
-
-  <main id="login-view" class="login-shell" hidden>
-    <section class="login-intro" aria-labelledby="login-title">
-      <div class="brand-lockup" aria-label="GFS 文件中转台" data-i18n-aria-label="brand.label">
-        <span class="brand-mark" aria-hidden="true">GFS</span>
-        <span class="brand-name" data-i18n="brand.name">文件中转台</span>
-      </div>
-      <div class="login-statement">
-        <p class="eyebrow" data-i18n="login.eyebrow">私有文件交换</p>
-        <h1 id="login-title"><span data-i18n="login.titleLine1">文件流转</span><br><span data-i18n="login.titleLine2">控制始终在手</span></h1>
-        <p data-i18n="login.description">上传任意格式的文件，管理全部资源，并按需创建或撤销分享链接。</p>
-      </div>
-      <p class="system-note"><span aria-hidden="true"></span> <span data-i18n="login.sessionNote">同源浏览器会话</span></p>
-    </section>
-
-    <section class="login-card" aria-labelledby="sign-in-title">
-      <div>
-        <p class="sequence" data-i18n="login.sequence">01 / 身份验证</p>
-        <h2 id="sign-in-title" data-i18n="login.formTitle">进入文件中转台</h2>
-        <p class="muted" data-i18n="login.help">使用账户凭据继续。</p>
-      </div>
-      <form id="login-form" class="stacked-form">
-        <label for="username" data-i18n="common.username">用户名</label>
-        <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-        <label for="password" data-i18n="common.password">密码</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" required>
-        <button id="login-button" class="button button-primary button-wide" type="submit" data-i18n="login.button">登录</button>
-      </form>
-      <p id="login-status" class="status-line" role="status" aria-live="polite" data-i18n-runtime="login.checking" data-i18n-values="{}">正在检查会话...</p>
-    </section>
-  </main>
+  <div id="auth-app"></div>
 
   <div id="app-view" class="app-shell" hidden>
     <header class="topbar">
@@ -115,47 +51,22 @@
         </div>
         <p data-i18n="workspace.description">原始文件私有保存在你的账户下。分享访问相互独立、可设置期限，并可随时撤销。</p>
       </section>
+      <p id="workspace-status" class="status-line" role="status" aria-live="polite"></p>
 
-      <section class="upload-panel" aria-labelledby="upload-title">
-        <div class="panel-index" aria-hidden="true">01</div>
-        <div class="panel-heading">
-          <p class="sequence" data-i18n="upload.sequence">新建资源</p>
-          <h2 id="upload-title" data-i18n="upload.title">上传文件</h2>
-          <p data-i18n="upload.description">支持任意文件类型，每次上传一个文件。</p>
-        </div>
-        <form id="upload-form" class="upload-form">
-          <label id="drop-zone" class="drop-zone" for="file-input">
-            <span class="drop-glyph" aria-hidden="true">+</span>
-            <span class="drop-copy">
-              <strong data-i18n="upload.choose">选择文件或拖放到这里</strong>
-              <span id="file-summary" data-i18n="upload.noneSelected">尚未选择文件</span>
-            </span>
-            <input id="file-input" name="file" type="file">
-          </label>
-          <button id="upload-button" class="button button-primary" type="submit" data-i18n="upload.button">上传文件</button>
-        </form>
-        <p id="upload-status" class="status-line" role="status" aria-live="polite"></p>
-      </section>
+      <div id="upload-app"></div>
 
-      <section class="resources-panel" aria-labelledby="resources-title">
-        <div class="resources-header">
-          <div>
-            <p class="sequence" data-i18n="resources.sequence">02 / 资源索引</p>
-            <h2 id="resources-title" data-i18n="resources.title">你管理的文件</h2>
-          </div>
-          <button id="refresh-button" class="button button-quiet" type="button" data-i18n="common.refresh">刷新</button>
-        </div>
-        <p id="resource-status" class="status-line" role="status" aria-live="polite"></p>
-        <ul id="resource-list" class="resource-list" aria-label="你的资源" data-i18n-aria-label="resources.listLabel"></ul>
-        <div class="pagination-bar">
-          <button id="load-more-button" class="button button-secondary" type="button" hidden data-i18n="resources.loadMore">加载更早的文件</button>
-        </div>
-      </section>
+      <div id="usage-app"></div>
+
+      <div id="token-app"></div>
+
+      <div id="library-app"></div>
+
+      <div id="recycle-app"></div>
 
       <section id="http-listener-panel" class="listener-panel" aria-labelledby="http-listener-title" hidden>
         <div class="listener-heading">
           <div>
-            <p class="sequence" data-i18n="listener.sequence">03 / 网络暴露</p>
+            <p class="sequence" data-i18n="listener.sequence">04 / 网络暴露</p>
             <h2 id="http-listener-title" data-i18n="listener.title">明文 HTTP 监听器</h2>
           </div>
           <span id="http-listener-badge" class="listener-badge" data-i18n="listener.unavailable">不可用</span>
@@ -193,52 +104,11 @@
         </div>
         <p id="http-listener-status" class="status-line" role="status" aria-live="polite"></p>
       </section>
+      <div id="admin-app"></div>
     </main>
   </div>
 
-  <dialog id="share-dialog" class="share-dialog" aria-labelledby="share-dialog-title">
-    <div class="dialog-header">
-      <div>
-        <p class="sequence" data-i18n="share.sequence">分享控制</p>
-        <h2 id="share-dialog-title" data-i18n="share.title">资源分享</h2>
-        <p id="share-resource-name" class="muted"></p>
-      </div>
-      <div class="dialog-actions">
-        <nav class="language-switcher language-switcher-inline" aria-label="界面语言" data-language-switcher data-i18n-aria-label="language.label">
-          <button type="button" data-locale="zh-CN" aria-pressed="true">中文</button>
-          <button type="button" data-locale="en" aria-pressed="false">EN</button>
-        </nav>
-        <button id="close-share-button" class="icon-button" type="button" aria-label="关闭分享控制" data-i18n="common.close" data-i18n-aria-label="share.closeLabel">关闭</button>
-      </div>
-    </div>
-
-    <section class="share-create" aria-labelledby="create-share-title">
-      <h3 id="create-share-title" data-i18n="share.createTitle">创建新链接</h3>
-      <form id="share-form" class="share-form">
-        <div class="field-group">
-          <label for="share-expiry"><span data-i18n="share.expiry">有效期</span> <span data-i18n="share.optional">可选</span></label>
-          <input id="share-expiry" name="expires_at" type="datetime-local">
-        </div>
-        <button id="create-share-button" class="button button-primary" type="submit" data-i18n="share.createButton">创建分享</button>
-      </form>
-      <p id="share-create-status" class="status-line" role="status" aria-live="polite"></p>
-      <div id="one-time-share" class="one-time-share" hidden>
-        <p class="one-time-label" data-i18n="share.oneTimeLabel">请立即复制 / 仅显示一次</p>
-        <output id="one-time-url" aria-label="一次性分享地址" data-i18n-aria-label="share.urlLabel"></output>
-        <button id="copy-share-button" class="button button-secondary" type="button" data-i18n="share.copyURL">复制地址</button>
-      </div>
-    </section>
-
-    <section class="share-index" aria-labelledby="share-index-title">
-      <div class="share-index-heading">
-        <h3 id="share-index-title" data-i18n="share.issuedTitle">已创建的分享</h3>
-        <button id="refresh-shares-button" class="button button-quiet" type="button" data-i18n="common.refresh">刷新</button>
-      </div>
-      <p id="share-list-status" class="status-line" role="status" aria-live="polite"></p>
-      <ul id="share-list" class="share-list"></ul>
-      <button id="load-more-shares-button" class="button button-secondary" type="button" hidden data-i18n="share.loadMore">加载更早的分享</button>
-    </section>
-  </dialog>
+  <div id="share-app"></div>
 
   <noscript>
     <div class="noscript-note">使用文件中转台需要启用 JavaScript。</div>

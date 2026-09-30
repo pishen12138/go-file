@@ -20,6 +20,12 @@ const (
 	commandLegacySeal
 	commandResourceInspect
 	commandResourceTransition
+	commandLegacyTokenInspect
+	commandLegacyTokenTransition
+	commandContentAuthorityInspect
+	commandContentAuthorityTransition
+	commandShareAuthorityInspect
+	commandShareAuthorityTransition
 )
 
 type command struct {
@@ -44,7 +50,13 @@ Offline operator commands:
   gfp operator restore-rebind [--config ABS]
   gfp operator legacy-seal USER [--password-file ABS] [--config ABS]
   gfp operator resource-authority-inspect [--config ABS]
-  gfp operator resource-authority-transition DIGEST [--config ABS]
+	gfp operator resource-authority-transition DIGEST [--config ABS]
+	gfp operator legacy-token-authority-inspect [--config ABS]
+	gfp operator legacy-token-authority-transition DIGEST [--config ABS]
+	gfp operator content-authority-inspect [--config ABS]
+	gfp operator content-authority-transition DIGEST [--config ABS]
+	gfp operator share-authority-inspect [--config ABS]
+	gfp operator share-authority-transition DIGEST [--config ABS]
 
 When --config is supplied, the strict YAML file is the complete GFP source;
 GFP_* environment variables are rejected rather than merged. Passwords are
@@ -152,6 +164,21 @@ func parseOperatorCommand(args []string) (command, error) {
 		kind = commandResourceInspect
 	case "resource-authority-transition":
 		kind = commandResourceTransition
+		operandCount = 1
+	case "legacy-token-authority-inspect":
+		kind = commandLegacyTokenInspect
+	case "legacy-token-authority-transition":
+		kind = commandLegacyTokenTransition
+		operandCount = 1
+	case "content-authority-inspect":
+		kind = commandContentAuthorityInspect
+	case "content-authority-transition":
+		kind = commandContentAuthorityTransition
+		operandCount = 1
+	case "share-authority-inspect":
+		kind = commandShareAuthorityInspect
+	case "share-authority-transition":
+		kind = commandShareAuthorityTransition
 		operandCount = 1
 	default:
 		return command{}, invalidConfig("command")

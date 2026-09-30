@@ -85,8 +85,25 @@ func (m *Manager) legacySeal(ctx context.Context, username string, passwordValue
 	if err != nil {
 		return err
 	}
+	initializeP1, err := m.legacySealNeedsP1InitializationTx(ctx, tx)
+	if err != nil {
+		return err
+	}
 	if err := m.reconcileResourcesTx(ctx, tx); err != nil {
 		return err
+	}
+	if initializeP1 {
+		digest, err := m.legacyTokenInventoryDigestTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		record := auditRecord{AuthMethod: AuthMethodSystem, Metadata: AuditMetadata{RequestID: p1AuthorityRequestID, Source: SourceCLI}}
+		if err := m.appendDefaultP1AuthorityTx(ctx, tx, m.now(), digest, record); err != nil {
+			return err
+		}
+		if err := m.verifyP1AuthorityRowsTx(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT last_event_id, last_event_hash FROM m1_audit_head WHERE id = 1`).Scan(&legacyHeadID, &legacyHeadHash); err != nil || legacyHeadID <= 0 || len(legacyHeadHash) != sha256.Size {
 		return ErrAuditIntegrity

@@ -27,14 +27,49 @@ var sensitiveAuditNameParts = []string{
 const (
 	maxAuditValueDepth   = 8
 	maxAuditValueNodes   = 256
-	maxAuditStringBytes  = 4096
-	maxAuditPayloadBytes = 16 << 10
+	maxAuditStringBytes  = 16 << 10
+	maxAuditPayloadBytes = 32 << 10
 )
 
 var auditReasonCodes = map[string]bool{
+	"indexing_setting_changed":                          true,
 	"active_content":                                    true,
 	"api_token_created":                                 true,
 	"api_token_revoked":                                 true,
+	"api_credential_v2_created":                         true,
+	"api_credential_v2_expired":                         true,
+	"api_credential_v2_revoked":                         true,
+	"api_credential_v2_use_recorded":                    true,
+	"fresh_api_token_authority_enabled":                 true,
+	"legacy_api_token_authority_disabled":               true,
+	"group_created":                                     true,
+	"group_deleted":                                     true,
+	"group_replaced":                                    true,
+	"membership_assigned":                               true,
+	"membership_changed":                                true,
+	"policy_override_initialized":                       true,
+	"policy_override_replaced":                          true,
+	"policy_override_cleared":                           true,
+	"publication_block_cleared":                         true,
+	"publication_block_cleared_for_publish":             true,
+	"publication_blocked":                               true,
+	"publication_created":                               true,
+	"publication_hidden":                                true,
+	"publication_public_id_rotated":                     true,
+	"publication_republished":                           true,
+	"publication_revoked":                               true,
+	"publication_revoked_account_disabled":              true,
+	"publication_revoked_resource_recycled":             true,
+	"publication_revoked_restore":                       true,
+	"publication_unhidden":                              true,
+	"publication_unpublished":                           true,
+	"purge_identity_mismatch":                           true,
+	"purge_intent_recorded":                             true,
+	"purge_job_claimed":                                 true,
+	"purge_completed":                                   true,
+	"purge_outcome_unknown":                             true,
+	"restored_v2_credentials_invalidated":               true,
+	"user_credentials_revoked":                          true,
 	"audit_integrity_probe":                             true,
 	"authenticated_session_created":                     true,
 	"capacity_limit":                                    true,
@@ -68,6 +103,8 @@ var auditReasonCodes = map[string]bool{
 	"resource_created":                                  true,
 	"resource_adopted":                                  true,
 	"resource_deleted":                                  true,
+	"permanent_delete_requested":                        true,
+	"resource_restored":                                 true,
 	"resource_projection_authenticated":                 true,
 	"operator_accepted_legacy_unauthenticated_metadata": true,
 	"restored_artifact_rebound":                         true,
@@ -80,10 +117,25 @@ var auditReasonCodes = map[string]bool{
 	"operator_http_listener_bound":                      true,
 	"cleartext_http_enabled":                            true,
 	"cleartext_http_disabled":                           true,
+	"legacy_resource_projection_cutover":                true,
+	"fresh_content_authority_enabled":                   true,
+	"legacy_share_authority_disabled":                   true,
+	"fresh_share_authority_enabled":                     true,
+	"root_folder_created":                               true,
+	"folder_created":                                    true,
+	"folder_replaced":                                   true,
+	"resource_v2_replaced":                              true,
+	"resource_v2_initialized":                           true,
+	"tag_created":                                       true,
+	"tag_replaced":                                      true,
+	"tag_deleted":                                       true,
 	"restored_http_listener_disabled":                   true,
 	"share_created":                                     true,
 	"share_expired":                                     true,
 	"share_revoked":                                     true,
+	"share_revoked_account_disabled":                    true,
+	"share_revoked_resource_recycled":                   true,
+	"share_revoked_restore":                             true,
 	"store_failure":                                     true,
 	"session_credential_rotated":                        true,
 	"session_credential_reissued":                       true,
@@ -694,6 +746,62 @@ func validateAuditSchema(record auditRecord) error {
 			auditResourceActor(record) && targetOK && fieldsOK &&
 			beforeOK && beforeStatus == ResourceStatusActive && afterOK && afterStatus == ResourceStatusDeleted
 
+	case "resource.restore":
+		beforeBinding, beforeBindingOK := auditStringField(event.Before, "binding")
+		beforeVersion, beforeVersionOK := auditIntegerField(event.Before, "binding_version")
+		beforeStatus, beforeOK := auditStringField(event.Before, "status")
+		afterBinding, afterBindingOK := auditStringField(event.After, "binding")
+		afterVersion, afterVersionOK := auditIntegerField(event.After, "binding_version")
+		afterStatus, afterOK := auditStringField(event.After, "status")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "resource_restored" &&
+			auditResourceActor(record) && targetOK &&
+			auditExactFields(event.Before, "binding", "binding_version", "status") &&
+			auditExactFields(event.After, "binding", "binding_version", "status") &&
+			beforeBindingOK && validLowerHex(beforeBinding, 64) && beforeVersionOK && beforeVersion == resourceBindingVersion && beforeOK && beforeStatus == ResourceStatusDeleted &&
+			afterBindingOK && validLowerHex(afterBinding, 64) && afterVersionOK && afterVersion == resourceBindingVersion && afterOK && afterStatus == ResourceStatusActive
+
+	case "resource.purge_request":
+		beforeState, beforeOK := auditStringField(event.Before, "state")
+		afterState, afterOK := auditStringField(event.After, "state")
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		valid = event.TargetType == "resource" && event.Result == "success" && event.Reason == "permanent_delete_requested" &&
+			record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && record.Metadata.Source == SourceWeb && targetOK && auditExactFields(event.Before, "state") && auditExactFields(event.After, "state") &&
+			beforeOK && beforeState == "recycled" && afterOK && afterState == "purge_pending"
+
+	case "purge_job.claim", "purge_job.intent", "purge_job.reconcile", "purge_job.complete":
+		jobID, targetOK := auditPositiveDecimal(event.TargetID)
+		beforeResourceID, beforeResourceOK := auditIntegerField(event.Before, "resource_id")
+		beforeBlobID, beforeBlobOK := auditIntegerField(event.Before, "blob_id")
+		beforeState, beforeStateOK := auditStringField(event.Before, "state")
+		beforeBinding, beforeBindingOK := auditNullableStringField(event.Before, "claim_binding")
+		beforeExpiry, beforeExpiryOK := auditNullableIntegerField(event.Before, "claim_expires_at")
+		afterResourceID, afterResourceOK := auditIntegerField(event.After, "resource_id")
+		afterBlobID, afterBlobOK := auditIntegerField(event.After, "blob_id")
+		afterState, afterStateOK := auditStringField(event.After, "state")
+		afterBinding, afterBindingOK := auditStringField(event.After, "claim_binding")
+		afterExpiry, afterExpiryOK := auditIntegerField(event.After, "claim_expires_at")
+		common := event.TargetType == "purge_job" && event.Result == "success" && record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil &&
+			record.Metadata.Source == SourceSystem && record.Metadata.RequestID == purgeWorkerRequestID && targetOK && jobID > 0 &&
+			auditExactFields(event.Before, "resource_id", "blob_id", "state", "claim_binding", "claim_expires_at") &&
+			auditExactFields(event.After, "resource_id", "blob_id", "state", "claim_binding", "claim_expires_at") &&
+			beforeResourceOK && beforeResourceID > 0 && beforeBlobOK && beforeBlobID > 0 && beforeStateOK && beforeBindingOK && beforeExpiryOK &&
+			afterResourceOK && afterResourceID == beforeResourceID && afterBlobOK && afterBlobID == beforeBlobID && afterStateOK &&
+			afterBindingOK && validLowerHex(afterBinding, 64) && afterExpiryOK && afterExpiry > 0
+		switch event.Action {
+		case "purge_job.claim":
+			pending := beforeState == "pending" && beforeBinding == nil && beforeExpiry == nil
+			takeover := beforeState == "claimed" && beforeBinding != nil && validLowerHex(*beforeBinding, 64) && beforeExpiry != nil && afterExpiry > *beforeExpiry
+			valid = common && event.Reason == "purge_job_claimed" && afterState == "claimed" && (pending || takeover)
+		case "purge_job.intent":
+			valid = common && event.Reason == "purge_intent_recorded" && beforeState == "claimed" && afterState == "purge_intent" && beforeBinding != nil && *beforeBinding == afterBinding && beforeExpiry != nil && *beforeExpiry == afterExpiry
+		case "purge_job.reconcile":
+			transitionOK := event.Reason == "purge_identity_mismatch" && beforeState == "claimed" || event.Reason == "purge_outcome_unknown" && beforeState == "purge_intent"
+			valid = common && transitionOK && afterState == "reconcile_required" && beforeBinding != nil && *beforeBinding == afterBinding && beforeExpiry != nil && *beforeExpiry == afterExpiry
+		case "purge_job.complete":
+			valid = common && event.Reason == "purge_completed" && (beforeState == "purge_intent" || beforeState == "reconcile_required") && afterState == "purged" && beforeBinding != nil && *beforeBinding == afterBinding && beforeExpiry != nil && *beforeExpiry == afterExpiry
+		}
+
 	case "share.create":
 		binding, bindingOK := auditStringField(event.After, "binding")
 		createdAt, createdOK := auditIntegerField(event.After, "created_at")
@@ -779,12 +887,9 @@ func validateAuditSchema(record auditRecord) error {
 			wasRevokedOK && bindingOK && validLowerHex(binding, 64) && resourceOK && resourceID > 0 && revokedOK && revokedAt > 0
 
 	case "upload.reserved":
-		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
-		storageKey, storageOK := auditStringField(event.After, "storage_key")
-		size, sizeOK := auditIntegerField(event.After, "size")
+		ownerID, size, _, _, stateOK := parseIntakeReservationAuditState(event.After, event.TargetID)
 		valid = event.TargetType == "upload" && event.Result == "success" && event.Reason == "upload_reservation_created" && auditUploadActor(record, ownerID) &&
-			validLowerHex(event.TargetID, 64) && auditExactFields(event.Before) && auditExactFields(event.After, "owner_id", "storage_key", "size") &&
-			ownerOK && ownerID > 0 && storageOK && storageKey == event.TargetID && sizeOK && size >= 0
+			validLowerHex(event.TargetID, 64) && auditExactFields(event.Before) && stateOK && ownerID > 0 && size >= 0
 
 	case "upload.committed":
 		ownerID, ownerOK := auditIntegerField(event.After, "owner_id")
@@ -928,6 +1033,109 @@ func validateAuditSchema(record auditRecord) error {
 			apiCutoffOK && apiCutoff >= 0 && apiDeletedOK && apiDeleted >= 0 &&
 			shareCutoffOK && shareCutoff >= 0 && shareBoundOK && shareBound >= 0 && shareRevokedOK && shareRevoked >= 0 && shareProjectionOK && validLowerHex(shareProjection, 64) &&
 			userRowsOK && userRows > 0 && recoveryUserOK && recoveryUserID > 0
+
+	case "content_authority.transition":
+		binding, bindingOK := auditStringField(event.After, "binding")
+		contract, contractOK := auditIntegerField(event.After, "contract_version")
+		inventory, inventoryOK := auditStringField(event.After, "inventory_digest")
+		legacy, legacyOK := auditStringField(event.After, "legacy_state")
+		updated, updatedOK := auditIntegerField(event.After, "updated_at")
+		v2, v2OK := auditStringField(event.After, "v2_state")
+		freshActor := record.AuthMethod == AuthMethodBootstrap && record.ActorUserID != nil &&
+			(record.Metadata.Source == SourceCLI || record.Metadata.Source == SourceWeb || record.Metadata.Source == SourceAPI)
+		systemActor := record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI && record.Metadata.RequestID == contentAuthorityRequestID
+		valid = event.TargetType == contentAuthorityTarget && event.TargetID == "1" && event.Result == "success" && auditReasonIn(event.Reason, contentAuthorityReason, contentAuthorityFreshReason) &&
+			(event.Reason == contentAuthorityFreshReason && freshActor || event.Reason == contentAuthorityReason && systemActor) &&
+			auditExactFields(event.Before) && auditExactFields(event.After, "binding", "contract_version", "inventory_digest", "legacy_state", "updated_at", "v2_state") &&
+			bindingOK && validLowerHex(binding, 64) && contractOK && contract == contentAuthorityContractVersion && inventoryOK && validLowerHex(inventory, 64) &&
+			legacyOK && legacy == "projection_only" && updatedOK && updated > 0 && v2OK && v2 == "enabled"
+
+	case "share_authority.transition":
+		binding, bindingOK := auditStringField(event.After, "binding")
+		contract, contractOK := auditIntegerField(event.After, "contract_version")
+		inventory, inventoryOK := auditStringField(event.After, "inventory_digest")
+		cutoff, cutoffOK := auditIntegerField(event.After, "legacy_share_id_cutoff")
+		legacy, legacyOK := auditStringField(event.After, "legacy_state")
+		updated, updatedOK := auditIntegerField(event.After, "updated_at")
+		v2, v2OK := auditStringField(event.After, "v2_state")
+		freshActor := record.AuthMethod == AuthMethodBootstrap && record.ActorUserID != nil &&
+			(record.Metadata.Source == SourceCLI || record.Metadata.Source == SourceWeb)
+		systemActor := record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI && record.Metadata.RequestID == shareAuthorityRequestID
+		valid = event.TargetType == shareAuthorityTarget && event.TargetID == "1" && event.Result == "success" && auditReasonIn(event.Reason, shareAuthorityReason, shareAuthorityFreshReason) &&
+			(event.Reason == shareAuthorityFreshReason && freshActor || event.Reason == shareAuthorityReason && systemActor) &&
+			auditExactFields(event.Before) && auditExactFields(event.After, "binding", "contract_version", "inventory_digest", "legacy_share_id_cutoff", "legacy_state", "updated_at", "v2_state") &&
+			bindingOK && validLowerHex(binding, 64) && contractOK && contract == shareAuthorityContractVersion && inventoryOK && validLowerHex(inventory, 64) &&
+			cutoffOK && cutoff >= 0 && legacyOK && legacy == "disabled" && updatedOK && updated > 0 && v2OK && v2 == "enabled"
+
+	case "folder.root.create":
+		_, rootOK := auditPositiveDecimal(event.TargetID)
+		binding, bindingOK := auditStringField(event.After, "binding")
+		created, createdOK := auditIntegerField(event.After, "created_at")
+		owner, ownerOK := auditIntegerField(event.After, "owner_id")
+		updated, updatedOK := auditIntegerField(event.After, "updated_at")
+		bootstrapActor := record.AuthMethod == AuthMethodBootstrap && record.ActorUserID != nil && *record.ActorUserID == owner
+		sessionActor := record.AuthMethod == AuthMethodSession && record.ActorUserID != nil
+		systemActor := record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI && record.Metadata.RequestID == contentAuthorityRequestID
+		valid = event.TargetType == "folder" && event.Result == "success" && event.Reason == "root_folder_created" && rootOK &&
+			auditExactFields(event.Before) && auditExactFields(event.After, "binding", "created_at", "owner_id", "updated_at") && bindingOK && validLowerHex(binding, 64) &&
+			createdOK && created > 0 && ownerOK && owner > 0 && updatedOK && updated == created &&
+			(bootstrapActor || sessionActor || systemActor)
+
+	case "folder.create", "folder.replace":
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		before, beforeOK := readFolderMutationAuditState(event.Before)
+		after, afterOK := readFolderMutationAuditState(event.After)
+		create := event.Action == "folder.create" && event.Reason == "folder_created" && auditExactFields(event.Before) && afterOK && after.createdAt == after.updatedAt
+		replace := event.Action == "folder.replace" && event.Reason == "folder_replaced" && beforeOK && afterOK && before.ownerID == after.ownerID && before.createdAt == after.createdAt && after.updatedAt >= before.updatedAt && before.binding != after.binding
+		valid = event.TargetType == "folder" && event.Result == "success" && targetOK && record.AuthMethod == AuthMethodSession && record.ActorUserID != nil &&
+			*record.ActorUserID == after.ownerID && (create || replace)
+
+	case "tag.create", "tag.replace", "tag.delete":
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		before, beforeOK := readTagMutationAuditState(event.Before)
+		after, afterOK := readTagMutationAuditState(event.After)
+		transitionOK := false
+		ownerID := int64(0)
+		switch event.Action {
+		case "tag.create":
+			ownerID = after.ownerID
+			transitionOK = event.Reason == "tag_created" && auditExactFields(event.Before) && afterOK && after.createdAt == after.updatedAt
+		case "tag.replace":
+			ownerID = after.ownerID
+			transitionOK = event.Reason == "tag_replaced" && beforeOK && afterOK && before.ownerID == after.ownerID && before.createdAt == after.createdAt && after.updatedAt >= before.updatedAt && before.binding != after.binding
+		case "tag.delete":
+			ownerID = before.ownerID
+			transitionOK = event.Reason == "tag_deleted" && beforeOK && auditExactFields(event.After)
+		}
+		valid = event.TargetType == "tag" && event.Result == "success" && targetOK && record.AuthMethod == AuthMethodSession && record.ActorUserID != nil && *record.ActorUserID == ownerID && transitionOK
+
+	case "resource_v2.initialize", "resource_v2.replace":
+		_, targetOK := auditPositiveDecimal(event.TargetID)
+		before, beforeOK := readResourceV2MutationAuditState(event.Before)
+		after, afterOK := readResourceV2MutationAuditState(event.After)
+		transitionOK := false
+		methodOK := record.AuthMethod == AuthMethodSession
+		if event.Action == "resource_v2.initialize" {
+			transitionOK = event.Reason == "resource_v2_initialized" && auditExactFields(event.Before) && afterOK && after.state == "active" && after.recycledAt == nil && after.updatedAt >= after.createdAt
+			methodOK = methodOK || record.AuthMethod == AuthMethodAPIToken
+		} else {
+			transitionOK = beforeOK && afterOK && before.ownerID == after.ownerID && before.createdAt == after.createdAt && after.updatedAt >= before.updatedAt && before.binding != after.binding
+			transitionOK = transitionOK && event.Reason == "resource_v2_replaced" && before.state == after.state &&
+				((before.recycledAt == nil && after.recycledAt == nil) || (before.recycledAt != nil && after.recycledAt != nil && *before.recycledAt == *after.recycledAt))
+		}
+		valid = event.TargetType == "resource_v2" && event.Result == "success" && targetOK && methodOK && record.ActorUserID != nil && *record.ActorUserID == after.ownerID && transitionOK
+	}
+	if !valid && publicationAuditSchemaValid(record) {
+		valid = true
+	}
+	if !valid && shareV2AuditSchemaValid(record) {
+		valid = true
+	}
+	if !valid && validateP1AuditSchema(record) {
+		valid = true
+	}
+	if !valid && siteIndexingAuditValid(record) {
+		valid = true
 	}
 	if !valid {
 		return ErrInvalidAuditEvent
@@ -1138,6 +1346,65 @@ func auditStringField(value map[string]interface{}, name string) (string, bool) 
 	return typed, ok
 }
 
+type folderMutationAuditState struct {
+	binding                                 string
+	createdAt, ownerID, parentID, updatedAt int64
+}
+
+func readFolderMutationAuditState(value map[string]interface{}) (folderMutationAuditState, bool) {
+	var state folderMutationAuditState
+	var bindingOK, createdOK, ownerOK, parentOK, updatedOK bool
+	state.binding, bindingOK = auditStringField(value, "binding")
+	state.createdAt, createdOK = auditIntegerField(value, "created_at")
+	state.ownerID, ownerOK = auditIntegerField(value, "owner_id")
+	state.parentID, parentOK = auditIntegerField(value, "parent_id")
+	state.updatedAt, updatedOK = auditIntegerField(value, "updated_at")
+	valid := auditExactFields(value, "binding", "created_at", "owner_id", "parent_id", "updated_at") && bindingOK && validLowerHex(state.binding, 64) &&
+		createdOK && state.createdAt > 0 && ownerOK && state.ownerID > 0 && parentOK && state.parentID > 0 && updatedOK && state.updatedAt >= state.createdAt
+	return state, valid
+}
+
+type tagMutationAuditState struct {
+	binding                       string
+	createdAt, ownerID, updatedAt int64
+}
+
+func readTagMutationAuditState(value map[string]interface{}) (tagMutationAuditState, bool) {
+	var state tagMutationAuditState
+	var bindingOK, createdOK, ownerOK, updatedOK bool
+	state.binding, bindingOK = auditStringField(value, "binding")
+	state.createdAt, createdOK = auditIntegerField(value, "created_at")
+	state.ownerID, ownerOK = auditIntegerField(value, "owner_id")
+	state.updatedAt, updatedOK = auditIntegerField(value, "updated_at")
+	valid := auditExactFields(value, "binding", "created_at", "owner_id", "updated_at") && bindingOK && validLowerHex(state.binding, 64) &&
+		createdOK && state.createdAt > 0 && ownerOK && state.ownerID > 0 && updatedOK && state.updatedAt >= state.createdAt
+	return state, valid
+}
+
+type resourceV2MutationAuditState struct {
+	binding, metadataBinding      string
+	state                         string
+	createdAt, ownerID, updatedAt int64
+	recycledAt                    *int64
+}
+
+func readResourceV2MutationAuditState(value map[string]interface{}) (resourceV2MutationAuditState, bool) {
+	var state resourceV2MutationAuditState
+	var bindingOK, createdOK, metadataOK, ownerOK, recycledOK, stateOK, updatedOK bool
+	state.binding, bindingOK = auditStringField(value, "binding")
+	state.createdAt, createdOK = auditIntegerField(value, "created_at")
+	state.metadataBinding, metadataOK = auditStringField(value, "metadata_binding")
+	state.ownerID, ownerOK = auditIntegerField(value, "owner_id")
+	state.recycledAt, recycledOK = auditNullableIntegerField(value, "recycled_at")
+	state.state, stateOK = auditStringField(value, "state")
+	state.updatedAt, updatedOK = auditIntegerField(value, "updated_at")
+	valid := auditExactFields(value, "binding", "created_at", "metadata_binding", "owner_id", "recycled_at", "state", "updated_at") &&
+		bindingOK && validLowerHex(state.binding, 64) && createdOK && state.createdAt > 0 && metadataOK && validLowerHex(state.metadataBinding, 64) &&
+		ownerOK && state.ownerID > 0 && recycledOK && stateOK && (state.state == "active" && state.recycledAt == nil || state.state == "recycled" && state.recycledAt != nil && *state.recycledAt >= state.createdAt) &&
+		updatedOK && state.updatedAt >= state.createdAt
+	return state, valid
+}
+
 func auditPositiveDecimal(value string) (int64, bool) {
 	parsed, err := strconv.ParseInt(value, 10, 64)
 	return parsed, err == nil && parsed > 0 && strconv.FormatInt(parsed, 10) == value
@@ -1241,7 +1508,7 @@ func sensitiveAuditName(value string) bool {
 }
 
 func looksLikeRawCredential(value string) bool {
-	if strings.Contains(value, sessionPrefix) || strings.Contains(value, tokenPrefix) || strings.Contains(value, sharePrefix) ||
+	if strings.Contains(value, sessionPrefix) || strings.Contains(value, tokenPrefix) || strings.Contains(value, tokenV2Prefix) || strings.Contains(value, sharePrefix) || strings.Contains(value, shareV2Prefix) ||
 		strings.Contains(value, "$argon2id$") || strings.Contains(value, "$2a$") ||
 		strings.Contains(value, "$2b$") || strings.Contains(value, "$2y$") ||
 		strings.Contains(strings.ToLower(value), "authorization:") || strings.Contains(strings.ToLower(value), "password=") {
@@ -1320,6 +1587,10 @@ func (m *Manager) verifyAuditChain(ctx context.Context, allowPendingRestore bool
 // snapshot. Online authentication and actor-authorized mutations use this
 // before trusting any durable principal state.
 func (m *Manager) verifyAuditChainTx(ctx context.Context, tx *sql.Tx, allowPendingRestore bool) (int64, error) {
+	return m.verifyAuditChainStateTx(ctx, tx, allowPendingRestore, false, false)
+}
+
+func (m *Manager) verifyAuditChainStateTx(ctx context.Context, tx *sql.Tx, allowPendingRestore, allowPendingContentTransition, allowPendingShareTransition bool) (int64, error) {
 	var installed sql.NullInt64
 	installStatePresent := true
 	if err := tx.QueryRowContext(ctx, `SELECT installed_at FROM m1_install_state WHERE id = 1`).Scan(&installed); err == sql.ErrNoRows {
@@ -1387,6 +1658,89 @@ func (m *Manager) verifyAuditChainTx(ctx context.Context, tx *sql.Tx, allowPendi
 		if err := m.verifyUserAuthorityProjectionsTx(ctx, tx); err != nil {
 			return 0, fmt.Errorf("%w: user authority projection", err)
 		}
+		if err := m.verifyP1AuthorityTx(ctx, tx); err != nil {
+			return 0, fmt.Errorf("%w: P1 authority projection", err)
+		}
+		if err := m.verifySiteIndexingTx(ctx, tx); err != nil {
+			return 0, fmt.Errorf("%w: site indexing projection", err)
+		}
+		contentState, err := contentSchemaStateTx(ctx, tx)
+		if err != nil {
+			return 0, fmt.Errorf("%w: content authority schema", err)
+		}
+		var contentTransitions int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE action = ?`, contentAuthorityAction).Scan(&contentTransitions); err != nil || contentTransitions < 0 || contentTransitions > 1 {
+			return 0, fmt.Errorf("%w: content authority transition inventory", ErrAuditIntegrity)
+		}
+		switch contentState {
+		case contentSchemaAbsent:
+			if contentTransitions != 0 {
+				return 0, fmt.Errorf("%w: content authority transition ledger", ErrAuditIntegrity)
+			}
+		case contentSchemaDirty:
+			if !allowPendingContentTransition || contentTransitions != 0 {
+				return 0, fmt.Errorf("%w: content authority transition ledger", ErrAuditIntegrity)
+			}
+		case contentSchemaClean:
+			if contentTransitions != 1 {
+				return 0, fmt.Errorf("%w: unsealed content authority projection", ErrAuditIntegrity)
+			}
+			if err := m.verifyContentAuthorityRowsTx(ctx, tx, allowPendingRestore); err != nil {
+				return 0, fmt.Errorf("%w: content authority projection", err)
+			}
+		default:
+			return 0, fmt.Errorf("%w: content authority schema", ErrAuditIntegrity)
+		}
+		publicationState, err := publicationSchemaStateTx(ctx, tx)
+		if err != nil {
+			return 0, fmt.Errorf("%w: publication authority schema", err)
+		}
+		switch publicationState {
+		case publicationSchemaAbsent:
+			var events int64
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE action IN ('publication.create', 'publication.unpublish', 'publication.republish', 'publication.rotate', 'publication.hide', 'publication.unhide', 'publication.revoke', 'publication.system_revoke', 'publication.block_set', 'publication.block_clear')`).Scan(&events); err != nil || events != 0 {
+				return 0, fmt.Errorf("%w: publication authority without schema", ErrAuditIntegrity)
+			}
+		case publicationSchemaDirty:
+			return 0, fmt.Errorf("%w: dirty publication authority schema", ErrAuditIntegrity)
+		case publicationSchemaClean:
+			if err := m.verifyPublicationAuthorityTx(ctx, tx); err != nil {
+				return 0, fmt.Errorf("%w: publication authority projection", err)
+			}
+		default:
+			return 0, fmt.Errorf("%w: publication authority schema", ErrAuditIntegrity)
+		}
+		shareState, err := shareSchemaStateTx(ctx, tx)
+		if err != nil {
+			return 0, fmt.Errorf("%w: Share authority schema", err)
+		}
+		var shareTransitions int64
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE action = ?`, shareAuthorityAction).Scan(&shareTransitions); err != nil || shareTransitions < 0 || shareTransitions > 1 {
+			return 0, fmt.Errorf("%w: Share authority transition inventory", ErrAuditIntegrity)
+		}
+		switch shareState {
+		case shareAuthoritySchemaAbsent:
+			var events int64
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE target_type = 'share_v2' OR action IN ('share_v2.create', 'share_v2.revoke')`).Scan(&events); err != nil || shareTransitions != 0 || events != 0 {
+				return 0, fmt.Errorf("%w: Share authority transition ledger", ErrAuditIntegrity)
+			}
+		case shareAuthoritySchemaDirty:
+			if !allowPendingShareTransition || shareTransitions != 0 {
+				return 0, fmt.Errorf("%w: Share authority transition ledger", ErrAuditIntegrity)
+			}
+		case shareAuthoritySchemaClean:
+			if shareTransitions != 1 {
+				return 0, fmt.Errorf("%w: unsealed Share authority projection", ErrAuditIntegrity)
+			}
+			if err := m.verifyShareAuthorityRowsTx(ctx, tx, allowPendingRestore); err != nil {
+				return 0, fmt.Errorf("%w: Share authority projection", err)
+			}
+		default:
+			return 0, fmt.Errorf("%w: Share authority schema", ErrAuditIntegrity)
+		}
+	}
+	if err := m.verifyRecyclePurgeRowsTx(ctx, tx); err != nil {
+		return 0, fmt.Errorf("%w: recycle purge projection", err)
 	}
 	return headID, nil
 }
@@ -1485,7 +1839,7 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 			pendingRestore = record
 			pendingRestoreID = eventID
 		}
-		if legacyAuthoritySealed && validateAuditSchema(record) != nil {
+		if (legacyAuthoritySealed || isP1AuditAction(record.Event.Action)) && validateAuditSchema(record) != nil {
 			_ = rows.Close()
 			return ErrAuditIntegrity
 		}
@@ -1496,8 +1850,20 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 				return ErrAuditIntegrity
 			}
 			operatorRestorePending = true
-		case "upload.restore_rebind.prepare", "upload.restore_rebind", "share.restore_revoke", "listener.http.restore_disable":
+		case "upload.restore_rebind.prepare", "upload.restore_rebind", "share.restore_revoke", "listener.http.restore_disable", "credential_v2.restore_revoke":
 			if !operatorRestorePending {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+		case "share_v2.revoke":
+			cause, _ := auditStringField(record.Event.After, "revocation_cause")
+			if cause == "restore" && !operatorRestorePending {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+		case "publication.system_revoke":
+			authority, _ := auditStringField(record.Event.After, "authority")
+			if authority == "restore" && !operatorRestorePending {
 				_ = rows.Close()
 				return ErrAuditIntegrity
 			}
@@ -1581,6 +1947,54 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 		return fmt.Errorf("%w: post-restore credential projection", err)
 	}
 	return nil
+}
+
+func isP1AuditAction(action string) bool {
+	switch action {
+	case "group.create", "group.update", "group.delete", "membership.assign", "membership.change",
+		"policy_override.initialize", "policy_override.replace", "policy_override.clear",
+		"credential_v2.create", "credential_v2.use", "credential_v2.revoke", "credential_v2.expire",
+		"credential_v2.restore_revoke", "api_token_authority.transition", "content_authority.transition", "folder.root.create",
+		"folder.create", "folder.replace", "resource_v2.initialize", "resource_v2.replace", "tag.create", "tag.replace", "tag.delete",
+		"publication.create", "publication.unpublish", "publication.republish", "publication.rotate", "publication.hide", "publication.unhide",
+		"publication.revoke", "publication.system_revoke", "publication.block_set", "publication.block_clear", "share_authority.transition",
+		"share_v2.create", "share_v2.revoke", "site_indexing.set":
+		return true
+	default:
+		return false
+	}
+}
+
+type contentSchemaState int
+
+const (
+	contentSchemaAbsent contentSchemaState = iota
+	contentSchemaDirty
+	contentSchemaClean
+)
+
+func contentSchemaStateTx(ctx context.Context, query rowQueryer) (contentSchemaState, error) {
+	var dirty int64
+	err := query.QueryRowContext(ctx, `SELECT dirty FROM schema_migrations WHERE version = 8`).Scan(&dirty)
+	if err == sql.ErrNoRows {
+		return contentSchemaAbsent, nil
+	}
+	if err != nil {
+		return contentSchemaAbsent, ErrAuditIntegrity
+	}
+	switch dirty {
+	case 0:
+		return contentSchemaClean, nil
+	case 1:
+		return contentSchemaDirty, nil
+	default:
+		return contentSchemaAbsent, ErrAuditIntegrity
+	}
+}
+
+func contentSchemaCleanTx(ctx context.Context, query rowQueryer) (bool, error) {
+	state, err := contentSchemaStateTx(ctx, query)
+	return state == contentSchemaClean, err
 }
 
 func (m *Manager) verifyRestoreBearerProjectionsTx(ctx context.Context, tx *sql.Tx) error {

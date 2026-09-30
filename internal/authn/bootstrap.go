@@ -146,6 +146,46 @@ func (m *Manager) bootstrap(ctx context.Context, request BootstrapRequest, provi
 	}}); err != nil {
 		return User{}, err
 	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return User{}, err
+	}
+	if p1Active {
+		digest, err := m.legacyTokenInventoryDigestTx(ctx, tx)
+		if err != nil {
+			return User{}, err
+		}
+		if err := m.appendDefaultP1AuthorityTx(ctx, tx, now, digest, auditRecord{ActorUserID: &userID, AuthMethod: AuthMethodBootstrap, Metadata: metadata}); err != nil {
+			return User{}, err
+		}
+		if err := m.ensureStorageQuotaAccountTx(ctx, tx, userID, now.UnixMicro()); err != nil {
+			return User{}, err
+		}
+	}
+	contentActive, err := contentSchemaCleanTx(ctx, tx)
+	if err != nil {
+		return User{}, err
+	}
+	if contentActive {
+		if err := m.initializeFreshContentAuthorityTx(ctx, tx, now, userID, metadata); err != nil {
+			return User{}, err
+		}
+	}
+	shareState, err := shareSchemaStateTx(ctx, tx)
+	if err != nil {
+		return User{}, err
+	}
+	switch shareState {
+	case shareAuthoritySchemaAbsent:
+	case shareAuthoritySchemaDirty:
+		return User{}, ErrAuditIntegrity
+	case shareAuthoritySchemaClean:
+		if err := m.initializeFreshShareAuthorityTx(ctx, tx, now, userID, metadata); err != nil {
+			return User{}, err
+		}
+	default:
+		return User{}, ErrAuditIntegrity
+	}
 	if len(m.operatorHTTPListenerBinding) != 0 {
 		listener, err := m.newHTTPListenerProjection(HTTPListenerDisabled, 1, now.UnixMicro())
 		if err != nil {

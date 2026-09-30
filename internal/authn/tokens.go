@@ -102,6 +102,13 @@ func (m *Manager) CreateToken(ctx context.Context, actor Actor, request CreateTo
 	if err != nil {
 		return TokenCredentials{}, finishActorValidation(tx, err, ErrUnauthenticated)
 	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return TokenCredentials{}, err
+	}
+	if p1Active {
+		return TokenCredentials{}, ErrPermissionDenied
+	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO m1_api_tokens (lookup_id, secret_hmac, key_id, user_id, name, scopes, auth_version, expires_at, revoked_at, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
 		lookup, keyedHMAC(m.keys.Tokens, "api-token", lookup, secret), m.keys.Tokens.ID, validated.UserID, request.Name, encodedScopes, validated.AuthVersion, request.ExpiresAt.UnixMicro(), now.UnixMicro())
 	if err != nil {
@@ -150,23 +157,18 @@ func (m *Manager) AuthenticateToken(ctx context.Context, raw string, metadata Au
 	if err != nil {
 		return TokenPrincipal{}, err
 	}
-	parsed, parseErr := parseCredential(raw, tokenPrefix)
-	if parseErr != nil {
+	parsed, err := parseCredential(raw, tokenPrefix)
+	if err != nil {
 		return TokenPrincipal{}, ErrUnauthenticated
 	}
 	var candidateMAC []byte
 	dummyMAC := keyedHMAC(m.keys.Tokens, "token-candidate-dummy", parsed.lookup, parsed.secret)
-	candidateErr := m.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT secret_hmac FROM m1_api_tokens WHERE lookup_id = ?), ?)`, parsed.lookup, dummyMAC).Scan(&candidateMAC)
-	if candidateErr != nil {
+	if err := m.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT secret_hmac FROM m1_api_tokens WHERE lookup_id = ?), ?)`, parsed.lookup, dummyMAC).Scan(&candidateMAC); err != nil {
 		return TokenPrincipal{}, ErrInternal
 	}
 	if len(candidateMAC) != 32 || subtle.ConstantTimeCompare(keyedHMAC(m.keys.Tokens, "api-token", parsed.lookup, parsed.secret), candidateMAC) != 1 {
 		return TokenPrincipal{}, ErrUnauthenticated
 	}
-	var storedMAC []byte
-	var keyID, encodedScopes, status string
-	var tokenAuth, currentAuth, reset, created int64
-	var expires, revoked, lastUsed sql.NullInt64
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return TokenPrincipal{}, ErrInternal
@@ -178,6 +180,17 @@ func (m *Manager) AuthenticateToken(ctx context.Context, raw string, metadata Au
 	if _, err := m.verifyAuditChainTx(ctx, tx, false); err != nil {
 		return TokenPrincipal{}, err
 	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return TokenPrincipal{}, err
+	}
+	if p1Active {
+		return TokenPrincipal{}, ErrUnauthenticated
+	}
+	var storedMAC []byte
+	var keyID, encodedScopes, status string
+	var tokenAuth, currentAuth, reset, created int64
+	var expires, revoked, lastUsed sql.NullInt64
 	query := `SELECT t.id, t.user_id, u.username, u.role, t.auth_version, u.auth_version, t.secret_hmac, t.key_id, t.scopes, t.created_at, t.expires_at, t.revoked_at, t.last_used_at, u.status, u.reset_required FROM m1_api_tokens t JOIN m1_users u ON u.id = t.user_id WHERE t.lookup_id = ?`
 	if m.dialect == "mysql" {
 		query += ` FOR UPDATE`
@@ -271,6 +284,13 @@ func (m *Manager) RevokeToken(ctx context.Context, actor Actor, tokenID int64, m
 	validated, err := m.validateActorTx(ctx, tx, actor, requirements)
 	if err != nil {
 		return finishActorValidation(tx, err, ErrUnauthenticated)
+	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if p1Active {
+		return ErrPermissionDenied
 	}
 	var userID int64
 	var name string

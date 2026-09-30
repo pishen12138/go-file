@@ -1,4 +1,4 @@
-// Package secureapp exposes the M1 HTTP surface without depending on the
+// Package secureapp exposes the secure HTTP surface without depending on the
 // legacy application routers or controllers.
 package secureapp
 
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"reflect"
 	"sort"
@@ -28,6 +29,7 @@ import (
 // AuthService is the complete authentication boundary used by the adapter.
 type AuthService interface {
 	InstallationStatus(context.Context) (authn.InstallationStatus, error)
+	ReconcileTraffic(context.Context) error
 	BootstrapNetwork(context.Context, authn.BootstrapNetworkRequest) (authn.User, error)
 	BeginLogin(context.Context, authn.AuditMetadata, ...authn.BrowserBinding) (authn.SessionCredentials, error)
 	Login(context.Context, authn.LoginRequest) (authn.SessionCredentials, error)
@@ -46,15 +48,90 @@ type AuthService interface {
 	HTTPListenerControlState(context.Context, authn.Actor) (authn.HTTPListenerState, error)
 	SetHTTPListenerControl(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error)
 	AuthenticateToken(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error)
+	AuthenticateTokenV2(context.Context, string, authn.AuditMetadata, ...authn.TokenScope) (authn.TokenV2Principal, error)
 	CreateToken(context.Context, authn.Actor, authn.CreateTokenRequest) (authn.TokenCredentials, error)
 	RevokeToken(context.Context, authn.Actor, int64, authn.AuditMetadata) error
 	ListResources(context.Context, authn.Actor, int64, int) (authn.ResourcePage, error)
 	GetResource(context.Context, authn.Actor, int64) (authn.Resource, error)
+	AdmitResourceDownload(context.Context, authn.Actor, int64) (authn.ResourceDownloadDescriptor, error)
+	AdmitResourcePreview(context.Context, authn.Actor, int64) (authn.ResourceDownloadDescriptor, error)
+	CommitResourceDownload(context.Context, authn.Actor, authn.ResourceDownloadDescriptor) error
+	ReleaseTrafficDownload(context.Context, string) error
+	SettleTrafficDownload(context.Context, string, string, int64) error
 	DeleteResource(context.Context, authn.Actor, int64, authn.AuditMetadata) error
-	ListShares(context.Context, authn.Actor, int64, int64, int) (authn.SharePage, error)
-	CreateShare(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error)
-	RevokeShare(context.Context, authn.Actor, int64, authn.AuditMetadata) error
-	ResolveShare(context.Context, string) (authn.Resource, error)
+	RestoreResource(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	RequestPermanentDelete(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	ListSharesV2(context.Context, authn.Actor, authn.PageRequest) (authn.ShareV2Page, error)
+	CreateShareV2(context.Context, authn.Actor, authn.CreateShareV2Request) (authn.ShareV2Credentials, error)
+	RevokeShareV2(context.Context, authn.Actor, authn.RevokeShareV2Request) (int64, error)
+	GetShareV2Metadata(context.Context, string) (authn.ShareV2Metadata, error)
+	ResolveShareV2Page(context.Context, string) error
+	ListShareV2Entries(context.Context, string, authn.ShareV2EntriesQuery) (authn.ShareV2EntriesPage, error)
+	ResolveShareV2Download(context.Context, string, int64) (authn.ShareV2DownloadDescriptor, error)
+	AdmitShareV2Download(context.Context, string, int64) (authn.ShareV2DownloadDescriptor, error)
+	ResolveShareV2Thumbnail(context.Context, string, int64) (authn.ShareV2ThumbnailDescriptor, error)
+	AdmitShareV2Thumbnail(context.Context, string, int64) (authn.ShareV2ThumbnailDescriptor, error)
+	CommitShareV2Thumbnail(context.Context, string, authn.ShareV2ThumbnailDescriptor) (authn.ShareV2ThumbnailDescriptor, error)
+	ReleaseShareV2Download(context.Context, string) error
+	CommitShareV2Download(context.Context, authn.ShareV2DownloadDescriptor) (authn.ShareV2DownloadDescriptor, error)
+	SettleShareV2Download(context.Context, string, string, ...int64) error
+	ListGroups(context.Context, authn.Actor, authn.PageRequest) (authn.GroupPage, error)
+	GetGroup(context.Context, authn.Actor, int64) (authn.Group, error)
+	CreateGroup(context.Context, authn.Actor, authn.CreateGroupRequest) (authn.Group, error)
+	ReplaceGroup(context.Context, authn.Actor, authn.ReplaceGroupRequest) (authn.Group, error)
+	DeleteGroup(context.Context, authn.Actor, authn.GroupMutationRequest) error
+	ListUsers(context.Context, authn.Actor, authn.PageRequest) (authn.UserPage, error)
+	GetUser(context.Context, authn.Actor, int64) (authn.UserSummary, error)
+	CreateUserInGroup(context.Context, authn.Actor, authn.CreateUserRequest) (authn.UserSummary, error)
+	SetUserStatusP1(context.Context, authn.Actor, authn.SetUserStatusRequest) (authn.UserSummary, error)
+	SetUserGroup(context.Context, authn.Actor, authn.SetUserGroupRequest) (authn.UserSummary, error)
+	GetUserPolicyOverride(context.Context, authn.Actor, int64) (authn.UserPolicyOverride, error)
+	ReplaceUserPolicyOverride(context.Context, authn.Actor, authn.ReplaceUserPolicyOverrideRequest) (authn.UserPolicyOverride, error)
+	ClearUserPolicyOverride(context.Context, authn.Actor, authn.ClearUserPolicyOverrideRequest) (authn.UserPolicyOverride, error)
+	ResolveEffectivePolicy(context.Context, authn.Actor) (authn.EffectivePolicy, error)
+	AuthorizeCapability(context.Context, authn.Actor, authn.Capability) (authn.EffectivePolicy, error)
+	ListTokensV2(context.Context, authn.Actor, authn.PageRequest) (authn.TokenV2Page, error)
+	CreateTokenV2(context.Context, authn.Actor, authn.CreateTokenV2Request) (authn.TokenV2Credentials, error)
+	RevokeTokenV2(context.Context, authn.Actor, authn.RevokeTokenV2Request) error
+	GetRootFolder(context.Context, authn.Actor) (authn.Folder, error)
+	ListFolders(context.Context, authn.Actor, int64) (authn.FolderPage, error)
+	GetFolder(context.Context, authn.Actor, int64) (authn.Folder, error)
+	CreateFolder(context.Context, authn.Actor, authn.CreateFolderRequest) (authn.Folder, error)
+	ReplaceFolder(context.Context, authn.Actor, authn.ReplaceFolderRequest) (authn.Folder, error)
+	ListResourcesV2(context.Context, authn.Actor, authn.ResourceV2Query) (authn.ResourceV2Page, error)
+	ListAdminResources(context.Context, authn.Actor, authn.PageRequest) (authn.AdminResourcePage, error)
+	GetAdminResource(context.Context, authn.Actor, int64) (authn.AdminResource, error)
+	GetResourceV2(context.Context, authn.Actor, int64) (authn.ResourceV2, error)
+	GetUploadedResourceV2(context.Context, authn.Actor, int64) (authn.ResourceV2, error)
+	GetUploadedImageResourceV2(context.Context, authn.Actor, int64) (authn.ResourceV2, error)
+	GetUploadedImagePublication(context.Context, authn.Actor, int64) (authn.ResourcePublication, error)
+	ReplaceResourceV2(context.Context, authn.Actor, authn.ReplaceResourceV2Request) (authn.ResourceV2, error)
+	PatchResourceV2(context.Context, authn.Actor, authn.PatchResourceV2Request) (authn.ResourceV2, error)
+	ListTags(context.Context, authn.Actor) (authn.TagPage, error)
+	GetTag(context.Context, authn.Actor, int64) (authn.Tag, error)
+	CreateTag(context.Context, authn.Actor, authn.CreateTagRequest) (authn.Tag, error)
+	ReplaceTag(context.Context, authn.Actor, authn.ReplaceTagRequest) (authn.Tag, error)
+	DeleteTag(context.Context, authn.Actor, authn.DeleteTagRequest) error
+	ListPublications(context.Context, authn.PublicPublicationQuery) (authn.PublicPublicationPage, error)
+	GetPublicPublication(context.Context, string) (authn.PublicPublication, error)
+	ResolvePublicDownload(context.Context, string) (authn.PublicDownloadDescriptor, error)
+	AdmitPublicDownload(context.Context, string, authn.PublicDownloadDescriptor) (authn.PublicDownloadDescriptor, error)
+	CommitPublicDownload(context.Context, string, authn.PublicDownloadDescriptor) (authn.PublicDownloadDescriptor, error)
+	GetResourcePublication(context.Context, authn.Actor, int64) (authn.ResourcePublication, error)
+	PublishResource(context.Context, authn.Actor, authn.PublishResourceRequest) (authn.ResourcePublication, error)
+	UnpublishPublication(context.Context, authn.Actor, authn.UnpublishPublicationRequest) (authn.ResourcePublication, error)
+	RepublishPublication(context.Context, authn.Actor, authn.RepublishPublicationRequest) (authn.ResourcePublication, error)
+	RotatePublication(context.Context, authn.Actor, authn.RotatePublicationRequest) (authn.ResourcePublication, error)
+	AdminPublishResource(context.Context, authn.Actor, authn.AdminPublishResourceRequest) (authn.ResourcePublication, error)
+	AdminHidePublication(context.Context, authn.Actor, authn.AdminHidePublicationRequest) (authn.ResourcePublication, error)
+	AdminUnhidePublication(context.Context, authn.Actor, authn.AdminUnhidePublicationRequest) (authn.ResourcePublication, error)
+	AdminRevokePublication(context.Context, authn.Actor, authn.AdminRevokePublicationRequest) (authn.ResourcePublication, error)
+	AdminRotatePublication(context.Context, authn.Actor, authn.AdminRotatePublicationRequest) (authn.ResourcePublication, error)
+	AdminClearPublicationBlock(context.Context, authn.Actor, authn.AdminClearPublicationBlockRequest) (authn.ResourcePublication, error)
+	SiteIndexing(context.Context) (authn.SiteIndexingSetting, error)
+	AdminSiteIndexing(context.Context, authn.Actor) (authn.SiteIndexingSetting, error)
+	SetSiteIndexing(context.Context, authn.Actor, authn.SetSiteIndexingRequest) (authn.SiteIndexingSetting, error)
+	IndexablePublicIDs(context.Context) ([]string, error)
 }
 
 // HTTPListenerRuntimeControl applies durable listener intent to the live process.
@@ -90,34 +167,43 @@ type Options struct {
 	Clock                 func() time.Time
 	RequestIDRandom       io.Reader
 	MaxUploadBytes        int64
+	DownloadBandwidthBPS  int64
+	MaxDownloads          int
+	MaxDownloadsPerIP     int
+	MaxDownloadsPerShare  int
 	HTTPAccessFull        bool
 	HSTSEnabled           bool
 	Ready                 func(context.Context) error
 	HTTPListenerControl   HTTPListenerRuntimeControl
+	ActivateRuntime       func(context.Context) error
 }
 
 type app struct {
-	auth           AuthService
-	intake         IntakeService
-	hostPolicy     *httpsecurity.HostPolicy
-	proxy          TrustedProxyEvaluator
-	requireProxy   bool
-	limiter        RateLimiter
-	requests       *requestRateLimiter
-	capabilityKey  []byte
-	downloads      *downloadAdmission
-	hashSlots      chan struct{}
-	bandwidth      *aggregateBandwidthLimiter
-	maxUpload      int64
-	clock          func() time.Time
-	httpAccessFull bool
-	hstsEnabled    bool
-	ready          func(context.Context) error
-	httpListener   HTTPListenerRuntimeControl
-	webUI          http.Handler
-	ginHandler     http.Handler
-	requestGuard   http.Handler
-	probeGuard     http.Handler
+	auth            AuthService
+	intake          IntakeService
+	hostPolicy      *httpsecurity.HostPolicy
+	proxy           TrustedProxyEvaluator
+	requireProxy    bool
+	limiter         RateLimiter
+	requests        *requestRateLimiter
+	capabilityKey   []byte
+	downloads       *downloadAdmission
+	hashSlots       chan struct{}
+	imageSlots      chan struct{}
+	bandwidth       *aggregateBandwidthLimiter
+	maxUpload       int64
+	clock           func() time.Time
+	httpAccessFull  bool
+	hstsEnabled     bool
+	ready           func(context.Context) error
+	httpListener    HTTPListenerRuntimeControl
+	activateRuntime func(context.Context) error
+	trafficMu       sync.Mutex
+	trafficReady    bool
+	webUI           http.Handler
+	ginHandler      http.Handler
+	requestGuard    http.Handler
+	probeGuard      http.Handler
 }
 
 var ginReleaseMode sync.Once
@@ -138,8 +224,12 @@ type routeSpec struct {
 
 var routeInventory = []routeSpec{
 	{method: http.MethodGet, path: "/", handler: (*app).ui},
+	{method: http.MethodGet, path: "/robots.txt", handler: (*app).p8Robots},
+	{method: http.MethodGet, path: "/sitemap.xml", handler: (*app).p8Sitemap},
 	{method: http.MethodGet, path: "/assets/app.css", handler: (*app).ui},
 	{method: http.MethodGet, path: "/assets/app.js", handler: (*app).ui},
+	{method: http.MethodGet, path: "/assets/vue.css", handler: (*app).ui},
+	{method: http.MethodGet, path: "/assets/vue.js", handler: (*app).ui},
 	{method: http.MethodGet, path: "/healthz", handler: (*app).health},
 	{method: http.MethodGet, path: "/readyz", handler: (*app).readiness},
 	{method: http.MethodGet, path: "/setup/status", handler: (*app).setupStatus},
@@ -164,14 +254,81 @@ var routeInventory = []routeSpec{
 	{method: http.MethodGet, path: "/resources", handler: (*app).listResources},
 	{method: http.MethodGet, path: "/resources/:resourceID", handler: (*app).getResource},
 	{method: http.MethodGet, path: "/resources/:resourceID/download", handler: (*app).downloadResource},
-	{method: http.MethodDelete, path: "/resources/:resourceID", handler: (*app).deleteResource},
-	{method: http.MethodGet, path: "/resources/:resourceID/shares", handler: (*app).listShares},
-	{method: http.MethodPost, path: "/resources/:resourceID/shares", handler: (*app).createShare},
-	{method: http.MethodDelete, path: "/shares/:shareID", handler: (*app).revokeShare},
-	{method: http.MethodGet, path: "/s/:shareToken", handler: (*app).resolveShare},
+	{method: http.MethodGet, path: "/s/:shareToken", handler: (*app).p4SharePage},
+	{method: http.MethodGet, path: "/s/:shareToken/metadata", handler: (*app).p4ShareMetadata},
+	{method: http.MethodGet, path: "/s/:shareToken/entries", handler: (*app).p4ShareEntries},
+	{method: http.MethodGet, path: "/s/:shareToken/thumbnail", handler: (*app).p4ShareRootThumbnail},
+	{method: http.MethodGet, path: "/s/:shareToken/download", handler: (*app).p4GetShareRootDownload},
+	{method: http.MethodHead, path: "/s/:shareToken/download", handler: (*app).p4HeadShareRootDownload},
+	{method: http.MethodGet, path: "/s/:shareToken/files/:resourceID/thumbnail", handler: (*app).p4ShareFileThumbnail},
+	{method: http.MethodGet, path: "/s/:shareToken/files/:resourceID/download", handler: (*app).p4GetShareFileDownload},
+	{method: http.MethodHead, path: "/s/:shareToken/files/:resourceID/download", handler: (*app).p4HeadShareFileDownload},
+	{method: http.MethodGet, path: "/api/v1/groups", handler: (*app).p1ListGroups},
+	{method: http.MethodPost, path: "/api/v1/groups", handler: (*app).p1CreateGroup},
+	{method: http.MethodGet, path: "/api/v1/groups/:groupID", handler: (*app).p1GetGroup},
+	{method: http.MethodPut, path: "/api/v1/groups/:groupID", handler: (*app).p1ReplaceGroup},
+	{method: http.MethodDelete, path: "/api/v1/groups/:groupID", handler: (*app).p1DeleteGroup},
+	{method: http.MethodGet, path: "/api/v1/users", handler: (*app).p1ListUsers},
+	{method: http.MethodPost, path: "/api/v1/users", handler: (*app).p1CreateUser},
+	{method: http.MethodPut, path: "/api/v1/users/:userID/status", handler: (*app).p1SetUserStatus},
+	{method: http.MethodPut, path: "/api/v1/users/:userID/group", handler: (*app).p1SetUserGroup},
+	{method: http.MethodGet, path: "/api/v1/users/:userID/policy-override", handler: (*app).p1GetUserPolicyOverride},
+	{method: http.MethodPut, path: "/api/v1/users/:userID/policy-override", handler: (*app).p1ReplaceUserPolicyOverride},
+	{method: http.MethodDelete, path: "/api/v1/users/:userID/policy-override", handler: (*app).p1ClearUserPolicyOverride},
+	{method: http.MethodGet, path: "/api/v1/me/policy", handler: (*app).p1GetEffectivePolicy},
+	{method: http.MethodGet, path: "/api/v1/me/stats", handler: (*app).p5GetMyStats},
+	{method: http.MethodGet, path: "/api/v1/admin/stats", handler: (*app).p5GetAdminStats},
+	{method: http.MethodGet, path: "/api/v1/settings/indexing", handler: (*app).p8GetIndexing},
+	{method: http.MethodPut, path: "/api/v1/settings/indexing", handler: (*app).p8PutIndexing},
+	{method: http.MethodGet, path: "/api/v1/tokens", handler: (*app).p1ListTokens},
+	{method: http.MethodPost, path: "/api/v1/tokens", handler: (*app).p1CreateToken},
+	{method: http.MethodDelete, path: "/api/v1/tokens/:tokenID", handler: (*app).p1RevokeToken},
+	{method: http.MethodGet, path: "/api/v1/folders/root", handler: (*app).p2GetRootFolder},
+	{method: http.MethodGet, path: "/api/v1/folders", handler: (*app).p2ListFolders},
+	{method: http.MethodPost, path: "/api/v1/folders", handler: (*app).p2CreateFolder},
+	{method: http.MethodGet, path: "/api/v1/folders/:folderID", handler: (*app).p2GetFolder},
+	{method: http.MethodPut, path: "/api/v1/folders/:folderID", handler: (*app).p2ReplaceFolder},
+	{method: http.MethodGet, path: "/api/v1/resources", handler: (*app).p2ListResources},
+	{method: http.MethodGet, path: "/api/v1/resources/:resourceID", handler: (*app).p2GetResource},
+	{method: http.MethodGet, path: "/api/v1/resources/:resourceID/preview", handler: (*app).downloadResource},
+	{method: http.MethodPut, path: "/api/v1/resources/:resourceID", handler: (*app).p2ReplaceResource},
+	{method: http.MethodPatch, path: "/api/v1/resources/:resourceID", handler: (*app).p2PatchResource},
+	{method: http.MethodDelete, path: "/api/v1/resources/:resourceID", handler: (*app).p6RecycleResource},
+	{method: http.MethodPost, path: "/api/v1/resources/:resourceID/restore", handler: (*app).p6RestoreResource},
+	{method: http.MethodPost, path: "/api/v1/resources/:resourceID/purge", handler: (*app).p6PurgeResource},
+	{method: http.MethodGet, path: "/api/v1/tags", handler: (*app).p2ListTags},
+	{method: http.MethodPost, path: "/api/v1/tags", handler: (*app).p2CreateTag},
+	{method: http.MethodGet, path: "/api/v1/tags/:tagID", handler: (*app).p2GetTag},
+	{method: http.MethodPut, path: "/api/v1/tags/:tagID", handler: (*app).p2ReplaceTag},
+	{method: http.MethodDelete, path: "/api/v1/tags/:tagID", handler: (*app).p2DeleteTag},
+	{method: http.MethodPost, path: "/api/v1/uploads/files", handler: (*app).p2UploadFile},
+	{method: http.MethodPost, path: "/api/v1/uploads/text", handler: (*app).p2UploadText},
+	{method: http.MethodPost, path: "/api/v1/uploads/images", handler: (*app).p7UploadImage},
+	{method: http.MethodPost, path: "/api/v1/uploads/images/session", handler: (*app).p7UploadImageSession},
+	{method: http.MethodGet, path: "/api/v1/shares", handler: (*app).p4ListShares},
+	{method: http.MethodPost, path: "/api/v1/shares", handler: (*app).p4CreateShare},
+	{method: http.MethodDelete, path: "/api/v1/shares/:shareID", handler: (*app).p4RevokeShare},
+	{method: http.MethodGet, path: "/api/v1/publications", handler: (*app).p3ListPublications},
+	{method: http.MethodGet, path: "/api/v1/publications/:publicID", handler: (*app).p3GetPublicPublication},
+	{method: http.MethodGet, path: "/r/:publicID", handler: (*app).p3PublicPage},
+	{method: http.MethodGet, path: "/u/:publicID/:safeFilename", handler: (*app).p3GetPublicAttachment},
+	{method: http.MethodHead, path: "/u/:publicID/:safeFilename", handler: (*app).p3HeadPublicAttachment},
+	{method: http.MethodGet, path: "/api/v1/resources/:resourceID/publication", handler: (*app).p3GetResourcePublication},
+	{method: http.MethodPost, path: "/api/v1/resources/:resourceID/publication", handler: (*app).p3PublishResource},
+	{method: http.MethodPost, path: "/api/v1/publications/:publicationID/unpublish", handler: (*app).p3UnpublishPublication},
+	{method: http.MethodPost, path: "/api/v1/publications/:publicationID/republish", handler: (*app).p3RepublishPublication},
+	{method: http.MethodPost, path: "/api/v1/publications/:publicationID/rotate", handler: (*app).p3RotatePublication},
+	{method: http.MethodPost, path: "/api/v1/admin/resources/:resourceID/publication", handler: (*app).p3AdminPublishResource},
+	{method: http.MethodGet, path: "/api/v1/admin/resources", handler: (*app).p8ListAdminResources},
+	{method: http.MethodGet, path: "/api/v1/admin/resources/:resourceID", handler: (*app).p8GetAdminResource},
+	{method: http.MethodPost, path: "/api/v1/admin/publications/:publicationID/hide", handler: (*app).p3AdminHidePublication},
+	{method: http.MethodPost, path: "/api/v1/admin/publications/:publicationID/unhide", handler: (*app).p3AdminUnhidePublication},
+	{method: http.MethodPost, path: "/api/v1/admin/publications/:publicationID/revoke", handler: (*app).p3AdminRevokePublication},
+	{method: http.MethodPost, path: "/api/v1/admin/publications/:publicationID/rotate", handler: (*app).p3AdminRotatePublication},
+	{method: http.MethodPost, path: "/api/v1/admin/resources/:resourceID/publication-block/clear", handler: (*app).p3AdminClearPublicationBlock},
 }
 
-// New constructs the exact M1 route inventory and returns it as net/http.
+// New constructs the exact secure route inventory and returns it as net/http.
 func New(options Options) (http.Handler, error) {
 	if nilInterface(options.Auth) || nilInterface(options.Intake) || options.HostPolicy == nil ||
 		nilInterface(options.TrustedProxyEvaluator) || nilInterface(options.RequestIDRandom) || options.Ready == nil {
@@ -202,6 +359,21 @@ func New(options Options) (http.Handler, error) {
 	if options.MaxUploadBytes < 1 || options.MaxUploadBytes > intake.HardMaxFileSize {
 		return nil, fmt.Errorf("secureapp: max upload bytes must be between 1 and %d", intake.HardMaxFileSize)
 	}
+	if options.DownloadBandwidthBPS < 0 || options.MaxDownloads < 0 || options.MaxDownloadsPerIP < 0 || options.MaxDownloadsPerShare < 0 {
+		return nil, fmt.Errorf("secureapp: invalid download limits")
+	}
+	if options.DownloadBandwidthBPS == 0 {
+		options.DownloadBandwidthBPS = downloadBytesPerSecond
+	}
+	if options.MaxDownloads == 0 {
+		options.MaxDownloads = maxConcurrentDownloads
+	}
+	if options.MaxDownloadsPerIP == 0 {
+		options.MaxDownloadsPerIP = maxDownloadsPerIP
+	}
+	if options.MaxDownloadsPerShare == 0 {
+		options.MaxDownloadsPerShare = maxDownloadsPerShare
+	}
 	requests, err := newRequestRateLimiter(options.Clock, defaultRateLimitEntries)
 	if err != nil {
 		return nil, fmt.Errorf("secureapp: construct request rate limiter: %w", err)
@@ -215,10 +387,10 @@ func New(options Options) (http.Handler, error) {
 		auth: options.Auth, intake: options.Intake, hostPolicy: options.HostPolicy,
 		proxy: options.TrustedProxyEvaluator, requireProxy: options.RequireTrustedProxy,
 		limiter: options.RateLimiter, requests: requests, capabilityKey: capabilityKey,
-		downloads: newDownloadAdmission(), hashSlots: make(chan struct{}, maxConcurrentBlobHashes),
-		bandwidth: newAggregateBandwidthLimiter(), maxUpload: options.MaxUploadBytes, clock: options.Clock,
+		downloads: newDownloadAdmission(options.MaxDownloads, options.MaxDownloadsPerIP, options.MaxDownloadsPerShare), hashSlots: make(chan struct{}, maxConcurrentBlobHashes), imageSlots: make(chan struct{}, 1),
+		bandwidth: newAggregateBandwidthLimiter(time.Now, options.DownloadBandwidthBPS), maxUpload: options.MaxUploadBytes, clock: options.Clock,
 		httpAccessFull: options.HTTPAccessFull, hstsEnabled: options.HSTSEnabled,
-		ready: options.Ready, httpListener: options.HTTPListenerControl, webUI: webui.Handler(),
+		ready: options.Ready, httpListener: options.HTTPListenerControl, activateRuntime: options.ActivateRuntime, webUI: webui.Handler(),
 	}
 	router, err := newRouter(a)
 	if err != nil {
@@ -249,7 +421,7 @@ func limitConcurrentRequests(next http.Handler, maximum int) http.Handler {
 func scopedReadDeadline(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		timeout := shortBodyReadTimeout
-		if r.Method == http.MethodPost && r.URL.Path == "/intakes" {
+		if r.Method == http.MethodPost && (r.URL.Path == "/intakes" || r.URL.Path == "/api/v1/uploads/files" || r.URL.Path == "/api/v1/uploads/text" || r.URL.Path == "/api/v1/uploads/images" || r.URL.Path == "/api/v1/uploads/images/session") {
 			timeout = uploadBodyReadTimeout
 		}
 		controller := http.NewResponseController(w)
@@ -348,6 +520,9 @@ func nilInterface(value interface{}) bool {
 
 func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Del("Strict-Transport-Security")
+	if isAnonymousSharePath(r.URL.Path) {
+		setShareSecurityHeaders(w.Header())
+	}
 	client, err := a.proxy.Evaluate(r)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "request metadata is not valid", false)
@@ -389,6 +564,12 @@ func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, r, rateLimitError{retryAfter: retryAfter}, false)
 		return
 	}
+	if a.activateRuntime != nil {
+		if err := a.activateAndReconcileTraffic(r.Context()); err != nil {
+			writeMappedError(w, r, err, false)
+			return
+		}
+	}
 	if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 		// Probes are rate-limited but do not compete with request or download
 		// slots, so a public Share flood cannot hide process health.
@@ -402,24 +583,46 @@ func (a *app) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer releaseDownload()
-		releaseHash, allowed := tryAcquire(a.hashSlots)
-		if !allowed {
-			writeCapacityError(w, r)
-			return
+		if !isPublicAttachmentRoute(r) {
+			releaseHash, allowed := tryAcquire(a.hashSlots)
+			if !allowed {
+				writeCapacityError(w, r)
+				return
+			}
+			permit := &hashPermit{release: releaseHash}
+			defer permit.Release()
+			r = r.WithContext(context.WithValue(r.Context(), hashPermitContextKey{}, permit))
 		}
-		permit := &hashPermit{release: releaseHash}
-		defer permit.Release()
-		r = r.WithContext(context.WithValue(r.Context(), hashPermitContextKey{}, permit))
 	}
 	a.requestGuard.ServeHTTP(w, r)
 }
 
+func (a *app) activateAndReconcileTraffic(ctx context.Context) error {
+	if err := a.activateRuntime(ctx); err != nil {
+		return err
+	}
+	a.trafficMu.Lock()
+	defer a.trafficMu.Unlock()
+	if a.trafficReady {
+		return nil
+	}
+	status, err := a.auth.InstallationStatus(ctx)
+	if err != nil || !status.Installed {
+		return err
+	}
+	if err := a.auth.ReconcileTraffic(ctx); err != nil {
+		return err
+	}
+	a.trafficReady = true
+	return nil
+}
+
 func anonymousShareToken(r *http.Request) (string, bool) {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return "", false
 	}
 	parts := strings.Split(r.URL.Path, "/")
-	if len(parts) != 3 || parts[0] != "" || parts[1] != "s" || parts[2] == "" {
+	if len(parts) < 3 || parts[0] != "" || parts[1] != "s" || parts[2] == "" {
 		return "", false
 	}
 	return parts[2], true
@@ -469,19 +672,32 @@ func (a *app) serveEvaluatedHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusUpgradeRequired, "https_required", "HTTPS is required", false)
 		return
 	}
-	if !httpListenerControl && (r.URL.RawPath != "" || (r.URL.RawQuery != "" || r.URL.ForceQuery) && !allowsPageQuery(r)) {
+	if !httpListenerControl && (r.URL.RawPath != "" && !allowsPublicTargetRawPath(r) || (r.URL.RawQuery != "" || r.URL.ForceQuery) && !allowsPageQuery(r)) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
 		return
 	}
-	if _, present := headerValues(r.Header, "Range"); present && !httpListenerControl {
+	if _, present := headerValues(r.Header, "Range"); present && !httpListenerControl && !isStreamingRoute(r) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
+		return
+	}
+	if isLegacyShareAdapter(r) {
+		writeError(w, r, http.StatusNotFound, "not_found", "resource was not found", false)
 		return
 	}
 	if isUIPath(r.URL.Path) {
-		if r.Method == http.MethodGet {
-			if err := requireEmptyBody(r); err != nil {
-				writeMappedError(w, r, err, false)
-				return
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed", false)
+			return
+		}
+		if err := requireEmptyBody(r); err != nil {
+			writeMappedError(w, r, err, false)
+			return
+		}
+		if r.URL.Path == "/" {
+			setting, err := a.auth.SiteIndexing(r.Context())
+			if err != nil || !setting.Enabled {
+				w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			}
 		}
 		a.webUI.ServeHTTP(w, r)
@@ -490,28 +706,118 @@ func (a *app) serveEvaluatedHTTP(w http.ResponseWriter, r *http.Request) {
 	a.ginHandler.ServeHTTP(w, r)
 }
 
+func isLegacyShareAdapter(r *http.Request) bool {
+	parts := strings.Split(r.URL.Path, "/")
+	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && len(parts) == 4 && parts[0] == "" && parts[1] == "resources" && parts[2] != "" && parts[3] == "shares" {
+		return true
+	}
+	return r.Method == http.MethodDelete && len(parts) == 3 && parts[0] == "" && parts[1] == "shares" && parts[2] != ""
+}
+
 func allowsPageQuery(r *http.Request) bool {
+	if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/uploads/images" || r.URL.Path == "/api/v1/uploads/images/session") {
+		return !r.URL.ForceQuery && r.URL.RawQuery == "publish=true"
+	}
 	if r.Method != http.MethodGet {
 		return false
 	}
 	if r.URL.Path == "/resources" {
 		return true
 	}
+	if r.URL.Path == "/api/v1/groups" || r.URL.Path == "/api/v1/users" || r.URL.Path == "/api/v1/tokens" || r.URL.Path == "/api/v1/shares" || r.URL.Path == "/api/v1/admin/resources" {
+		return true
+	}
+	if r.URL.Path == "/api/v1/folders" || r.URL.Path == "/api/v1/resources" {
+		return true
+	}
+	if r.URL.Path == "/api/v1/publications" {
+		return true
+	}
 	parts := strings.Split(r.URL.Path, "/")
+	if len(parts) == 4 && parts[0] == "" && parts[1] == "s" && parts[2] != "" && parts[3] == "entries" {
+		return true
+	}
+	// The removed legacy Share list adapter still passes query screening so its
+	// exact old path is concealed by NoRoute as 404 rather than leaking a 400.
 	return len(parts) == 4 && parts[0] == "" && parts[1] == "resources" && parts[2] != "" && parts[3] == "shares"
 }
 
 func isUIPath(path string) bool {
-	return path == "/" || path == "/assets/app.css" || path == "/assets/app.js"
+	return path == "/" || path == "/assets/app.css" || path == "/assets/app.js" || path == "/assets/vue.css" || path == "/assets/vue.js"
 }
 
 func isStreamingRoute(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if isPublicAttachmentRoute(r) {
+		return true
+	}
 	if r.Method != http.MethodGet {
 		return false
 	}
 	parts := strings.Split(r.URL.Path, "/")
-	return len(parts) == 4 && parts[1] == "resources" && parts[2] != "" && parts[3] == "download" ||
-		len(parts) == 3 && parts[1] == "s" && parts[2] != ""
+	if isResourcePreviewRoute(r) {
+		return true
+	}
+	return len(parts) == 4 && parts[1] == "resources" && parts[2] != "" && parts[3] == "download"
+}
+
+func isResourcePreviewRoute(r *http.Request) bool {
+	parts := strings.Split(r.URL.Path, "/")
+	return r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "" && parts[1] == "api" && parts[2] == "v1" && parts[3] == "resources" && parts[4] != "" && parts[5] == "preview"
+}
+
+func isAnonymousSharePath(path string) bool {
+	parts := strings.Split(path, "/")
+	return len(parts) >= 3 && parts[0] == "" && parts[1] == "s" && parts[2] != ""
+}
+
+func isShareV2PageRoute(r *http.Request) bool {
+	parts := strings.Split(r.URL.Path, "/")
+	return r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "" && parts[1] == "s" && strings.HasPrefix(parts[2], "gfs_v2_")
+}
+
+func isPublicAttachmentRoute(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	if len(parts) == 4 && parts[0] == "" && parts[1] == "u" && parts[2] != "" && parts[3] != "" {
+		return true
+	}
+	if len(parts) == 4 && parts[0] == "" && parts[1] == "s" && parts[2] != "" && (parts[3] == "download" || parts[3] == "thumbnail") {
+		return r.Method == http.MethodGet || parts[3] == "download"
+	}
+	return len(parts) == 6 && parts[0] == "" && parts[1] == "s" && parts[2] != "" && parts[3] == "files" && parts[4] != "" &&
+		(parts[5] == "download" || parts[5] == "thumbnail") && (r.Method == http.MethodGet || parts[5] == "download")
+}
+
+func isPublicPageRoute(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	return len(parts) == 3 && parts[0] == "" && parts[1] == "r" && parts[2] != ""
+}
+
+func allowsPublicTargetRawPath(r *http.Request) bool {
+	if r.URL.RawPath == "" || r.URL.EscapedPath() != r.URL.RawPath {
+		return false
+	}
+	parts := strings.Split(r.URL.Path, "/")
+	switch {
+	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && isAnonymousSharePath(r.URL.Path) && strings.HasPrefix(parts[2], p4ShareTokenPrefix):
+		return true
+	case r.Method == http.MethodGet && len(parts) == 5 && parts[0] == "" && parts[1] == "api" && parts[2] == "v1" && parts[3] == "publications" && parts[4] != "":
+		return true
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "" && parts[1] == "r" && parts[2] != "":
+		return true
+	case isPublicAttachmentRoute(r):
+		return true
+	default:
+		return false
+	}
 }
 
 type clientInfoContextKey struct{}
@@ -616,7 +922,7 @@ func setJSONSecurityHeaders(header http.Header) {
 }
 
 func (w *bufferedWriter) normalize() {
-	if w.status == http.StatusNoContent {
+	if w.status == http.StatusNoContent || w.status == http.StatusAccepted && w.body.Len() == 0 {
 		w.body.Reset()
 		w.header.Del("Content-Type")
 		w.header.Del("Content-Length")
@@ -628,7 +934,7 @@ func (w *bufferedWriter) normalize() {
 }
 
 func (w *bufferedWriter) commit(destination http.ResponseWriter) {
-	stripCORS(destination.Header())
+	stripPublicInlineHeaders(destination.Header())
 	destination.Header().Del("Strict-Transport-Security")
 	for key, values := range w.header {
 		destination.Header()[key] = append([]string(nil), values...)
@@ -644,6 +950,9 @@ func bufferedRecovery(next http.Handler, hstsPolicy ...bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		buffer := newBufferedWriter()
 		setJSONSecurityHeaders(buffer.Header())
+		if isAnonymousSharePath(r.URL.Path) {
+			setShareSecurityHeaders(buffer.Header())
+		}
 		if hstsEnabled && r.TLS != nil {
 			buffer.Header().Set("Strict-Transport-Security", httpsecurity.StrictTransportPolicy)
 		}
@@ -671,10 +980,13 @@ func bufferedRecovery(next http.Handler, hstsPolicy ...bool) http.Handler {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 		}
 		setJSONSecurityHeaders(buffer.Header())
+		if isAnonymousSharePath(r.URL.Path) {
+			setShareSecurityHeaders(buffer.Header())
+		}
 		if !hstsEnabled {
 			buffer.Header().Del("Strict-Transport-Security")
 		}
-		stripCORS(buffer.Header())
+		stripPublicInlineHeaders(buffer.Header())
 		buffer.normalize()
 		buffer.commit(w)
 	})
@@ -699,7 +1011,7 @@ func (w *directWriter) WriteHeader(status int) {
 	if !w.hstsEnabled {
 		w.Header().Del("Strict-Transport-Security")
 	}
-	stripCORS(w.Header())
+	stripPublicInlineHeaders(w.Header())
 	w.wroteHeader = true
 	w.ResponseWriter.WriteHeader(status)
 }
@@ -722,6 +1034,9 @@ func (w *directWriter) resetPanic(r *http.Request) {
 		delete(w.Header(), key)
 	}
 	setJSONSecurityHeaders(w.Header())
+	if isAnonymousSharePath(r.URL.Path) {
+		setShareSecurityHeaders(w.Header())
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if requestID != "" {
 		w.Header().Set(httpsecurity.RequestIDHeader, requestID)
@@ -749,17 +1064,24 @@ func directRecovery(next http.Handler, apiSecurity bool, hstsPolicy ...bool) htt
 			setJSONSecurityHeaders(writer.Header())
 		}
 		completed := false
+		abortDirect := false
 		func() {
 			defer func() {
-				_ = recover()
-				if !completed && !writer.wroteHeader {
-					writer.resetPanic(r)
+				if recover() != nil && !completed {
+					if writer.wroteHeader {
+						abortDirect = true
+					} else {
+						writer.resetPanic(r)
+					}
 				}
 			}()
 			next.ServeHTTP(writer, r)
 			completed = true
 		}()
-		stripCORS(writer.Header())
+		if abortDirect {
+			panic(http.ErrAbortHandler)
+		}
+		stripPublicInlineHeaders(writer.Header())
 		if !hstsEnabled {
 			writer.Header().Del("Strict-Transport-Security")
 		}
@@ -784,7 +1106,10 @@ func (w *streamWriter) WriteHeader(status int) {
 	if w.buffer.wroteHeader {
 		return
 	}
-	if status != http.StatusOK || w.buffer.Header().Get("Content-Type") != "application/octet-stream" {
+	contentType := w.buffer.Header().Get("Content-Type")
+	publicInline := p3ApprovedPublicInlineResponse(w.request, status, w.buffer.Header())
+	privateInline := isResourcePreviewRoute(w.request) && status == http.StatusOK && p3ApprovedInlineMIME(contentType) != "" && w.buffer.Header().Get("Cache-Control") == "no-store"
+	if status != http.StatusOK && (status != http.StatusNotModified || !publicInline) || status == http.StatusOK && contentType != "application/octet-stream" && contentType != "image/png" && !publicInline && !privateInline {
 		w.buffer.WriteHeader(status)
 		return
 	}
@@ -796,8 +1121,17 @@ func (w *streamWriter) WriteHeader(status int) {
 	if !w.hstsEnabled {
 		w.buffer.Header().Del("Strict-Transport-Security")
 	}
-	stripCORS(w.buffer.Header())
-	stripCORS(w.destination.Header())
+	if publicInline {
+		p3SetPublicInlineHeaders(w.buffer.Header(), contentType, w.buffer.Header().Get("ETag"))
+		if status == http.StatusNotModified {
+			w.buffer.Header().Del("Content-Type")
+			w.buffer.Header().Del("Content-Length")
+			w.buffer.Header().Del("Content-Disposition")
+		}
+	} else {
+		stripPublicInlineHeaders(w.buffer.Header())
+	}
+	stripPublicInlineHeaders(w.destination.Header())
 	w.destination.Header().Del("Strict-Transport-Security")
 	for key, values := range w.buffer.Header() {
 		w.destination.Header()[key] = append([]string(nil), values...)
@@ -806,6 +1140,33 @@ func (w *streamWriter) WriteHeader(status int) {
 	w.buffer.wroteHeader = true
 	w.streaming = true
 	w.destination.WriteHeader(status)
+}
+
+func p3ApprovedPublicInlineResponse(r *http.Request, status int, header http.Header) bool {
+	parts := strings.Split(r.URL.Path, "/")
+	if (status != http.StatusOK && status != http.StatusNotModified) || (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
+		len(parts) != 4 || parts[0] != "" || parts[1] != "u" || parts[2] == "" || parts[3] == "" ||
+		p3ApprovedInlineMIME(header.Get("Content-Type")) == "" || header.Get("Cache-Control") != "public, max-age=60, must-revalidate" ||
+		header.Get("Access-Control-Allow-Origin") != "*" || header.Get("Cross-Origin-Resource-Policy") != "cross-origin" || !p3ValidPublicETag(header.Get("ETag")) {
+		return false
+	}
+	if status == http.StatusNotModified {
+		return header.Get("Content-Disposition") == "" && header.Get("Content-Length") == ""
+	}
+	disposition, _, err := mime.ParseMediaType(header.Get("Content-Disposition"))
+	return err == nil && disposition == "inline" && header.Get("Content-Length") != ""
+}
+
+func p3ValidPublicETag(value string) bool {
+	if len(value) != 66 || value[0] != '"' || value[len(value)-1] != '"' {
+		return false
+	}
+	for _, character := range value[1 : len(value)-1] {
+		if character < '0' || character > '9' && character < 'a' || character > 'f' {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *streamWriter) Write(value []byte) (int, error) {
@@ -865,8 +1226,11 @@ func streamRecovery(next http.Handler, hstsPolicy ...bool) http.Handler {
 		if !hstsEnabled {
 			buffer.Header().Del("Strict-Transport-Security")
 		}
-		stripCORS(buffer.Header())
+		stripPublicInlineHeaders(buffer.Header())
 		buffer.normalize()
+		if r.Method == http.MethodHead {
+			buffer.body.Reset()
+		}
 		buffer.commit(w)
 	})
 }
@@ -883,7 +1247,11 @@ func routeAwareRecovery(next http.Handler, hstsPolicy ...bool) http.Handler {
 			w.Header().Del("Strict-Transport-Security")
 		}
 		switch {
-		case isUIPath(r.URL.Path):
+		case isUIPath(r.URL.Path) || r.URL.Path == "/robots.txt" || r.URL.Path == "/sitemap.xml":
+			uiHandler.ServeHTTP(w, r)
+		case isPublicPageRoute(r):
+			uiHandler.ServeHTTP(w, r)
+		case isShareV2PageRoute(r):
 			uiHandler.ServeHTTP(w, r)
 		case isStreamingRoute(r):
 			streamHandler.ServeHTTP(w, r)
@@ -907,6 +1275,17 @@ func stripCORS(header http.Header) {
 		if strings.HasPrefix(strings.ToLower(key), "access-control-") {
 			delete(header, key)
 		}
+	}
+}
+
+func stripPublicInlineHeaders(header http.Header) {
+	stripCORS(header)
+	header.Del("ETag")
+	if header.Get("Cache-Control") == "public, max-age=60, must-revalidate" {
+		header.Set("Cache-Control", "no-store")
+	}
+	if header.Get("Cross-Origin-Resource-Policy") == "cross-origin" {
+		header.Set("Cross-Origin-Resource-Policy", "same-origin")
 	}
 }
 

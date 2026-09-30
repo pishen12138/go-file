@@ -80,6 +80,17 @@ func TestCanonicalAuditEventAcceptsStableScopeReason(t *testing.T) {
 	}
 }
 
+func TestCanonicalAuditEventAcceptsPermanentDeleteRequest(t *testing.T) {
+	actorID := int64(7)
+	record := auditRecord{ActorUserID: &actorID, AuthMethod: AuthMethodSession, Metadata: AuditMetadata{RequestID: "purge-request", Source: SourceWeb}, Event: auditEvent{
+		TargetType: "resource", TargetID: "9", Action: "resource.purge_request", Result: "success", Reason: "permanent_delete_requested",
+		Before: map[string]interface{}{"state": "recycled"}, After: map[string]interface{}{"state": "purge_pending"},
+	}}
+	if _, _, _, _, err := canonicalAuditEvent(1, time.Unix(1, 0), record); err != nil {
+		t.Fatalf("canonicalAuditEvent(permanent delete request) = %v", err)
+	}
+}
+
 func TestCanonicalAuditEventEnforcesActionSchema(t *testing.T) {
 	actorID := int64(7)
 	base := auditRecord{

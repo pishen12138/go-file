@@ -1,13 +1,14 @@
-(function () {
+window.addEventListener("gfs:auth-ready", function () {
   "use strict";
 
   const csrfCookieName = location.protocol === "http:" ? "gfs_insecure_http_csrf" : "__Host-gfs_csrf";
-  const pageSize = 20;
   const enableHTTPConfirmation = "ENABLE_CLEARTEXT_HTTP_EXPOSURE_V1";
   const disableHTTPConfirmation = "DISABLE_HTTP_AND_CONTINUE_VIA_HTTPS_V1";
   const translations = {
     "zh-CN": {
       "page.title": "GFS 文件中转台",
+      "setup.recheck": "复查安装状态",
+      "setup.uncertain": "初始化结果不确定，请勿重复提交。请只读复查安装状态；仍无法确认时联系运维人员。",
       "language.label": "界面语言",
       "skip.files": "跳到文件列表",
       "warning.http": "当前使用不安全的 HTTP。同一网络中的观察者可能读取登录凭据和文件。",
@@ -93,10 +94,12 @@
       "resources.count": "共 {count} 个资源",
       "resources.countOne": "共 {count} 个资源",
       "resources.countOther": "共 {count} 个资源",
-      "resources.deleteConfirm": "确定要永久删除“{name}”及其全部分享吗？",
-      "resources.deleting": "正在删除 {name}...",
-      "resources.deleted": "资源已删除。",
-      "listener.sequence": "03 / 网络暴露",
+      "resources.deleteConfirm": "确定要将“{name}”移入回收站吗？关联的公开发布和直接分享将立即撤销。",
+      "resources.deleting": "正在将 {name} 移入回收站...",
+      "resources.deleted": "资源已移入回收站。",
+      "resources.recycleChecked": "已复查服务端状态；资源仍为有效状态，可按需要重新操作。",
+      "resources.recycleUnknown": "无法确认回收结果，请勿重试；请稍后刷新核对。",
+      "listener.sequence": "04 / 网络暴露",
       "listener.title": "明文 HTTP 监听器",
       "listener.unavailable": "不可用",
       "listener.desired": "期望状态",
@@ -127,40 +130,6 @@
       "listener.draining": "正在排空 HTTP 监听器...",
       "listener.enabledSuccess": "明文 HTTP 已启用。",
       "listener.disabledSuccess": "HTTP 已禁用，请继续通过 HTTPS 管理。",
-      "share.sequence": "分享控制",
-      "share.title": "资源分享",
-      "share.closeLabel": "关闭分享控制",
-      "share.createTitle": "创建新链接",
-      "share.expiry": "有效期",
-      "share.optional": "可选",
-      "share.createButton": "创建分享",
-      "share.oneTimeLabel": "请立即复制 / 仅显示一次",
-      "share.urlLabel": "一次性分享地址",
-      "share.copyURL": "复制地址",
-      "share.copyingButton": "正在复制...",
-      "share.copiedButton": "已复制",
-      "share.issuedTitle": "已创建的分享",
-      "share.loadMore": "加载更早的分享",
-      "share.empty": "此资源尚未创建分享。",
-      "share.item": "分享 #{id}",
-      "share.timeline": "创建于 {created} / 到期时间 {expires}",
-      "share.createdUnknown": "未知时间",
-      "share.neverExpires": "永不过期",
-      "share.revoked": "已撤销",
-      "share.revoke": "撤销",
-      "share.loading": "正在加载分享...",
-      "share.loadingOlder": "正在加载更早的分享...",
-      "share.count": "共 {count} 个分享",
-      "share.countOne": "共 {count} 个分享",
-      "share.countOther": "共 {count} 个分享",
-      "share.revokeConfirm": "确定立即撤销分享 #{id} 吗？",
-      "share.revoking": "正在撤销分享...",
-      "share.revokedSuccess": "分享已撤销。",
-      "share.expiryInvalid": "请选择将来的到期时间，或留空。",
-      "share.creating": "正在创建分享...",
-      "share.created": "分享已创建。关闭此面板前请复制地址。",
-      "share.missingURL": "分享已创建，但服务未返回一次性地址。",
-      "share.copySuccess": "地址已复制。它不会出现在分享列表中。",
       "error.csrfMissing": "CSRF Cookie 缺失，请刷新页面后重新登录。",
       "error.clipboardDenied": "剪贴板访问被拒绝。",
       "error.requestFailed": "请求失败（状态码 {status}）。",
@@ -190,6 +159,8 @@
     },
     "en": {
       "page.title": "GFS Transfer Desk",
+      "setup.recheck": "Check installation status",
+      "setup.uncertain": "Initialization outcome is uncertain. Do not submit again. Check installation status; contact your operator if it remains unconfirmed.",
       "language.label": "Interface language",
       "skip.files": "Skip to files",
       "warning.http": "Insecure HTTP is enabled. Network observers can read credentials and files.",
@@ -275,10 +246,12 @@
       "resources.count": "{count} resources",
       "resources.countOne": "{count} resource",
       "resources.countOther": "{count} resources",
-      "resources.deleteConfirm": "Permanently delete “{name}” and its shares?",
-      "resources.deleting": "Deleting {name}...",
-      "resources.deleted": "Resource deleted.",
-      "listener.sequence": "03 / NETWORK EXPOSURE",
+      "resources.deleteConfirm": "Move “{name}” to the recycle bin? Its Publication and direct Shares will be revoked immediately.",
+      "resources.deleting": "Moving {name} to the recycle bin...",
+      "resources.deleted": "Resource moved to the recycle bin.",
+      "resources.recycleChecked": "Server state was checked; the resource remains active and may be retried if intended.",
+      "resources.recycleUnknown": "The recycle outcome could not be confirmed. Do not retry; refresh and reconcile later.",
+      "listener.sequence": "04 / NETWORK EXPOSURE",
       "listener.title": "Cleartext HTTP listener",
       "listener.unavailable": "Unavailable",
       "listener.desired": "Desired",
@@ -309,40 +282,6 @@
       "listener.draining": "Draining the HTTP listener...",
       "listener.enabledSuccess": "Cleartext HTTP is enabled.",
       "listener.disabledSuccess": "HTTP is disabled. Continue through HTTPS.",
-      "share.sequence": "SHARE CONTROL",
-      "share.title": "Resource shares",
-      "share.closeLabel": "Close share controls",
-      "share.createTitle": "Issue a new link",
-      "share.expiry": "Expiry",
-      "share.optional": "optional",
-      "share.createButton": "Create share",
-      "share.oneTimeLabel": "COPY NOW / SHOWN ONLY THIS TIME",
-      "share.urlLabel": "One-time share URL",
-      "share.copyURL": "Copy URL",
-      "share.copyingButton": "Copying...",
-      "share.copiedButton": "Copied",
-      "share.issuedTitle": "Issued shares",
-      "share.loadMore": "Load older shares",
-      "share.empty": "No shares have been issued for this resource.",
-      "share.item": "Share #{id}",
-      "share.timeline": "Created {created} / Expires {expires}",
-      "share.createdUnknown": "at an unknown time",
-      "share.neverExpires": "never",
-      "share.revoked": "Revoked",
-      "share.revoke": "Revoke",
-      "share.loading": "Loading shares...",
-      "share.loadingOlder": "Loading older shares...",
-      "share.count": "{count} issued shares",
-      "share.countOne": "{count} issued share",
-      "share.countOther": "{count} issued shares",
-      "share.revokeConfirm": "Revoke share #{id} now?",
-      "share.revoking": "Revoking share...",
-      "share.revokedSuccess": "Share revoked.",
-      "share.expiryInvalid": "Choose a future expiry or leave it blank.",
-      "share.creating": "Creating share...",
-      "share.created": "Share created. Copy its URL before closing this panel.",
-      "share.missingURL": "Share created, but no one-time URL was returned.",
-      "share.copySuccess": "URL copied. It will not appear in the share list.",
       "error.csrfMissing": "The CSRF cookie is missing. Refresh the page and sign in again.",
       "error.clipboardDenied": "Clipboard access was denied.",
       "error.requestFailed": "Request failed ({status}).",
@@ -378,6 +317,7 @@
     setupView: document.getElementById("setup-view"),
     setupForm: document.getElementById("setup-form"),
     setupButton: document.getElementById("setup-button"),
+    setupRecheck: document.getElementById("setup-recheck"),
     setupStatus: document.getElementById("setup-status"),
     setupUsername: document.getElementById("setup-username"),
     setupPassword: document.getElementById("setup-password"),
@@ -392,31 +332,8 @@
     appView: document.getElementById("app-view"),
     accountName: document.getElementById("account-name"),
     logoutButton: document.getElementById("logout-button"),
-    uploadForm: document.getElementById("upload-form"),
-    uploadButton: document.getElementById("upload-button"),
-    uploadStatus: document.getElementById("upload-status"),
-    fileInput: document.getElementById("file-input"),
-    fileSummary: document.getElementById("file-summary"),
-    dropZone: document.getElementById("drop-zone"),
-    resourceList: document.getElementById("resource-list"),
-    resourceStatus: document.getElementById("resource-status"),
-    refreshButton: document.getElementById("refresh-button"),
-    loadMoreButton: document.getElementById("load-more-button"),
-    shareDialog: document.getElementById("share-dialog"),
-    shareDialogTitle: document.getElementById("share-dialog-title"),
-    shareResourceName: document.getElementById("share-resource-name"),
-    closeShareButton: document.getElementById("close-share-button"),
-    shareForm: document.getElementById("share-form"),
-    shareExpiry: document.getElementById("share-expiry"),
-    createShareButton: document.getElementById("create-share-button"),
-    shareCreateStatus: document.getElementById("share-create-status"),
-    oneTimeShare: document.getElementById("one-time-share"),
-    oneTimeURL: document.getElementById("one-time-url"),
-    copyShareButton: document.getElementById("copy-share-button"),
-    shareList: document.getElementById("share-list"),
-    shareListStatus: document.getElementById("share-list-status"),
-    refreshSharesButton: document.getElementById("refresh-shares-button"),
-    loadMoreSharesButton: document.getElementById("load-more-shares-button"),
+    workspaceStatus: document.getElementById("workspace-status"),
+    skipLink: document.querySelector(".skip-link"),
     insecureTransportWarning: document.getElementById("insecure-transport-warning"),
     httpListenerPanel: document.getElementById("http-listener-panel"),
     httpListenerBadge: document.getElementById("http-listener-badge"),
@@ -436,18 +353,16 @@
 
   const state = {
     authenticated: false,
-    resources: [],
-    beforeID: "",
-    hasMore: false,
-    selectedFile: null,
-    selectedResource: null,
-    oneTimeURL: "",
-    shares: [],
-    shareBeforeID: "",
-    sharesHaveMore: false,
     accountRole: "",
     httpListener: null,
-    copyButtonState: "idle"
+    loggingOut: false,
+    tokenBusy: false,
+    uploadBusy: false,
+    recycleBusy: false,
+    libraryBusy: false,
+    resourceBusy: false,
+    adminBusy: false,
+    sessionEpoch: 0
   };
 
   function translate(key, values) {
@@ -474,17 +389,6 @@
     setStatus(node, translate(key, values), tone, true);
   }
 
-  function localizeResourceDate(node) {
-    node.textContent = formatTime(node.dataset.resourceCreatedAt, translate("resources.dateUnavailable"));
-  }
-
-  function localizeShareTimeline(node) {
-    node.textContent = translate("share.timeline", {
-      created: formatTime(node.dataset.shareCreatedAt, translate("share.createdUnknown")),
-      expires: formatTime(node.dataset.shareExpiresAt, translate("share.neverExpires"))
-    });
-  }
-
   function applyLocale(nextLocale) {
     locale = translations[nextLocale] ? nextLocale : "zh-CN";
     document.documentElement.lang = locale;
@@ -509,30 +413,16 @@
       }
       node.textContent = translate(node.dataset.i18nRuntime, values);
     }
-    for (const node of document.querySelectorAll("[data-resource-created-at]")) {
-      localizeResourceDate(node);
-    }
-    for (const node of document.querySelectorAll("[data-share-created-at]")) {
-      localizeShareTimeline(node);
-    }
     if (state.httpListener) {
       localizeHTTPListenerControl(state.httpListener);
     }
-    if (state.selectedFile) {
-      elements.fileSummary.textContent = state.selectedFile.name + " / " + formatBytes(state.selectedFile.size);
-    }
-    if (elements.setupButton.disabled) {
+    if (elements.setupButton.disabled && !setupUncertain) {
       elements.setupButton.textContent = translate("setup.creatingButton");
     }
     if (elements.loginButton.disabled) {
       elements.loginButton.textContent = translate("login.signingInButton");
     }
-    if (elements.uploadButton.disabled) {
-      elements.uploadButton.textContent = translate("upload.uploadingButton");
-    }
-    if (state.copyButtonState !== "idle") {
-      elements.copyShareButton.textContent = translate(state.copyButtonState === "copied" ? "share.copiedButton" : "share.copyingButton");
-    }
+    window.dispatchEvent(new CustomEvent("gfs:locale", { detail: { locale: locale } }));
   }
 
   if (location.protocol === "http:") {
@@ -567,6 +457,27 @@
     }
     return "";
   }
+
+  function validErrorPayload(payload, status, contract) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+    const keys = Object.keys(payload).sort();
+    if (keys.join("\n") !== "error" && keys.join("\n") !== "error\nresource_id") return false;
+    const detail = payload.error;
+    if (!detail || typeof detail !== "object" || Array.isArray(detail) || Object.keys(detail).sort().join("\n") !== "code\nmessage\nrequest_id" ||
+        typeof detail.code !== "string" || !detail.code || typeof detail.message !== "string" || !detail.message || typeof detail.request_id !== "string" || !detail.request_id) return false;
+    if (!contract || !contract[status] || !contract[status].includes(detail.code)) return false;
+    if (payload.resource_id !== undefined) return contract.allowResourceID === true && status === 500 && detail.code === "commit_unknown" && Number.isSafeInteger(payload.resource_id) && payload.resource_id > 0;
+    return true;
+  }
+
+  const collectionErrors = Object.freeze({ 400: ["invalid_request"], 401: ["unauthenticated"], 403: ["permission_denied"], 429: ["rate_limited"], 500: ["internal_error"], 503: ["service_unavailable"] });
+  const readErrors = Object.freeze(Object.assign({}, collectionErrors, { 404: ["not_found"] }));
+  const createErrors = Object.freeze(Object.assign({}, readErrors, { 409: ["conflict"] }));
+  const adminReadErrors = Object.freeze({ 400: ["invalid_request"], 401: ["unauthenticated"], 403: ["permission_denied"], 404: ["not_found"], 429: ["rate_limited"], 500: ["internal_error"], 503: ["service_unavailable"] });
+  const adminMutationErrors = Object.freeze(Object.assign({}, adminReadErrors, { 409: ["conflict"] }));
+  const tagCreateErrors = Object.freeze({ 400: ["invalid_request"], 401: ["unauthenticated"], 403: ["permission_denied"], 409: ["conflict"], 429: ["rate_limited"], 500: ["internal_error"], 503: ["service_unavailable"] });
+  const tagDeleteErrors = Object.freeze({ 400: ["invalid_request"], 401: ["unauthenticated"], 403: ["permission_denied"], 404: ["not_found"], 429: ["rate_limited"], 500: ["internal_error"], 503: ["service_unavailable"] });
+  const uploadErrors = Object.freeze({ 400: ["invalid_request"], 401: ["unauthenticated"], 403: ["permission_denied", "quota_exceeded"], 404: ["not_found"], 413: ["invalid_request"], 429: ["rate_limited"], 500: ["internal_error", "commit_unknown"], 503: ["service_unavailable"], 507: ["insufficient_storage"], allowResourceID: true });
 
   function setStatus(node, message, tone, translated) {
     node.textContent = message || "";
@@ -637,21 +548,454 @@
 
     const response = await fetch(path, requestOptions);
     let payload = null;
+    let responseText = "";
     if (response.status !== 204) {
-      const text = await response.text();
-      if (text) {
+      responseText = await response.text();
+      if (responseText) {
         try {
-          payload = JSON.parse(text);
+          payload = JSON.parse(responseText);
         } catch (_error) {
           payload = null;
         }
       }
     }
+    const responseMediaType = (response.headers.get("Content-Type") || "").split(";", 1)[0].trim().toLowerCase();
+    if (!response.ok && input.errorContract && (responseMediaType !== "application/json" || !validErrorPayload(payload, response.status, input.errorContract))) {
+      throw new APIError(response.status, "response_contract_mismatch", "response did not match the API contract", payload);
+    }
     if (!response.ok) {
       throw new APIError(response.status, responseErrorCode(payload), responseErrorMessage(payload, response.status), payload);
     }
+    if (input.expectedStatus !== undefined && response.status !== input.expectedStatus || input.emptyResponse === true && responseText !== "" ||
+        input.jsonResponse === true && (!responseText || responseMediaType !== "application/json" || payload === null)) {
+      throw new APIError(response.status, "response_contract_mismatch", "response did not match the API contract", payload);
+    }
     return payload;
   }
+
+  async function authenticatedAPIRequest(path, options) {
+    if (state.loggingOut) {
+      throw new Error("session is ending");
+    }
+    const sessionEpoch = state.sessionEpoch;
+    try {
+      const result = await api(path, options);
+      if (!state.authenticated || state.loggingOut || sessionEpoch !== state.sessionEpoch) throw new Error("stale session response");
+      return result;
+    } catch (error) {
+      if (error instanceof APIError && error.status === 401 && state.authenticated && sessionEpoch === state.sessionEpoch) {
+        showLogin("", "error", "login.sessionEnded");
+      }
+      throw error;
+    }
+  }
+
+  window.gfsTokenAPI = Object.freeze({
+    list: function (beforeID) {
+      const query = new URLSearchParams({ limit: "20" });
+      if (beforeID !== null) {
+        if (!Number.isSafeInteger(beforeID) || beforeID <= 0) {
+          return Promise.reject(new Error("invalid token cursor"));
+        }
+        query.set("before_id", String(beforeID));
+      }
+      return authenticatedAPIRequest("/api/v1/tokens?" + query.toString());
+    },
+    create: function (input) {
+      return authenticatedAPIRequest("/api/v1/tokens", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input)
+      });
+    },
+    revoke: function (tokenID) {
+      if (!Number.isSafeInteger(tokenID) || tokenID <= 0) {
+        return Promise.reject(new Error("invalid token ID"));
+      }
+      return authenticatedAPIRequest("/api/v1/tokens/" + tokenID, { method: "DELETE" });
+    }
+  });
+  function adminID(value) {
+    return Number.isSafeInteger(value) && value > 0;
+  }
+  function adminCursor(value) {
+    return value === null || adminID(value);
+  }
+  function adminPageQuery(beforeID) {
+    if (!adminCursor(beforeID)) return "?limit=20";
+    const query = new URLSearchParams({ limit: "20" });
+    if (beforeID !== null) query.set("before_id", String(beforeID));
+    return "?" + query.toString();
+  }
+  function adminJSON(path, options) {
+    return authenticatedAPIRequest(path, Object.assign({ expectedStatus: 200, jsonResponse: true, errorContract: adminReadErrors }, options || {}));
+  }
+  function adminMutation(path, method, body, expectedStatus) {
+    if (!state.authenticated || state.accountRole !== "admin") return Promise.reject(new APIError(403, "permission_denied", "administrator access is required", null));
+    const options = { method: method, expectedStatus: expectedStatus, jsonResponse: true, errorContract: adminMutationErrors };
+    if (body !== undefined) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(body);
+    }
+    return authenticatedAPIRequest(path, options);
+  }
+  const adminCapabilities = ["can_login", "can_upload_web", "can_upload_api", "can_publish_public", "can_create_private_share", "can_share_folder", "can_create_api_token"];
+  const adminLimits = ["storage_quota_bytes", "max_file_size_bytes", "max_file_count", "monthly_egress_bytes", "download_bandwidth_bps", "max_share_lifetime_seconds", "max_share_downloads"];
+  function adminCapabilitiesValid(value, nullable) {
+    return value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).sort().join("\n") === adminCapabilities.slice().sort().join("\n") && adminCapabilities.every(function (key) { return nullable ? value[key] === null || typeof value[key] === "boolean" : typeof value[key] === "boolean"; });
+  }
+  function adminLimitsValid(value, nullable) {
+    return value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).sort().join("\n") === adminLimits.slice().sort().join("\n") && adminLimits.every(function (key) { return nullable ? value[key] === null || Number.isSafeInteger(value[key]) && value[key] >= 0 : Number.isSafeInteger(value[key]) && value[key] >= 0; });
+  }
+  function validAdminGroup(input, replacement) {
+    const keys = replacement ? ["expected_policy_version", "name", "status", "capabilities", "numeric_limits"] : ["name", "status", "capabilities", "numeric_limits"];
+    return input && typeof input === "object" && !Array.isArray(input) && Object.keys(input).sort().join("\n") === keys.sort().join("\n") && typeof input.name === "string" && input.name.length > 0 && input.name.length <= 255 && input.name.trim() === input.name && !/\p{Cc}/u.test(input.name) && (input.status === "active" || input.status === "disabled") && (!replacement || adminID(input.expected_policy_version)) && adminCapabilitiesValid(input.capabilities, false) && adminLimitsValid(input.numeric_limits, false);
+  }
+  function validAdminUser(input) {
+    return input && typeof input === "object" && !Array.isArray(input) && Object.keys(input).sort().join("\n") === "group_id\npassword\nusername" && typeof input.username === "string" && input.username.length > 0 && input.username.length <= 191 && input.username.trim() === input.username && !/\p{Cc}/u.test(input.username) && typeof input.password === "string" && input.password.length > 0 && adminID(input.group_id);
+  }
+  function validAdminOverride(input) {
+    return input && typeof input === "object" && !Array.isArray(input) && Object.keys(input).sort().join("\n") === "capabilities\nexpected_policy_version\nnumeric_limits" && adminID(input.expected_policy_version) && adminCapabilitiesValid(input.capabilities, true) && adminLimitsValid(input.numeric_limits, true);
+  }
+  window.gfsAdminAPI = Object.freeze({
+    stats: function () { return adminJSON("/api/v1/admin/stats"); },
+    getIndexing: function () { return adminJSON("/api/v1/settings/indexing"); },
+    setIndexing: function (enabled, expectedVersion) { return typeof enabled === "boolean" && adminID(expectedVersion) ? adminMutation("/api/v1/settings/indexing", "PUT", { enabled: enabled, expected_version: expectedVersion }, 200) : Promise.reject(new APIError(400, "invalid_request", "invalid indexing request", null)); },
+    listAdminResources: function (beforeID) { if (!adminCursor(beforeID)) return Promise.reject(new Error("invalid admin resource cursor")); return adminJSON("/api/v1/admin/resources" + adminPageQuery(beforeID)); },
+    getAdminResource: function (resourceID) { return adminID(resourceID) ? adminJSON("/api/v1/admin/resources/" + resourceID) : Promise.reject(new Error("invalid resource ID")); },
+    publishResource: function (resourceID) { return adminID(resourceID) ? adminMutation("/api/v1/admin/resources/" + resourceID + "/publication", "POST", undefined, 201) : Promise.reject(new Error("invalid resource ID")); },
+    mutatePublication: function (publicationID, action, reason) {
+      if (!adminID(publicationID) || !["hide", "unhide", "rotate", "revoke"].includes(action) || action === "revoke" && (typeof reason !== "string" || !reason || [...reason].length > 1024 || reason.trim() !== reason || /\p{Cc}/u.test(reason))) return Promise.reject(new APIError(400, "invalid_request", "invalid publication request", null));
+      return adminMutation("/api/v1/admin/publications/" + publicationID + "/" + action, "POST", action === "revoke" ? { reason: reason } : undefined, 200);
+    },
+    clearPublicationBlock: function (resourceID, publish) { return adminID(resourceID) && typeof publish === "boolean" ? adminMutation("/api/v1/admin/resources/" + resourceID + "/publication-block/clear", "POST", { publish: publish }, 200) : Promise.reject(new APIError(400, "invalid_request", "invalid publication block request", null)); },
+    getGroup: function (groupID) { return adminID(groupID) ? adminJSON("/api/v1/groups/" + groupID) : Promise.reject(new APIError(400, "invalid_request", "invalid group ID", null)); },
+    listGroups: function (beforeID) {
+      if (!adminCursor(beforeID)) return Promise.reject(new Error("invalid group cursor"));
+      const query = new URLSearchParams({ limit: "20" });
+      if (beforeID !== null) query.set("before_id", String(beforeID));
+      return adminJSON("/api/v1/groups?" + query.toString());
+    },
+    createGroup: function (input) { return validAdminGroup(input, false) ? adminMutation("/api/v1/groups", "POST", input, 201) : Promise.reject(new APIError(400, "invalid_request", "invalid group request", null)); },
+    replaceGroup: function (groupID, input) { return adminID(groupID) && validAdminGroup(input, true) ? adminMutation("/api/v1/groups/" + groupID, "PUT", input, 200) : Promise.reject(new APIError(400, "invalid_request", "invalid group request", null)); },
+    deleteGroup: function (groupID) { return adminID(groupID) ? adminMutation("/api/v1/groups/" + groupID, "DELETE", undefined, 200) : Promise.reject(new Error("invalid group ID")); },
+    listUsers: function (beforeID) {
+      if (!adminCursor(beforeID)) return Promise.reject(new Error("invalid user cursor"));
+      const query = new URLSearchParams({ limit: "20" });
+      if (beforeID !== null) query.set("before_id", String(beforeID));
+      return adminJSON("/api/v1/users?" + query.toString());
+    },
+    createUser: function (input) { return validAdminUser(input) ? adminMutation("/api/v1/users", "POST", input, 201) : Promise.reject(new APIError(400, "invalid_request", "invalid user request", null)); },
+    setUserStatus: function (userID, status) { return adminID(userID) && (status === "active" || status === "disabled") ? adminMutation("/api/v1/users/" + userID + "/status", "PUT", { status: status }, 200) : Promise.reject(new Error("invalid user status")); },
+    setUserGroup: function (userID, groupID) { return adminID(userID) && adminID(groupID) ? adminMutation("/api/v1/users/" + userID + "/group", "PUT", { group_id: groupID }, 200) : Promise.reject(new Error("invalid user group")); },
+    getOverride: function (userID) { return adminID(userID) ? adminJSON("/api/v1/users/" + userID + "/policy-override") : Promise.reject(new Error("invalid user ID")); },
+    replaceOverride: function (userID, input) { return adminID(userID) && validAdminOverride(input) ? adminMutation("/api/v1/users/" + userID + "/policy-override", "PUT", input, 200) : Promise.reject(new Error("invalid override request")); },
+    clearOverride: function (userID) { return adminID(userID) ? adminMutation("/api/v1/users/" + userID + "/policy-override", "DELETE", undefined, 200) : Promise.reject(new Error("invalid user ID")); }
+  });
+  function updateLogoutButton() {
+    elements.logoutButton.disabled = state.loggingOut || state.tokenBusy || state.uploadBusy || state.recycleBusy || state.libraryBusy || state.resourceBusy || state.adminBusy;
+  }
+  window.addEventListener("gfs:token-busy", function (event) {
+    state.tokenBusy = Boolean(event.detail && event.detail.busy);
+    updateLogoutButton();
+  });
+  window.addEventListener("gfs:upload-busy", function (event) {
+    state.uploadBusy = Boolean(event.detail && event.detail.busy);
+    updateLogoutButton();
+  });
+  window.addEventListener("gfs:recycle-busy", function (event) {
+    state.recycleBusy = Boolean(event.detail && event.detail.busy);
+    updateLogoutButton();
+  });
+  window.addEventListener("gfs:library-busy", function (event) {
+    state.libraryBusy = Boolean(event.detail && event.detail.busy);
+    updateLogoutButton();
+  });
+  window.addEventListener("gfs:admin-busy", function (event) {
+    state.adminBusy = Boolean(event.detail && event.detail.busy);
+    updateLogoutButton();
+  });
+
+  function multipartFile(file) {
+    const nameBytes = new TextEncoder().encode(file.name);
+    if (!file.name || nameBytes.length > 1024 || file.name.trim() !== file.name || /[\\/\u0000-\u001f\u007f-\u009f]/.test(file.name) || !Number.isSafeInteger(file.size) || file.size < 0) {
+      throw new APIError(400, "invalid_request", "file is not valid", null);
+    }
+    const random = crypto.getRandomValues(new Uint8Array(18));
+    const boundary = "----gfs-" + Array.from(random, function (value) { return value.toString(16).padStart(2, "0"); }).join("");
+    const token = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+    const mime = new RegExp("^" + token + "/" + token + "$").test(file.type) ? file.type : "application/octet-stream";
+    const filename = file.name.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+    return {
+      contentType: "multipart/form-data; boundary=" + boundary,
+      body: new Blob([
+        "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + filename + "\"\r\nContent-Type: " + mime + "\r\n\r\n",
+        file,
+        "\r\n--" + boundary + "--\r\n"
+      ])
+    };
+  }
+
+  function utf8Header(value) {
+    return Array.from(new TextEncoder().encode(value), function (byte) { return String.fromCharCode(byte); }).join("");
+  }
+
+  function validUploadMetadata(metadata) {
+    return metadata && Number.isSafeInteger(metadata.folderID) && metadata.folderID > 0 && typeof metadata.title === "string" && [...metadata.title].length <= 255 && !/\p{Cc}/u.test(metadata.title) &&
+      typeof metadata.description === "string" && [...metadata.description].length <= 4096 && !/\p{Cc}/u.test(metadata.description) && Array.isArray(metadata.tagIDs) && metadata.tagIDs.length <= 100 &&
+      metadata.tagIDs.every(function (id, index) { return Number.isSafeInteger(id) && id > 0 && (index === 0 || id > metadata.tagIDs[index - 1]); });
+  }
+
+  window.gfsUploadAPI = Object.freeze({
+    upload: function (file, metadata, onProgress, kind) {
+      if (state.loggingOut || !state.authenticated) {
+        throw new Error("session is ending");
+      }
+      if (!(file instanceof File) || !validUploadMetadata(metadata) || typeof onProgress !== "function" || kind !== undefined && kind !== "text") {
+        throw new Error("invalid upload request");
+      }
+      const csrf = cookieValue(csrfCookieName);
+      if (!csrf) {
+        throw new LocalizedError("error.csrfMissing");
+      }
+      const multipart = multipartFile(file);
+      const request = new XMLHttpRequest();
+      const sessionEpoch = state.sessionEpoch;
+      const promise = new Promise(function (resolve, reject) {
+        request.open("POST", kind === "text" ? "/api/v1/uploads/text" : "/api/v1/uploads/files");
+        request.withCredentials = true;
+        request.setRequestHeader("Accept", "application/json");
+        request.setRequestHeader("Content-Type", multipart.contentType);
+        request.setRequestHeader("X-CSRF-Token", csrf);
+        request.setRequestHeader("X-File-Size", String(file.size));
+        request.setRequestHeader("X-Folder-ID", String(metadata.folderID));
+        request.setRequestHeader("X-Resource-Title", utf8Header(metadata.title));
+        request.setRequestHeader("X-Resource-Description", utf8Header(metadata.description));
+        if (metadata.tagIDs.length) request.setRequestHeader("X-Tag-IDs", metadata.tagIDs.join(","));
+        request.upload.addEventListener("progress", function (event) {
+          onProgress(event.loaded, event.total, event.lengthComputable);
+        });
+        request.addEventListener("load", function () {
+          if (!state.authenticated || state.loggingOut || sessionEpoch !== state.sessionEpoch) {
+            reject(new Error("stale upload response"));
+            return;
+          }
+          let payload = null;
+          if (request.responseText) {
+            try {
+              payload = JSON.parse(request.responseText);
+            } catch (_error) {
+              payload = null;
+            }
+          }
+          const mediaType = (request.getResponseHeader("Content-Type") || "").split(";", 1)[0].trim().toLowerCase();
+          if (request.status === 201 && request.responseText && mediaType === "application/json" && payload !== null) {
+            resolve(payload);
+            return;
+          }
+          if (request.status >= 200 && request.status < 300) {
+            reject(new APIError(request.status, "response_contract_mismatch", "response did not match the API contract", payload));
+            return;
+          }
+          if (mediaType !== "application/json" || !validErrorPayload(payload, request.status, uploadErrors)) {
+            reject(new APIError(request.status, "response_contract_mismatch", "response did not match the API contract", payload));
+            return;
+          }
+          const error = new APIError(request.status, responseErrorCode(payload), responseErrorMessage(payload, request.status), payload);
+          if (request.status === 401 && state.authenticated && sessionEpoch === state.sessionEpoch) {
+            showLogin("", "error", "login.sessionEnded");
+          }
+          reject(error);
+        });
+        request.addEventListener("error", function () { reject(new Error("upload transport failed")); });
+        request.addEventListener("abort", function () { reject(new DOMException("Upload aborted", "AbortError")); });
+        request.send(multipart.body);
+      });
+      return Object.freeze({ promise: promise, abort: function () { request.abort(); } });
+    },
+    uploadImage: function (file, metadata, publish, onProgress) {
+      if (state.loggingOut || !state.authenticated || !(file instanceof File) || !validUploadMetadata(metadata) || typeof publish !== "boolean" || typeof onProgress !== "function") throw new Error("invalid image upload request");
+      const csrf = cookieValue(csrfCookieName);
+      if (!csrf) throw new LocalizedError("error.csrfMissing");
+      const multipart = multipartFile(file), request = new XMLHttpRequest(), sessionEpoch = state.sessionEpoch;
+      const promise = new Promise(function (resolve, reject) {
+        request.open("POST", "/api/v1/uploads/images/session" + (publish ? "?publish=true" : "")); request.withCredentials = true;
+        request.setRequestHeader("Accept", "application/json"); request.setRequestHeader("Content-Type", multipart.contentType); request.setRequestHeader("X-CSRF-Token", csrf);
+        request.setRequestHeader("X-File-Size", String(file.size)); request.setRequestHeader("X-Folder-ID", String(metadata.folderID)); request.setRequestHeader("X-Resource-Title", utf8Header(metadata.title)); request.setRequestHeader("X-Resource-Description", utf8Header(metadata.description));
+        if (metadata.tagIDs.length) request.setRequestHeader("X-Tag-IDs", metadata.tagIDs.join(","));
+        request.upload.addEventListener("progress", function (event) { onProgress(event.loaded, event.total, event.lengthComputable); });
+        request.addEventListener("load", function () {
+          if (!state.authenticated || state.loggingOut || sessionEpoch !== state.sessionEpoch) { reject(new Error("stale image upload response")); return; }
+          let payload = null; if (request.responseText) try { payload = JSON.parse(request.responseText); } catch (_error) { payload = null; }
+          const mediaType = (request.getResponseHeader("Content-Type") || "").split(";", 1)[0].trim().toLowerCase();
+          if (request.status === 201 && mediaType === "application/json" && payload !== null) { resolve(payload); return; }
+          if (mediaType !== "application/json" || !validErrorPayload(payload, request.status, uploadErrors)) { reject(new APIError(request.status, "response_contract_mismatch", "response did not match the API contract", payload)); return; }
+          reject(new APIError(request.status, responseErrorCode(payload), responseErrorMessage(payload, request.status), payload));
+        });
+        request.addEventListener("error", function () { reject(new Error("image upload transport failed")); }); request.addEventListener("abort", function () { reject(new DOMException("Upload aborted", "AbortError")); }); request.send(multipart.body);
+      });
+      return Object.freeze({ promise: promise, abort: function () { request.abort(); } });
+    },
+    refreshResources: async function () {
+      if (state.loggingOut || !state.authenticated) {
+        throw new Error("session is ending");
+      }
+      if (state.resourceBusy) {
+        await new Promise(function (resolve) { window.addEventListener("gfs:resource-idle", resolve, { once: true }); });
+      }
+      if (state.loggingOut || !state.authenticated) throw new Error("session is ending");
+      return new Promise(function (resolve, reject) {
+        window.dispatchEvent(new CustomEvent("gfs:library-refresh", { detail: { resolve: resolve, reject: reject } }));
+      });
+    },
+    recheck: function (resourceID) {
+      if (!Number.isSafeInteger(resourceID) || resourceID <= 0 || state.loggingOut || !state.authenticated) {
+        return Promise.reject(new Error("invalid reconciliation request"));
+      }
+      return authenticatedAPIRequest("/api/v1/resources/" + resourceID, { expectedStatus: 200, jsonResponse: true, errorContract: readErrors });
+    }
+  });
+
+  function validID(value) {
+    return Number.isSafeInteger(value) && value > 0;
+  }
+
+  function validLibraryQuery(query) {
+    if (typeof query !== "string" || !query) return false;
+    const values = new URLSearchParams(query);
+    const names = [...values.keys()];
+    const folderID = Number(values.get("folder_id"));
+    const tag = values.get("tag_id");
+    const type = values.get("type");
+    const cursor = values.get("cursor");
+    const queryValue = values.get("q");
+    if (new Set(names).size !== names.length || names.some(function (name) { return !["state", "limit", "folder_id", "q", "tag_id", "type", "cursor"].includes(name); }) ||
+        values.get("state") !== "active" || values.get("limit") !== "20" || !validID(folderID) || tag !== null && !validID(Number(tag)) ||
+        type !== null && type !== "file" && type !== "text" && type !== "image" || cursor !== null && (!cursor || cursor.length > 4096) ||
+        queryValue !== null && (!queryValue || queryValue.trim() !== queryValue || [...queryValue].length > 255 || /\p{Cc}/u.test(queryValue))) return false;
+    return values.toString().replaceAll("+", "%20") === query;
+  }
+
+  function libraryJSON(path, options) {
+    return authenticatedAPIRequest(path, Object.assign({ expectedStatus: 200, jsonResponse: true, errorContract: readErrors }, options || {}));
+  }
+
+  function libraryMutation(path, method, body, expectedStatus, errorContract) {
+    if (!beginResourceMutation()) return Promise.reject(new APIError(0, "resource_mutation_busy", "resource mutation is busy", null));
+    const options = { method: method, expectedStatus: expectedStatus, jsonResponse: true, errorContract: errorContract };
+    if (body !== undefined) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(body);
+    }
+    return authenticatedAPIRequest(path, options).finally(function () { endResourceMutation(); });
+  }
+
+  const shareMutationErrors = Object.freeze({ 400: ["invalid_request"], 401: ["unauthenticated"], 403: ["permission_denied"], 404: ["not_found"], 429: ["rate_limited"], 500: ["internal_error"], 503: ["service_unavailable"] });
+
+  function validShareInput(input) {
+    return input && typeof input === "object" && !Array.isArray(input) && Object.keys(input).sort().join("\n") === "expires_at\nmax_downloads\ntarget_id\ntarget_type" &&
+      (input.target_type === "resource" || input.target_type === "folder") && validID(input.target_id) && typeof input.expires_at === "string" &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(input.expires_at) && !Number.isNaN(Date.parse(input.expires_at)) &&
+      (input.max_downloads === null || validID(input.max_downloads));
+  }
+
+  window.gfsShareAPI = Object.freeze({
+    policy: function () { return authenticatedAPIRequest("/api/v1/me/policy", { expectedStatus: 200, jsonResponse: true, errorContract: collectionErrors }); },
+    list: function (beforeID) {
+      if (!(beforeID === null || validID(beforeID))) return Promise.reject(new Error("invalid Share cursor"));
+      const query = new URLSearchParams({ limit: "20" });
+      if (beforeID !== null) query.set("before_id", String(beforeID));
+      return authenticatedAPIRequest("/api/v1/shares?" + query.toString(), { expectedStatus: 200, jsonResponse: true, errorContract: collectionErrors });
+    },
+    create: function (input) { return validShareInput(input) ? libraryMutation("/api/v1/shares", "POST", input, 201, shareMutationErrors) : Promise.reject(new Error("invalid Share request")); },
+    revoke: function (shareID) { return validID(shareID) ? libraryMutation("/api/v1/shares/" + shareID, "DELETE", undefined, 200, shareMutationErrors) : Promise.reject(new Error("invalid Share ID")); }
+  });
+
+  function openShareTarget(type, id, name) {
+    if ((type !== "resource" && type !== "folder") || !validID(id) || !(name === null || typeof name === "string" && name.length > 0)) throw new Error("invalid Share target");
+    window.dispatchEvent(new CustomEvent("gfs:share-open", { detail: Object.freeze({ targetType: type, targetID: id, name: name }) }));
+  }
+
+  window.gfsLibraryAPI = Object.freeze({
+    root: function () { return libraryJSON("/api/v1/folders/root", { errorContract: collectionErrors }); },
+    listFolders: function (parentID) { return validID(parentID) ? libraryJSON("/api/v1/folders?parent_id=" + parentID) : Promise.reject(new Error("invalid folder ID")); },
+    getFolder: function (folderID) { return validID(folderID) ? libraryJSON("/api/v1/folders/" + folderID) : Promise.reject(new Error("invalid folder ID")); },
+    createFolder: function (input) { return libraryMutation("/api/v1/folders", "POST", input, 201, createErrors); },
+    replaceFolder: function (folderID, input) { return validID(folderID) ? libraryMutation("/api/v1/folders/" + folderID, "PUT", input, 200, createErrors) : Promise.reject(new Error("invalid folder ID")); },
+    listResources: function (query) { return validLibraryQuery(query) ? libraryJSON("/api/v1/resources?" + query) : Promise.reject(new Error("invalid Resource query")); },
+    getResource: function (resourceID) { return validID(resourceID) ? libraryJSON("/api/v1/resources/" + resourceID) : Promise.reject(new Error("invalid Resource ID")); },
+    replaceResource: function (resourceID, input) { return validID(resourceID) ? libraryMutation("/api/v1/resources/" + resourceID, "PUT", input, 200, createErrors) : Promise.reject(new Error("invalid Resource ID")); },
+    patchResource: function (resourceID, input) {
+      const valid = input && typeof input === "object" && !Array.isArray(input) && (input.action === "move" ?
+        Object.keys(input).sort().join("\n") === "action\nfolder_id" && validID(input.folder_id) :
+        (input.action === "add_tags" || input.action === "remove_tags") && Object.keys(input).sort().join("\n") === "action\ntag_ids" &&
+        Array.isArray(input.tag_ids) && input.tag_ids.length > 0 && input.tag_ids.length <= 100 && input.tag_ids.every(function (id, i) { return validID(id) && (i === 0 || id > input.tag_ids[i - 1]); }));
+      return validID(resourceID) && valid ? libraryMutation("/api/v1/resources/" + resourceID, "PATCH", input, 200, createErrors) : Promise.reject(new Error("invalid Resource patch"));
+    },
+    getPublication: function (resourceID) { return validID(resourceID) ? libraryJSON("/api/v1/resources/" + resourceID + "/publication") : Promise.reject(new Error("invalid Resource ID")); },
+    publish: function (resourceID) { return validID(resourceID) ? libraryMutation("/api/v1/resources/" + resourceID + "/publication", "POST", undefined, 201, createErrors) : Promise.reject(new Error("invalid Resource ID")); },
+    unpublish: function (publicationID) { return validID(publicationID) ? libraryMutation("/api/v1/publications/" + publicationID + "/unpublish", "POST", undefined, 200, createErrors) : Promise.reject(new Error("invalid Publication ID")); },
+    republish: function (publicationID) { return validID(publicationID) ? libraryMutation("/api/v1/publications/" + publicationID + "/republish", "POST", undefined, 200, createErrors) : Promise.reject(new Error("invalid Publication ID")); },
+    rotatePublication: function (publicationID) { return validID(publicationID) ? libraryMutation("/api/v1/publications/" + publicationID + "/rotate", "POST", undefined, 200, createErrors) : Promise.reject(new Error("invalid Publication ID")); },
+    recycle: function (resourceID) {
+      if (!validID(resourceID)) return Promise.reject(new Error("invalid recycle request"));
+      if (!beginResourceMutation()) return Promise.reject(new APIError(0, "resource_mutation_busy", "resource mutation is busy", null));
+      return authenticatedAPIRequest("/api/v1/resources/" + resourceID, { method: "DELETE", expectedStatus: 204, emptyResponse: true, errorContract: createErrors }).finally(function () { endResourceMutation(); });
+    },
+    listTags: function () { return libraryJSON("/api/v1/tags", { errorContract: collectionErrors }); },
+    getTag: function (tagID) { return validID(tagID) ? libraryJSON("/api/v1/tags/" + tagID) : Promise.reject(new Error("invalid Tag ID")); },
+    createTag: function (input) { return libraryMutation("/api/v1/tags", "POST", input, 201, tagCreateErrors); },
+    replaceTag: function (tagID, input) { return validID(tagID) ? libraryMutation("/api/v1/tags/" + tagID, "PUT", input, 200, createErrors) : Promise.reject(new Error("invalid Tag ID")); },
+    deleteTag: function (tagID) { return validID(tagID) ? libraryMutation("/api/v1/tags/" + tagID, "DELETE", undefined, 200, tagDeleteErrors) : Promise.reject(new Error("invalid Tag ID")); },
+    downloadURL: function (resourceID) { if (!validID(resourceID)) throw new Error("invalid Resource ID"); return "/resources/" + resourceID + "/download"; },
+    openShares: function (resource) { if (!resource || !validID(resource.id) || resource.state !== "active") throw new Error("invalid Resource"); openShareTarget("resource", resource.id, resource.name); },
+    openFolderShares: function (folder) { if (!folder || !validID(folder.id)) throw new Error("invalid Folder"); openShareTarget("folder", folder.id, folder.name); }
+  });
+
+  async function recycleMutation(resourceID, action) {
+    if (!Number.isSafeInteger(resourceID) || resourceID <= 0 || state.loggingOut || !state.authenticated) {
+      throw new Error("invalid recycle request");
+    }
+    if (!beginResourceMutation()) {
+      throw new APIError(0, "resource_mutation_busy", "resource mutation is busy", null);
+    }
+    try {
+      return await authenticatedAPIRequest("/api/v1/resources/" + resourceID + "/" + action, {
+        method: "POST",
+        expectedStatus: action === "restore" ? 204 : 202,
+        emptyResponse: true,
+        errorContract: createErrors
+      });
+    } finally {
+      endResourceMutation();
+    }
+  }
+
+  window.gfsRecycleAPI = Object.freeze({
+    list: function (cursor) {
+      if (!(cursor === null || typeof cursor === "string" && cursor.length > 0 && cursor.length <= 4096) || state.loggingOut || !state.authenticated) {
+        return Promise.reject(new Error("invalid recycle cursor"));
+      }
+      const query = new URLSearchParams({ state: "recycled", limit: "20" });
+      if (cursor !== null) query.set("cursor", cursor);
+      return authenticatedAPIRequest("/api/v1/resources?" + query.toString(), { expectedStatus: 200, jsonResponse: true, errorContract: readErrors });
+    },
+    get: function (resourceID) {
+      if (!Number.isSafeInteger(resourceID) || resourceID <= 0 || state.loggingOut || !state.authenticated) {
+        return Promise.reject(new Error("invalid recycle resource ID"));
+      }
+      return authenticatedAPIRequest("/api/v1/resources/" + resourceID, { expectedStatus: 200, jsonResponse: true, errorContract: readErrors });
+    },
+    restore: function (resourceID) { return recycleMutation(resourceID, "restore"); },
+    purge: function (resourceID) { return recycleMutation(resourceID, "purge"); },
+    refreshActive: function (resource) {
+      if (!resource || !Number.isSafeInteger(resource.id) || resource.id <= 0 || resource.state !== "active") {
+        throw new Error("invalid active resource");
+      }
+      window.dispatchEvent(new CustomEvent("gfs:library-resource-restored", { detail: { resource: resource } }));
+      window.dispatchEvent(new Event("gfs:resources-changed"));
+    }
+  });
 
   function textValue(value, fallback) {
     if (value === undefined || value === null || value === "") {
@@ -669,9 +1013,7 @@
     } else if (payload && payload.session) {
       user = payload.session;
     }
-    if (!user || typeof user !== "object") {
-      return { username: translate("account.fallback") };
-    }
+    if (!user || typeof user !== "object" || typeof user.username !== "string" || !user.username || !["admin", "user"].includes(user.role)) throw new APIError(200, "response_contract_mismatch", "invalid authentication response", null);
     return {
       username: textValue(user.username || user.display_name || user.name, translate("account.fallback")),
       role: textValue(user.role, "")
@@ -705,29 +1047,6 @@
     clearHTTPListenerFields();
   }
 
-  function closeShareDialog() {
-    if (elements.shareDialog.open && typeof elements.shareDialog.close === "function") {
-      elements.shareDialog.close();
-    } else {
-      elements.shareDialog.removeAttribute("open");
-    }
-    clearTransientShare();
-    state.selectedResource = null;
-    state.shares = [];
-    state.shareBeforeID = "";
-    state.sharesHaveMore = false;
-  }
-
-  function clearTransientShare() {
-    state.oneTimeURL = "";
-    state.copyButtonState = "idle";
-    elements.oneTimeURL.textContent = "";
-    elements.oneTimeShare.hidden = true;
-    elements.copyShareButton.disabled = false;
-    elements.copyShareButton.textContent = translate("share.copyURL");
-    setStatus(elements.shareCreateStatus, "");
-  }
-
   function clearSetupFields() {
     elements.setupUsername.value = "";
     elements.setupPassword.value = "";
@@ -736,7 +1055,10 @@
   }
 
   function showSetup() {
+    state.sessionEpoch++;
     state.authenticated = false;
+    state.loggingOut = false;
+    window.dispatchEvent(new CustomEvent("gfs:session", { detail: { authenticated: false, public: false } }));
     elements.setupLoading.hidden = true;
     elements.loginView.hidden = true;
     elements.appView.hidden = true;
@@ -745,23 +1067,19 @@
   }
 
   function showLogin(message, tone, messageKey) {
+    state.sessionEpoch++;
     state.authenticated = false;
-    state.resources = [];
-    state.beforeID = "";
-    state.hasMore = false;
-    state.selectedFile = null;
+    state.loggingOut = false;
+    window.dispatchEvent(new CustomEvent("gfs:session", { detail: { authenticated: false, public: true } }));
     state.accountRole = "";
+    delete document.body.dataset.role;
     elements.setupLoading.hidden = true;
     elements.setupView.hidden = true;
     elements.appView.hidden = true;
     elements.loginView.hidden = false;
     elements.password.value = "";
-    elements.resourceList.replaceChildren();
-    resetSelectedFile();
+    setStatus(elements.workspaceStatus, "");
     hideHTTPListenerControl();
-    if (elements.shareDialog.open) {
-      closeShareDialog();
-    }
     if (messageKey) {
       setTranslatedStatus(elements.loginStatus, messageKey, null, tone || "error");
     } else if (message) {
@@ -772,14 +1090,18 @@
   }
 
   function showApp(user) {
+    state.sessionEpoch++;
     state.authenticated = true;
+    state.loggingOut = false;
     state.accountRole = user.role;
+    document.body.dataset.role = user.role;
     elements.accountName.textContent = user.username;
     elements.setupLoading.hidden = true;
     elements.setupView.hidden = true;
     elements.loginView.hidden = true;
     elements.appView.hidden = false;
     setStatus(elements.loginStatus, "");
+    window.dispatchEvent(new CustomEvent("gfs:session", { detail: { authenticated: true, public: false, role: user.role } }));
   }
 
   function reportError(error, node) {
@@ -906,7 +1228,7 @@
       setTranslatedStatus(elements.httpListenerStatus, "listener.checking");
     }
     try {
-      const payload = await api("/admin/listeners/http");
+      const payload = await authenticatedAPIRequest("/admin/listeners/http");
       renderHTTPListenerControl(normalizeHTTPListener(payload));
       if (!input.preserveStatus) {
         setTranslatedStatus(elements.httpListenerStatus, "listener.httpsOnly");
@@ -923,375 +1245,44 @@
     }
   }
 
-  function makeElement(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) {
-      node.className = className;
+  function beginResourceMutation() {
+    if (state.resourceBusy) {
+      return false;
     }
-    if (text !== undefined) {
-      node.textContent = text;
-    }
-    return node;
+    state.resourceBusy = true;
+    updateLogoutButton();
+    return true;
   }
 
-  function makeTranslatedElement(tag, className, key, values) {
-    const node = makeElement(tag, className);
-    setTranslatedText(node, key, values);
-    return node;
+  function endResourceMutation() {
+    state.resourceBusy = false;
+    updateLogoutButton();
+    window.dispatchEvent(new Event("gfs:resource-idle"));
   }
 
-  function resourceCollection(payload) {
-    if (Array.isArray(payload)) {
-      return payload;
-    }
-    if (payload && Array.isArray(payload.resources)) {
-      return payload.resources;
-    }
-    if (payload && Array.isArray(payload.items)) {
-      return payload.items;
-    }
-    if (payload && Array.isArray(payload.data)) {
-      return payload.data;
-    }
-    return [];
-  }
-
-  function normalizeResource(raw) {
-    if (!raw || typeof raw !== "object") {
-      return null;
-    }
-    const identifier = raw.id !== undefined ? raw.id : raw.resource_id;
-    if (identifier === undefined || identifier === null || String(identifier) === "") {
-      return null;
-    }
-    return {
-      id: String(identifier),
-      name: textValue(raw.original_filename || raw.filename || raw.name, ""),
-      size: raw.size !== undefined ? raw.size : raw.size_bytes,
-      contentType: textValue(raw.content_type || raw.mime_type, ""),
-      createdAt: raw.created_at || raw.created
-    };
-  }
-
-  function nextPageState(payload, resources) {
-    let next;
-    let hasMore;
-    if (payload && !Array.isArray(payload)) {
-      next = payload.next_before_id;
-      if (next === undefined && payload.pagination) {
-        next = payload.pagination.next_before_id;
-      }
-      hasMore = payload.has_more;
-      if (hasMore === undefined && payload.pagination) {
-        hasMore = payload.pagination.has_more;
-      }
-    }
-    if (next !== undefined && next !== null && String(next) !== "") {
-      return { beforeID: String(next), hasMore: hasMore !== false };
-    }
-    if (hasMore === false) {
-      return { beforeID: "", hasMore: false };
-    }
-    if ((hasMore === true || resources.length === pageSize) && resources.length) {
-      return { beforeID: resources[resources.length - 1].id, hasMore: true };
-    }
-    return { beforeID: "", hasMore: false };
-  }
-
-  function renderResources() {
-    const fragment = document.createDocumentFragment();
-    if (!state.resources.length) {
-      const emptyItem = makeElement("li");
-      emptyItem.appendChild(makeTranslatedElement("p", "empty-state", "resources.empty"));
-      fragment.appendChild(emptyItem);
-    } else {
-      for (const resource of state.resources) {
-        const item = makeElement("li", "resource-row");
-
-        const nameBlock = makeElement("div", "resource-name");
-        const resourceName = textValue(resource.name, translate("resources.untitled"));
-        nameBlock.appendChild(makeElement("strong", "", resourceName));
-        nameBlock.appendChild(makeElement("code", "resource-id", "ID / " + resource.id));
-
-        const metadata = makeElement("div", "resource-meta");
-        metadata.appendChild(makeElement("span", "", formatBytes(resource.size)));
-        metadata.appendChild(makeElement("span", "", textValue(resource.contentType, translate("resources.unknownType"))));
-        const createdAt = makeElement("span");
-        createdAt.dataset.resourceCreatedAt = resource.createdAt || "";
-        localizeResourceDate(createdAt);
-        metadata.appendChild(createdAt);
-
-        const actions = makeElement("div", "resource-actions");
-        const download = makeTranslatedElement("a", "button button-secondary", "resources.download");
-        download.href = "/resources/" + encodeURIComponent(resource.id) + "/download";
-        download.setAttribute("download", resource.name);
-
-        const shares = makeTranslatedElement("button", "button button-secondary", "resources.shares");
-        shares.type = "button";
-        shares.addEventListener("click", function () {
-          openShareDialog(resource);
-        });
-
-        const remove = makeTranslatedElement("button", "button button-danger", "resources.delete");
-        remove.type = "button";
-        remove.addEventListener("click", function () {
-          deleteResource(resource, remove);
-        });
-
-        actions.append(download, shares, remove);
-        item.append(nameBlock, metadata, actions);
-        fragment.appendChild(item);
-      }
-    }
-    elements.resourceList.replaceChildren(fragment);
-    elements.loadMoreButton.hidden = !state.hasMore;
-  }
-
-  async function loadResources(reset) {
-    const button = reset ? elements.refreshButton : elements.loadMoreButton;
-    button.disabled = true;
-    setTranslatedStatus(elements.resourceStatus, reset ? "resources.refreshing" : "resources.loadingOlder");
+  let setupUncertain = false;
+  async function recheckSetup() {
+    if (elements.setupRecheck.disabled) return;
+    elements.setupRecheck.disabled = true;
     try {
-      const params = new URLSearchParams();
-      if (!reset && state.beforeID) {
-        params.set("before_id", state.beforeID);
-      }
-      params.set("limit", String(pageSize));
-      const payload = await api("/resources?" + params.toString());
-      const resources = resourceCollection(payload).map(normalizeResource).filter(Boolean);
-      if (reset) {
-        state.resources = resources;
-      } else {
-        const existing = new Set(state.resources.map(function (resource) { return resource.id; }));
-        state.resources = state.resources.concat(resources.filter(function (resource) {
-          return !existing.has(resource.id);
-        }));
-      }
-      const pagination = nextPageState(payload, resources);
-      state.beforeID = pagination.beforeID;
-      state.hasMore = pagination.hasMore;
-      renderResources();
-      setTranslatedStatus(elements.resourceStatus, state.resources.length === 1 ? "resources.countOne" : "resources.countOther", { count: state.resources.length });
-    } catch (error) {
-      reportError(error, elements.resourceStatus);
-    } finally {
-      button.disabled = false;
-    }
+      const status = await api("/setup/status", { expectedStatus: 200, jsonResponse: true });
+      if (status && status.installed === true && typeof status.setup_available === "boolean") {
+        clearSetupFields(); elements.setupRecheck.hidden = true;
+        showLogin("", "success", "setup.complete"); elements.username.focus();
+      } else setTranslatedStatus(elements.setupStatus, "setup.uncertain", null, "error");
+    } catch { setTranslatedStatus(elements.setupStatus, "setup.uncertain", null, "error"); }
+    finally { elements.setupRecheck.disabled = false; }
   }
-
-  async function deleteResource(resource, button) {
-    const resourceName = textValue(resource.name, translate("resources.untitled"));
-    if (!window.confirm(translate("resources.deleteConfirm", { name: resourceName }))) {
-      return;
-    }
-    button.disabled = true;
-    setTranslatedStatus(elements.resourceStatus, "resources.deleting", { name: resourceName });
-    try {
-      await api("/resources/" + encodeURIComponent(resource.id), { method: "DELETE" });
-      state.resources = state.resources.filter(function (candidate) {
-        return candidate.id !== resource.id;
-      });
-      renderResources();
-      setTranslatedStatus(elements.resourceStatus, "resources.deleted", null, "success");
-    } catch (error) {
-      reportError(error, elements.resourceStatus);
-      button.disabled = false;
-    }
-  }
-
-  function resetSelectedFile() {
-    state.selectedFile = null;
-    elements.fileInput.value = "";
-    elements.fileSummary.textContent = translate("upload.noneSelected");
-  }
-
-  function selectFile(file) {
-    state.selectedFile = file || null;
-    if (!file) {
-      elements.fileSummary.textContent = translate("upload.noneSelected");
-      return;
-    }
-    elements.fileSummary.textContent = file.name + " / " + formatBytes(file.size);
-    setTranslatedStatus(elements.uploadStatus, "upload.ready");
-  }
-
-  function shareCollection(payload) {
-    if (Array.isArray(payload)) {
-      return payload;
-    }
-    if (payload && Array.isArray(payload.shares)) {
-      return payload.shares;
-    }
-    if (payload && Array.isArray(payload.items)) {
-      return payload.items;
-    }
-    return [];
-  }
-
-  function normalizeShare(raw) {
-    if (!raw || typeof raw !== "object") {
-      return null;
-    }
-    const identifier = raw.id !== undefined ? raw.id : raw.share_id;
-    if (identifier === undefined || identifier === null || String(identifier) === "") {
-      return null;
-    }
-    return {
-      id: String(identifier),
-      createdAt: raw.created_at || raw.created,
-      expiresAt: raw.expires_at || raw.expiry,
-      revoked: Boolean(raw.revoked_at || raw.revoked || raw.status === "revoked")
-    };
-  }
-
-  function renderShares() {
-    const fragment = document.createDocumentFragment();
-    if (!state.shares.length) {
-      const emptyItem = makeElement("li");
-      emptyItem.appendChild(makeTranslatedElement("p", "empty-state", "share.empty"));
-      fragment.appendChild(emptyItem);
-    } else {
-      for (const share of state.shares) {
-        const item = makeElement("li", "share-row");
-        item.appendChild(makeTranslatedElement("strong", "", "share.item", { id: share.id }));
-        const timeline = makeElement("span");
-        timeline.dataset.shareCreatedAt = share.createdAt || "";
-        timeline.dataset.shareExpiresAt = share.expiresAt || "";
-        localizeShareTimeline(timeline);
-        item.appendChild(timeline);
-
-        if (share.revoked) {
-          item.appendChild(makeTranslatedElement("span", "share-state revoked", "share.revoked"));
-        } else {
-          const revoke = makeTranslatedElement("button", "button button-danger", "share.revoke");
-          revoke.type = "button";
-          revoke.addEventListener("click", function () {
-            revokeShare(share, revoke);
-          });
-          item.appendChild(revoke);
-        }
-        fragment.appendChild(item);
-      }
-    }
-    elements.shareList.replaceChildren(fragment);
-    elements.loadMoreSharesButton.hidden = !state.sharesHaveMore;
-  }
-
-  async function loadShares(reset) {
-    const resource = state.selectedResource;
-    if (!resource) {
-      return;
-    }
-    const button = reset ? elements.refreshSharesButton : elements.loadMoreSharesButton;
-    button.disabled = true;
-    setTranslatedStatus(elements.shareListStatus, reset ? "share.loading" : "share.loadingOlder");
-    try {
-      const params = new URLSearchParams();
-      if (!reset && state.shareBeforeID) {
-        params.set("before_id", state.shareBeforeID);
-      }
-      params.set("limit", String(pageSize));
-      const payload = await api("/resources/" + encodeURIComponent(resource.id) + "/shares?" + params.toString());
-      if (!state.selectedResource || state.selectedResource.id !== resource.id) {
-        return;
-      }
-      const shares = shareCollection(payload).map(normalizeShare).filter(Boolean);
-      if (reset) {
-        state.shares = shares;
-      } else {
-        const existing = new Set(state.shares.map(function (share) { return share.id; }));
-        state.shares = state.shares.concat(shares.filter(function (share) {
-          return !existing.has(share.id);
-        }));
-      }
-      const pagination = nextPageState(payload, shares);
-      state.shareBeforeID = pagination.beforeID;
-      state.sharesHaveMore = pagination.hasMore;
-      renderShares();
-      setTranslatedStatus(elements.shareListStatus, state.shares.length === 1 ? "share.countOne" : "share.countOther", { count: state.shares.length });
-    } catch (error) {
-      reportError(error, elements.shareListStatus);
-    } finally {
-      button.disabled = false;
-    }
-  }
-
-  function localDateTimeMinimum() {
-    const date = new Date(Date.now() + 60000);
-    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-    return local.toISOString().slice(0, 16);
-  }
-
-  function openShareDialog(resource) {
-    state.selectedResource = resource;
-    clearTransientShare();
-    elements.shareDialogTitle.textContent = translate("share.title");
-    elements.shareResourceName.textContent = textValue(resource.name, translate("resources.untitled")) + " / " + resource.id;
-    elements.shareExpiry.value = "";
-    elements.shareExpiry.min = localDateTimeMinimum();
-    elements.shareList.replaceChildren();
-    state.shares = [];
-    state.shareBeforeID = "";
-    state.sharesHaveMore = false;
-    setStatus(elements.shareListStatus, "");
-    if (typeof elements.shareDialog.showModal === "function") {
-      elements.shareDialog.showModal();
-    } else {
-      elements.shareDialog.setAttribute("open", "");
-    }
-    loadShares(true);
-  }
-
-  function oneTimeURL(payload) {
-    if (!payload || typeof payload !== "object") {
-      return "";
-    }
-    const nested = payload.share && typeof payload.share === "object" ? payload.share : {};
-    return textValue(payload.url || payload.share_url || payload.one_time_url || nested.url || nested.share_url, "");
-  }
-
-  async function revokeShare(share, button) {
-    if (!window.confirm(translate("share.revokeConfirm", { id: share.id }))) {
-      return;
-    }
-    button.disabled = true;
-    setTranslatedStatus(elements.shareListStatus, "share.revoking");
-    try {
-      await api("/shares/" + encodeURIComponent(share.id), { method: "DELETE" });
-      setTranslatedStatus(elements.shareListStatus, "share.revokedSuccess", null, "success");
-      await loadShares(true);
-    } catch (error) {
-      reportError(error, elements.shareListStatus);
-      button.disabled = false;
-    }
-  }
-
-  async function copyText(value) {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(value);
-      return;
-    }
-    const proxy = document.createElement("textarea");
-    proxy.className = "clipboard-proxy";
-    proxy.value = value;
-    proxy.setAttribute("readonly", "");
-    document.body.appendChild(proxy);
-    proxy.select();
-    const copied = document.execCommand("copy");
-    proxy.remove();
-    if (!copied) {
-      throw new LocalizedError("error.clipboardDenied");
-    }
-  }
-
+  elements.setupRecheck.addEventListener("click", recheckSetup);
   elements.setupForm.addEventListener("submit", async function (event) {
     event.preventDefault();
+    if (elements.setupButton.disabled || setupUncertain) return;
     if (elements.setupPassword.value !== elements.setupPasswordConfirm.value) {
       setTranslatedStatus(elements.setupStatus, "setup.passwordMismatch", null, "error");
       elements.setupPasswordConfirm.focus();
       return;
     }
-    if (!/^[A-Za-z0-9_-]{43}$/.test(elements.setupToken.value)) {
+    if (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(elements.setupToken.value)) {
       setTranslatedStatus(elements.setupStatus, "setup.invalidToken", null, "error");
       elements.setupToken.focus();
       return;
@@ -1300,9 +1291,11 @@
     elements.setupButton.textContent = translate("setup.creatingButton");
     setTranslatedStatus(elements.setupStatus, "setup.initializing");
     try {
-      await api("/bootstrap", {
+      const payload = await api("/bootstrap", {
         method: "POST",
         csrf: false,
+        expectedStatus: 201,
+        jsonResponse: true,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           username: elements.setupUsername.value,
@@ -1310,6 +1303,7 @@
           bootstrap_secret: elements.setupToken.value
         })
       });
+      extractUser(payload);
       clearSetupFields();
       showLogin("", "success", "setup.complete");
       elements.username.focus();
@@ -1320,9 +1314,18 @@
         elements.username.focus();
       } else {
         reportError(error, elements.setupStatus);
+        if (!(error instanceof APIError) || error.status >= 500 || error.code === "response_contract_mismatch") {
+          setupUncertain = true;
+          elements.setupRecheck.hidden = false;
+          setTranslatedStatus(elements.setupStatus, "setup.uncertain", null, "error");
+          await recheckSetup();
+        }
       }
     } finally {
-      elements.setupButton.disabled = false;
+      elements.setupPassword.value = "";
+      elements.setupPasswordConfirm.value = "";
+      elements.setupToken.value = "";
+      elements.setupButton.disabled = setupUncertain;
       elements.setupButton.textContent = translate("setup.createButton");
     }
   });
@@ -1334,16 +1337,23 @@
       });
     }
   }
+  window.addEventListener("gfs:locale-request", function (event) {
+    applyLocale(event.detail && event.detail.locale);
+  });
 
   elements.loginForm.addEventListener("submit", async function (event) {
     event.preventDefault();
+    if (elements.loginButton.disabled) return;
     elements.loginButton.disabled = true;
     elements.loginButton.textContent = translate("login.signingInButton");
     setTranslatedStatus(elements.loginStatus, "login.starting");
     try {
-      await api("/auth/login/begin", { method: "POST", csrf: false });
+      const begin = await api("/auth/login/begin", { method: "POST", csrf: false, expectedStatus: 201, jsonResponse: true });
+      if (!begin || Object.keys(begin).sort().join(",") !== "csrf_token,expires_at" || typeof begin.csrf_token !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(begin.csrf_token) || begin.csrf_token !== cookieValue(csrfCookieName) || typeof begin.expires_at !== "string" || !Number.isFinite(Date.parse(begin.expires_at))) throw new APIError(201, "response_contract_mismatch", "invalid pre-authentication response", null);
       const payload = await api("/auth/login", {
         method: "POST",
+        expectedStatus: 200,
+        jsonResponse: true,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           username: elements.username.value,
@@ -1352,7 +1362,7 @@
       });
       elements.password.value = "";
       showApp(extractUser(payload));
-      await Promise.all([loadResources(true), loadHTTPListenerControl()]);
+      await loadHTTPListenerControl();
     } catch (error) {
       elements.password.value = "";
       reportError(error, elements.loginStatus);
@@ -1363,7 +1373,11 @@
   });
 
   elements.logoutButton.addEventListener("click", async function () {
-    elements.logoutButton.disabled = true;
+    if (state.tokenBusy || state.uploadBusy || state.recycleBusy || state.libraryBusy || state.resourceBusy) {
+      return;
+    }
+    state.loggingOut = true;
+    updateLogoutButton();
     try {
       await api("/auth/logout", { method: "POST" });
       showLogin("");
@@ -1372,72 +1386,12 @@
       if (error instanceof APIError && error.status === 401) {
         showLogin("", "error", "login.sessionEnded");
       } else {
-        reportError(error, elements.resourceStatus);
+        reportError(error, elements.workspaceStatus);
       }
     } finally {
-      elements.logoutButton.disabled = false;
+      state.loggingOut = false;
+      updateLogoutButton();
     }
-  });
-
-  elements.fileInput.addEventListener("change", function () {
-    selectFile(elements.fileInput.files && elements.fileInput.files[0]);
-  });
-
-  ["dragenter", "dragover"].forEach(function (name) {
-    elements.dropZone.addEventListener(name, function (event) {
-      event.preventDefault();
-      elements.dropZone.classList.add("drag-active");
-    });
-  });
-
-  ["dragleave", "drop"].forEach(function (name) {
-    elements.dropZone.addEventListener(name, function (event) {
-      event.preventDefault();
-      elements.dropZone.classList.remove("drag-active");
-    });
-  });
-
-  elements.dropZone.addEventListener("drop", function (event) {
-    const files = event.dataTransfer && event.dataTransfer.files;
-    selectFile(files && files[0]);
-  });
-
-  elements.uploadForm.addEventListener("submit", async function (event) {
-    event.preventDefault();
-    const file = state.selectedFile;
-    if (!file) {
-      setTranslatedStatus(elements.uploadStatus, "upload.chooseFirst", null, "error");
-      return;
-    }
-    elements.uploadButton.disabled = true;
-    elements.uploadButton.textContent = translate("upload.uploadingButton");
-    setTranslatedStatus(elements.uploadStatus, "upload.uploading", { name: file.name });
-    try {
-      const form = new FormData();
-      form.append("file", file, file.name);
-      const payload = await api("/intakes", {
-        method: "POST",
-        headers: { "X-File-Size": String(file.size) },
-        body: form
-      });
-      const resourceID = payload && (payload.resource_id || (payload.resource && payload.resource.id) || payload.id);
-      resetSelectedFile();
-      setTranslatedStatus(elements.uploadStatus, resourceID ? "upload.completeWithID" : "upload.complete", { id: resourceID }, "success");
-      await loadResources(true);
-    } catch (error) {
-      reportError(error, elements.uploadStatus);
-    } finally {
-      elements.uploadButton.disabled = false;
-      elements.uploadButton.textContent = translate("upload.button");
-    }
-  });
-
-  elements.refreshButton.addEventListener("click", function () {
-    loadResources(true);
-  });
-
-  elements.loadMoreButton.addEventListener("click", function () {
-    loadResources(false);
   });
 
   elements.httpListenerForm.addEventListener("submit", async function (event) {
@@ -1466,7 +1420,7 @@
     elements.httpListenerForm.setAttribute("aria-busy", "true");
     setTranslatedStatus(elements.httpListenerStatus, desiredState === "enabled" ? "listener.preparing" : "listener.draining");
     try {
-      const payload = await api("/admin/listeners/http", {
+      const payload = await authenticatedAPIRequest("/admin/listeners/http", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1495,90 +1449,16 @@
     }
   });
 
-  elements.closeShareButton.addEventListener("click", closeShareDialog);
-  elements.shareDialog.addEventListener("close", function () {
-    clearTransientShare();
-    state.selectedResource = null;
-  });
-
-  elements.refreshSharesButton.addEventListener("click", function () {
-    loadShares(true);
-  });
-
-  elements.loadMoreSharesButton.addEventListener("click", function () {
-    loadShares(false);
-  });
-
-  elements.shareForm.addEventListener("submit", async function (event) {
-    event.preventDefault();
-    const resource = state.selectedResource;
-    if (!resource) {
-      return;
-    }
-    const body = {};
-    if (elements.shareExpiry.value) {
-      const expiry = new Date(elements.shareExpiry.value);
-      if (Number.isNaN(expiry.getTime()) || expiry.getTime() <= Date.now()) {
-        setTranslatedStatus(elements.shareCreateStatus, "share.expiryInvalid", null, "error");
-        return;
-      }
-      body.expires_at = expiry.toISOString();
-    }
-
-    elements.createShareButton.disabled = true;
-    clearTransientShare();
-    setTranslatedStatus(elements.shareCreateStatus, "share.creating");
-    try {
-      const payload = await api("/resources/" + encodeURIComponent(resource.id) + "/shares", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
-      });
-      const url = oneTimeURL(payload);
-      elements.shareExpiry.value = "";
-      if (url) {
-        state.oneTimeURL = url;
-        elements.oneTimeURL.textContent = url;
-        elements.oneTimeShare.hidden = false;
-        setTranslatedStatus(elements.shareCreateStatus, "share.created", null, "success");
-      } else {
-        setTranslatedStatus(elements.shareCreateStatus, "share.missingURL", null, "error");
-      }
-      await loadShares(true);
-    } catch (error) {
-      reportError(error, elements.shareCreateStatus);
-    } finally {
-      elements.createShareButton.disabled = false;
-    }
-  });
-
-  elements.copyShareButton.addEventListener("click", async function () {
-    if (!state.oneTimeURL) {
-      return;
-    }
-    elements.copyShareButton.disabled = true;
-    state.copyButtonState = "copying";
-    elements.copyShareButton.textContent = translate("share.copyingButton");
-    try {
-      await copyText(state.oneTimeURL);
-      state.copyButtonState = "copied";
-      elements.copyShareButton.textContent = translate("share.copiedButton");
-      setTranslatedStatus(elements.shareCreateStatus, "share.copySuccess", null, "success");
-    } catch (error) {
-      state.copyButtonState = "idle";
-      elements.copyShareButton.textContent = translate("share.copyURL");
-      elements.copyShareButton.disabled = false;
-      reportError(error, elements.shareCreateStatus);
-      return;
-    }
-    window.setTimeout(function () {
-      state.copyButtonState = "idle";
-      elements.copyShareButton.textContent = translate("share.copyURL");
-      elements.copyShareButton.disabled = false;
-    }, 1400);
-  });
-
   async function initialize() {
+    if (/^\/s\/gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(location.pathname)) {
+      elements.setupLoading.hidden = true;
+      elements.skipLink.hidden = true;
+      return;
+    }
+    if (/^\/r\/[A-Za-z0-9_-]{43}$/.test(location.pathname)) {
+      elements.setupLoading.hidden = true;
+      return;
+    }
     try {
       const setup = await api("/setup/status");
       if (setup && setup.installed === false && setup.setup_available === true) {
@@ -1592,7 +1472,7 @@
       }
       const payload = await api("/auth/session");
       showApp(extractUser(payload));
-      await Promise.all([loadResources(true), loadHTTPListenerControl()]);
+      await loadHTTPListenerControl();
     } catch (error) {
       if (error instanceof APIError && error.status === 401) {
         showLogin("");
@@ -1604,4 +1484,4 @@
 
   applyLocale("zh-CN");
   initialize();
-}());
+}, { once: true });

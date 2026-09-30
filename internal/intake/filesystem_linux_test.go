@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,42 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestLinuxOpenVerifiedBlobReturnsSealedImmutableSnapshot(t *testing.T) {
+	store := newFakeStore()
+	service, root, _ := newTestService(t, store, goodCapacity(), Options{})
+	payload := []byte("immutable verified download payload")
+	result, err := service.Upload(context.Background(), textRequest("owner-1", "snapshot.txt", payload, bytes.NewReader(payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := service.OpenVerifiedBlob(context.Background(), descriptorForResult(store, result))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blob.Close()
+
+	mutated := bytes.Repeat([]byte("x"), len(payload))
+	path := filepath.Join(root, StagedDirectoryName, result.StorageKey)
+	if err := os.WriteFile(path, mutated, 0600); err != nil {
+		t.Fatalf("mutate authoritative staged inode: %v", err)
+	}
+	read, err := io.ReadAll(blob)
+	if err != nil || !bytes.Equal(read, payload) {
+		t.Fatalf("verified snapshot = %q, %v; want original %q", read, err, payload)
+	}
+
+	concrete, ok := blob.(*verifiedBlob)
+	if !ok || concrete.file == nil {
+		t.Fatal("verified blob did not retain a snapshot file")
+	}
+	if _, err := concrete.file.WriteAt([]byte("!"), 0); err == nil {
+		t.Fatal("sealed snapshot accepted a write")
+	}
+	if err := concrete.file.Truncate(0); err == nil {
+		t.Fatal("sealed snapshot accepted truncation")
+	}
+}
 
 func TestLinuxIntakeRejectsNonPrivateRootMode(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "intake")
@@ -207,8 +244,25 @@ func TestLinuxSameSizeContentMutationFailsVerification(t *testing.T) {
 	if err := os.WriteFile(path, mutated, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyPrivateFileContent(file, int64(len(original)), hex.EncodeToString(checksum[:])); !errors.Is(err, ErrVerification) {
+	if err := verifyPrivateFileContent(context.Background(), file, int64(len(original)), hex.EncodeToString(checksum[:])); !errors.Is(err, ErrVerification) {
 		t.Fatalf("verifyPrivateFileContent() error = %v; want ErrVerification", err)
+	}
+}
+
+func TestLinuxPrivateFileVerificationHonorsCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "staged")
+	if err := os.WriteFile(path, []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := verifyPrivateFileContent(ctx, file, 7, strings.Repeat("0", sha256.Size*2)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("verifyPrivateFileContent() error = %v; want context.Canceled", err)
 	}
 }
 
@@ -281,6 +335,29 @@ func TestLinuxCleanupReplacementDoesNotReleaseReservation(t *testing.T) {
 	got, readErr = os.ReadFile(movedPath)
 	if readErr != nil || string(got) != "partial" {
 		t.Fatalf("moved owned artifact = %q, %v; want preserved", got, readErr)
+	}
+}
+
+func TestLinuxArtifactIdentityHasStableGeneration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "artifact")
+	file, err := openExclusivePrivate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	before, err := capturePrivateFileIdentity(file)
+	if err != nil || before.values[2] == 0 {
+		t.Fatalf("initial identity = %#v, %v", before, err)
+	}
+	if err := bindPrivateArtifact(file, strings.Repeat("a", keyBytes*2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte("payload")); err != nil {
+		t.Fatal(err)
+	}
+	after, err := capturePrivateFileIdentity(file)
+	if err != nil || after != before {
+		t.Fatalf("identity after write = %#v, want %#v, err=%v", after, before, err)
 	}
 }
 

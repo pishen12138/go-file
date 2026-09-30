@@ -9,3 +9,4 @@ build
 deploy/secrets/
 deploy/mysql-tls/
 deploy/backups/
+web/node_modules/

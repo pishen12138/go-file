@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,45 +26,123 @@ import (
 )
 
 type fakeAuth struct {
-	installationStatus func(context.Context) (authn.InstallationStatus, error)
-	bootstrap          func(context.Context, authn.BootstrapNetworkRequest) (authn.User, error)
-	begin              func(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error)
-	login              func(context.Context, authn.LoginRequest) (authn.SessionCredentials, error)
-	recordDenial       func(context.Context, authn.AuthenticationDenialRequest) error
-	authSession        func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error)
-	verifyCSRF         func(context.Context, authn.Actor, string) error
-	logout             func(context.Context, authn.Actor, authn.AuditMetadata) error
-	authToken          func(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error)
-	createToken        func(context.Context, authn.Actor, authn.CreateTokenRequest) (authn.TokenCredentials, error)
-	revokeToken        func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
-	changePassword     func(context.Context, authn.Actor, authn.ChangePasswordRequest) (authn.SessionCredentials, error)
-	createUser         func(context.Context, authn.Actor, authn.CreateUserRequest) (authn.User, error)
-	resetPassword      func(context.Context, authn.Actor, authn.ResetUserPasswordRequest) error
-	revokeUser         func(context.Context, authn.Actor, authn.UserMutationRequest) error
-	setRole            func(context.Context, authn.Actor, authn.SetUserRoleRequest) (authn.SessionCredentials, error)
-	setStatus          func(context.Context, authn.Actor, authn.SetUserStatusRequest) (authn.SessionCredentials, error)
-	requireReset       func(context.Context, authn.Actor, authn.UserMutationRequest) error
-	invalidateAll      func(context.Context, authn.Actor, authn.AuditMetadata) (int64, error)
-	httpListenerState  func(context.Context, authn.Actor) (authn.HTTPListenerState, error)
-	setHTTPListener    func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error)
-	listResources      func(context.Context, authn.Actor, int64, int) (authn.ResourcePage, error)
-	getResource        func(context.Context, authn.Actor, int64) (authn.Resource, error)
-	deleteResource     func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
-	listShares         func(context.Context, authn.Actor, int64, int64, int) (authn.SharePage, error)
-	createShare        func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error)
-	revokeShare        func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
-	resolveShare       func(context.Context, string) (authn.Resource, error)
-	bootstrapCalls     int
-	statusCalls        int
-	denialCalls        int
-	beginCalls         int
-	loginCalls         int
-	sessionCalls       int
-	tokenCalls         int
-	beginBinding       func(authn.BrowserBinding)
-	sessionBinding     func(authn.BrowserBinding)
-	csrfBinding        func(authn.BrowserBinding)
+	installationStatus      func(context.Context) (authn.InstallationStatus, error)
+	reconcileTraffic        func(context.Context) error
+	bootstrap               func(context.Context, authn.BootstrapNetworkRequest) (authn.User, error)
+	begin                   func(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error)
+	login                   func(context.Context, authn.LoginRequest) (authn.SessionCredentials, error)
+	recordDenial            func(context.Context, authn.AuthenticationDenialRequest) error
+	authSession             func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error)
+	verifyCSRF              func(context.Context, authn.Actor, string) error
+	logout                  func(context.Context, authn.Actor, authn.AuditMetadata) error
+	authToken               func(context.Context, string, authn.AuditMetadata, ...authn.Scope) (authn.TokenPrincipal, error)
+	authTokenV2             func(context.Context, string, authn.AuditMetadata, ...authn.TokenScope) (authn.TokenV2Principal, error)
+	createToken             func(context.Context, authn.Actor, authn.CreateTokenRequest) (authn.TokenCredentials, error)
+	revokeToken             func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	changePassword          func(context.Context, authn.Actor, authn.ChangePasswordRequest) (authn.SessionCredentials, error)
+	createUser              func(context.Context, authn.Actor, authn.CreateUserRequest) (authn.User, error)
+	resetPassword           func(context.Context, authn.Actor, authn.ResetUserPasswordRequest) error
+	revokeUser              func(context.Context, authn.Actor, authn.UserMutationRequest) error
+	setRole                 func(context.Context, authn.Actor, authn.SetUserRoleRequest) (authn.SessionCredentials, error)
+	setStatus               func(context.Context, authn.Actor, authn.SetUserStatusRequest) (authn.SessionCredentials, error)
+	requireReset            func(context.Context, authn.Actor, authn.UserMutationRequest) error
+	invalidateAll           func(context.Context, authn.Actor, authn.AuditMetadata) (int64, error)
+	httpListenerState       func(context.Context, authn.Actor) (authn.HTTPListenerState, error)
+	setHTTPListener         func(context.Context, authn.Actor, authn.HTTPListenerControlRequest) (authn.HTTPListenerControlResult, error)
+	listResources           func(context.Context, authn.Actor, int64, int) (authn.ResourcePage, error)
+	getResource             func(context.Context, authn.Actor, int64) (authn.Resource, error)
+	admitResourceDownload   func(context.Context, authn.Actor, int64) (authn.ResourceDownloadDescriptor, error)
+	commitResourceDownload  func(context.Context, authn.Actor, authn.ResourceDownloadDescriptor) error
+	releaseTrafficDownload  func(context.Context, string) error
+	settleTrafficDownload   func(context.Context, string, string, int64) error
+	deleteResource          func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	restoreResource         func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	purgeResource           func(context.Context, authn.Actor, int64, authn.AuditMetadata) error
+	listSharesV2            func(context.Context, authn.Actor, authn.PageRequest) (authn.ShareV2Page, error)
+	createShareV2           func(context.Context, authn.Actor, authn.CreateShareV2Request) (authn.ShareV2Credentials, error)
+	revokeShareV2           func(context.Context, authn.Actor, authn.RevokeShareV2Request) (int64, error)
+	getShareV2Metadata      func(context.Context, string) (authn.ShareV2Metadata, error)
+	resolveShareV2Page      func(context.Context, string) error
+	listShareV2Entries      func(context.Context, string, authn.ShareV2EntriesQuery) (authn.ShareV2EntriesPage, error)
+	resolveShareV2Download  func(context.Context, string, int64) (authn.ShareV2DownloadDescriptor, error)
+	admitShareV2Download    func(context.Context, string, int64) (authn.ShareV2DownloadDescriptor, error)
+	resolveShareV2Thumbnail func(context.Context, string, int64) (authn.ShareV2ThumbnailDescriptor, error)
+	admitShareV2Thumbnail   func(context.Context, string, int64) (authn.ShareV2ThumbnailDescriptor, error)
+	commitShareV2Thumbnail  func(context.Context, string, authn.ShareV2ThumbnailDescriptor) (authn.ShareV2ThumbnailDescriptor, error)
+	releaseShareV2Download  func(context.Context, string) error
+	commitShareV2Download   func(context.Context, authn.ShareV2DownloadDescriptor) (authn.ShareV2DownloadDescriptor, error)
+	settleShareV2Download   func(context.Context, string, string, ...int64) error
+	listGroups              func(context.Context, authn.Actor, authn.PageRequest) (authn.GroupPage, error)
+	getGroup                func(context.Context, authn.Actor, int64) (authn.Group, error)
+	createGroup             func(context.Context, authn.Actor, authn.CreateGroupRequest) (authn.Group, error)
+	replaceGroup            func(context.Context, authn.Actor, authn.ReplaceGroupRequest) (authn.Group, error)
+	deleteGroup             func(context.Context, authn.Actor, authn.GroupMutationRequest) error
+	listUsers               func(context.Context, authn.Actor, authn.PageRequest) (authn.UserPage, error)
+	createUserInGroup       func(context.Context, authn.Actor, authn.CreateUserRequest) (authn.UserSummary, error)
+	setUserGroup            func(context.Context, authn.Actor, authn.SetUserGroupRequest) (authn.UserSummary, error)
+	getOverride             func(context.Context, authn.Actor, int64) (authn.UserPolicyOverride, error)
+	replaceOverride         func(context.Context, authn.Actor, authn.ReplaceUserPolicyOverrideRequest) (authn.UserPolicyOverride, error)
+	clearOverride           func(context.Context, authn.Actor, authn.ClearUserPolicyOverrideRequest) (authn.UserPolicyOverride, error)
+	resolvePolicy           func(context.Context, authn.Actor) (authn.EffectivePolicy, error)
+	authorizeCapability     func(context.Context, authn.Actor, authn.Capability) (authn.EffectivePolicy, error)
+	listTokensV2            func(context.Context, authn.Actor, authn.PageRequest) (authn.TokenV2Page, error)
+	createTokenV2           func(context.Context, authn.Actor, authn.CreateTokenV2Request) (authn.TokenV2Credentials, error)
+	revokeTokenV2           func(context.Context, authn.Actor, authn.RevokeTokenV2Request) error
+	getRootFolder           func(context.Context, authn.Actor) (authn.Folder, error)
+	listFolders             func(context.Context, authn.Actor, int64) (authn.FolderPage, error)
+	getFolder               func(context.Context, authn.Actor, int64) (authn.Folder, error)
+	createFolder            func(context.Context, authn.Actor, authn.CreateFolderRequest) (authn.Folder, error)
+	replaceFolder           func(context.Context, authn.Actor, authn.ReplaceFolderRequest) (authn.Folder, error)
+	listResourcesV2         func(context.Context, authn.Actor, authn.ResourceV2Query) (authn.ResourceV2Page, error)
+	getResourceV2           func(context.Context, authn.Actor, int64) (authn.ResourceV2, error)
+	getUploadedV2           func(context.Context, authn.Actor, int64) (authn.ResourceV2, error)
+	getUploadedImageV2      func(context.Context, authn.Actor, int64) (authn.ResourceV2, error)
+	getUploadedImagePublish func(context.Context, authn.Actor, int64) (authn.ResourcePublication, error)
+	replaceResourceV2       func(context.Context, authn.Actor, authn.ReplaceResourceV2Request) (authn.ResourceV2, error)
+	patchResourceV2         func(context.Context, authn.Actor, authn.PatchResourceV2Request) (authn.ResourceV2, error)
+	listTags                func(context.Context, authn.Actor) (authn.TagPage, error)
+	getTag                  func(context.Context, authn.Actor, int64) (authn.Tag, error)
+	createTag               func(context.Context, authn.Actor, authn.CreateTagRequest) (authn.Tag, error)
+	replaceTag              func(context.Context, authn.Actor, authn.ReplaceTagRequest) (authn.Tag, error)
+	deleteTag               func(context.Context, authn.Actor, authn.DeleteTagRequest) error
+	listPublications        func(context.Context, authn.PublicPublicationQuery) (authn.PublicPublicationPage, error)
+	getPublication          func(context.Context, string) (authn.PublicPublication, error)
+	resolvePublic           func(context.Context, string) (authn.PublicDownloadDescriptor, error)
+	admitPublic             func(context.Context, string, authn.PublicDownloadDescriptor) (authn.PublicDownloadDescriptor, error)
+	commitPublic            func(context.Context, string, authn.PublicDownloadDescriptor) (authn.PublicDownloadDescriptor, error)
+	getPublicationState     func(context.Context, authn.Actor, int64) (authn.ResourcePublication, error)
+	publishResource         func(context.Context, authn.Actor, authn.PublishResourceRequest) (authn.ResourcePublication, error)
+	unpublish               func(context.Context, authn.Actor, authn.UnpublishPublicationRequest) (authn.ResourcePublication, error)
+	republish               func(context.Context, authn.Actor, authn.RepublishPublicationRequest) (authn.ResourcePublication, error)
+	rotatePublication       func(context.Context, authn.Actor, authn.RotatePublicationRequest) (authn.ResourcePublication, error)
+	adminPublish            func(context.Context, authn.Actor, authn.AdminPublishResourceRequest) (authn.ResourcePublication, error)
+	adminHide               func(context.Context, authn.Actor, authn.AdminHidePublicationRequest) (authn.ResourcePublication, error)
+	adminUnhide             func(context.Context, authn.Actor, authn.AdminUnhidePublicationRequest) (authn.ResourcePublication, error)
+	adminRevoke             func(context.Context, authn.Actor, authn.AdminRevokePublicationRequest) (authn.ResourcePublication, error)
+	adminRotate             func(context.Context, authn.Actor, authn.AdminRotatePublicationRequest) (authn.ResourcePublication, error)
+	adminClearBlock         func(context.Context, authn.Actor, authn.AdminClearPublicationBlockRequest) (authn.ResourcePublication, error)
+	bootstrapCalls          int
+	statusCalls             int
+	denialCalls             int
+	beginCalls              int
+	loginCalls              int
+	sessionCalls            int
+	tokenCalls              int
+	beginBinding            func(authn.BrowserBinding)
+	sessionBinding          func(authn.BrowserBinding)
+	csrfBinding             func(authn.BrowserBinding)
 }
+
+func (f *fakeAuth) SiteIndexing(context.Context) (authn.SiteIndexingSetting, error) {
+	return authn.SiteIndexingSetting{Version: 1}, nil
+}
+func (f *fakeAuth) AdminSiteIndexing(context.Context, authn.Actor) (authn.SiteIndexingSetting, error) {
+	return authn.SiteIndexingSetting{}, authn.ErrInternal
+}
+func (f *fakeAuth) SetSiteIndexing(context.Context, authn.Actor, authn.SetSiteIndexingRequest) (authn.SiteIndexingSetting, error) {
+	return authn.SiteIndexingSetting{}, authn.ErrInternal
+}
+func (f *fakeAuth) IndexablePublicIDs(context.Context) ([]string, error) { return nil, nil }
 
 func (f *fakeAuth) InstallationStatus(ctx context.Context) (authn.InstallationStatus, error) {
 	f.statusCalls++
@@ -73,6 +150,13 @@ func (f *fakeAuth) InstallationStatus(ctx context.Context) (authn.InstallationSt
 		return f.installationStatus(ctx)
 	}
 	return authn.InstallationStatus{Installed: true}, nil
+}
+
+func (f *fakeAuth) ReconcileTraffic(ctx context.Context) error {
+	if f.reconcileTraffic != nil {
+		return f.reconcileTraffic(ctx)
+	}
+	return nil
 }
 
 func (f *fakeAuth) BootstrapNetwork(ctx context.Context, request authn.BootstrapNetworkRequest) (authn.User, error) {
@@ -147,6 +231,14 @@ func (f *fakeAuth) AuthenticateToken(ctx context.Context, raw string, metadata a
 		return f.authToken(ctx, raw, metadata, scopes...)
 	}
 	return authn.TokenPrincipal{}, authn.ErrUnauthenticated
+}
+
+func (f *fakeAuth) AuthenticateTokenV2(ctx context.Context, raw string, metadata authn.AuditMetadata, scopes ...authn.TokenScope) (authn.TokenV2Principal, error) {
+	f.tokenCalls++
+	if f.authTokenV2 != nil {
+		return f.authTokenV2(ctx, raw, metadata, scopes...)
+	}
+	return authn.TokenV2Principal{}, authn.ErrUnauthenticated
 }
 
 func (f *fakeAuth) CreateToken(ctx context.Context, actor authn.Actor, request authn.CreateTokenRequest) (authn.TokenCredentials, error) {
@@ -247,6 +339,39 @@ func (f *fakeAuth) GetResource(ctx context.Context, actor authn.Actor, resourceI
 	return authn.Resource{}, authn.ErrInternal
 }
 
+func (f *fakeAuth) AdmitResourceDownload(ctx context.Context, actor authn.Actor, resourceID int64) (authn.ResourceDownloadDescriptor, error) {
+	if f.admitResourceDownload != nil {
+		return f.admitResourceDownload(ctx, actor, resourceID)
+	}
+	resource, err := f.GetResource(ctx, actor, resourceID)
+	return authn.ResourceDownloadDescriptor{Resource: resource}, err
+}
+
+func (f *fakeAuth) CommitResourceDownload(ctx context.Context, actor authn.Actor, resource authn.ResourceDownloadDescriptor) error {
+	if f.commitResourceDownload != nil {
+		return f.commitResourceDownload(ctx, actor, resource)
+	}
+	return nil
+}
+
+func (f *fakeAuth) AdmitResourcePreview(ctx context.Context, actor authn.Actor, resourceID int64) (authn.ResourceDownloadDescriptor, error) {
+	return f.AdmitResourceDownload(ctx, actor, resourceID)
+}
+
+func (f *fakeAuth) ReleaseTrafficDownload(ctx context.Context, attemptID string) error {
+	if f.releaseTrafficDownload != nil {
+		return f.releaseTrafficDownload(ctx, attemptID)
+	}
+	return nil
+}
+
+func (f *fakeAuth) SettleTrafficDownload(ctx context.Context, attemptID, outcome string, actualBytes int64) error {
+	if f.settleTrafficDownload != nil {
+		return f.settleTrafficDownload(ctx, attemptID, outcome, actualBytes)
+	}
+	return nil
+}
+
 func (f *fakeAuth) DeleteResource(ctx context.Context, actor authn.Actor, resourceID int64, metadata authn.AuditMetadata) error {
 	if f.deleteResource != nil {
 		return f.deleteResource(ctx, actor, resourceID, metadata)
@@ -254,32 +379,467 @@ func (f *fakeAuth) DeleteResource(ctx context.Context, actor authn.Actor, resour
 	return authn.ErrInternal
 }
 
-func (f *fakeAuth) ListShares(ctx context.Context, actor authn.Actor, resourceID, beforeID int64, limit int) (authn.SharePage, error) {
-	if f.listShares != nil {
-		return f.listShares(ctx, actor, resourceID, beforeID, limit)
-	}
-	return authn.SharePage{}, authn.ErrInternal
-}
-
-func (f *fakeAuth) CreateShare(ctx context.Context, actor authn.Actor, resourceID int64, expiresAt *time.Time, metadata authn.AuditMetadata) (authn.ShareCredentials, error) {
-	if f.createShare != nil {
-		return f.createShare(ctx, actor, resourceID, expiresAt, metadata)
-	}
-	return authn.ShareCredentials{}, authn.ErrInternal
-}
-
-func (f *fakeAuth) RevokeShare(ctx context.Context, actor authn.Actor, shareID int64, metadata authn.AuditMetadata) error {
-	if f.revokeShare != nil {
-		return f.revokeShare(ctx, actor, shareID, metadata)
+func (f *fakeAuth) RestoreResource(ctx context.Context, actor authn.Actor, resourceID int64, metadata authn.AuditMetadata) error {
+	if f.restoreResource != nil {
+		return f.restoreResource(ctx, actor, resourceID, metadata)
 	}
 	return authn.ErrInternal
 }
 
-func (f *fakeAuth) ResolveShare(ctx context.Context, token string) (authn.Resource, error) {
-	if f.resolveShare != nil {
-		return f.resolveShare(ctx, token)
+func (f *fakeAuth) RequestPermanentDelete(ctx context.Context, actor authn.Actor, resourceID int64, metadata authn.AuditMetadata) error {
+	if f.purgeResource != nil {
+		return f.purgeResource(ctx, actor, resourceID, metadata)
 	}
-	return authn.Resource{}, authn.ErrNotFound
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) ListSharesV2(ctx context.Context, actor authn.Actor, page authn.PageRequest) (authn.ShareV2Page, error) {
+	if f.listSharesV2 != nil {
+		return f.listSharesV2(ctx, actor, page)
+	}
+	return authn.ShareV2Page{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) CreateShareV2(ctx context.Context, actor authn.Actor, request authn.CreateShareV2Request) (authn.ShareV2Credentials, error) {
+	if f.createShareV2 != nil {
+		return f.createShareV2(ctx, actor, request)
+	}
+	return authn.ShareV2Credentials{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) RevokeShareV2(ctx context.Context, actor authn.Actor, request authn.RevokeShareV2Request) (int64, error) {
+	if f.revokeShareV2 != nil {
+		return f.revokeShareV2(ctx, actor, request)
+	}
+	return 0, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetShareV2Metadata(ctx context.Context, token string) (authn.ShareV2Metadata, error) {
+	if f.getShareV2Metadata != nil {
+		return f.getShareV2Metadata(ctx, token)
+	}
+	return authn.ShareV2Metadata{}, authn.ErrNotFound
+}
+
+func (f *fakeAuth) ResolveShareV2Page(ctx context.Context, token string) error {
+	if f.resolveShareV2Page != nil {
+		return f.resolveShareV2Page(ctx, token)
+	}
+	return authn.ErrNotFound
+}
+
+func (f *fakeAuth) ListShareV2Entries(ctx context.Context, token string, query authn.ShareV2EntriesQuery) (authn.ShareV2EntriesPage, error) {
+	if f.listShareV2Entries != nil {
+		return f.listShareV2Entries(ctx, token, query)
+	}
+	return authn.ShareV2EntriesPage{}, authn.ErrNotFound
+}
+
+func (f *fakeAuth) ResolveShareV2Download(ctx context.Context, token string, resourceID int64) (authn.ShareV2DownloadDescriptor, error) {
+	if f.resolveShareV2Download != nil {
+		return f.resolveShareV2Download(ctx, token, resourceID)
+	}
+	return authn.ShareV2DownloadDescriptor{}, authn.ErrNotFound
+}
+
+func (f *fakeAuth) AdmitShareV2Download(ctx context.Context, token string, resourceID int64) (authn.ShareV2DownloadDescriptor, error) {
+	if f.admitShareV2Download != nil {
+		return f.admitShareV2Download(ctx, token, resourceID)
+	}
+	return authn.ShareV2DownloadDescriptor{}, authn.ErrNotFound
+}
+
+func (f *fakeAuth) ResolveShareV2Thumbnail(ctx context.Context, token string, resourceID int64) (authn.ShareV2ThumbnailDescriptor, error) {
+	if f.resolveShareV2Thumbnail != nil {
+		return f.resolveShareV2Thumbnail(ctx, token, resourceID)
+	}
+	return authn.ShareV2ThumbnailDescriptor{}, authn.ErrNotFound
+}
+
+func (f *fakeAuth) AdmitShareV2Thumbnail(ctx context.Context, token string, resourceID int64) (authn.ShareV2ThumbnailDescriptor, error) {
+	if f.admitShareV2Thumbnail != nil {
+		return f.admitShareV2Thumbnail(ctx, token, resourceID)
+	}
+	return authn.ShareV2ThumbnailDescriptor{}, authn.ErrNotFound
+}
+
+func (f *fakeAuth) CommitShareV2Thumbnail(ctx context.Context, token string, descriptor authn.ShareV2ThumbnailDescriptor) (authn.ShareV2ThumbnailDescriptor, error) {
+	if f.commitShareV2Thumbnail != nil {
+		return f.commitShareV2Thumbnail(ctx, token, descriptor)
+	}
+	return authn.ShareV2ThumbnailDescriptor{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ReleaseShareV2Download(ctx context.Context, attemptID string) error {
+	if f.releaseShareV2Download != nil {
+		return f.releaseShareV2Download(ctx, attemptID)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) CommitShareV2Download(ctx context.Context, descriptor authn.ShareV2DownloadDescriptor) (authn.ShareV2DownloadDescriptor, error) {
+	if f.commitShareV2Download != nil {
+		return f.commitShareV2Download(ctx, descriptor)
+	}
+	return authn.ShareV2DownloadDescriptor{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) SettleShareV2Download(ctx context.Context, attemptID, outcome string, actualBytes ...int64) error {
+	if f.settleShareV2Download != nil {
+		return f.settleShareV2Download(ctx, attemptID, outcome, actualBytes...)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) ListGroups(ctx context.Context, actor authn.Actor, page authn.PageRequest) (authn.GroupPage, error) {
+	if f.listGroups != nil {
+		return f.listGroups(ctx, actor, page)
+	}
+	return authn.GroupPage{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetGroup(ctx context.Context, actor authn.Actor, groupID int64) (authn.Group, error) {
+	if f.getGroup != nil {
+		return f.getGroup(ctx, actor, groupID)
+	}
+	return authn.Group{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) CreateGroup(ctx context.Context, actor authn.Actor, request authn.CreateGroupRequest) (authn.Group, error) {
+	if f.createGroup != nil {
+		return f.createGroup(ctx, actor, request)
+	}
+	return authn.Group{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ReplaceGroup(ctx context.Context, actor authn.Actor, request authn.ReplaceGroupRequest) (authn.Group, error) {
+	if f.replaceGroup != nil {
+		return f.replaceGroup(ctx, actor, request)
+	}
+	return authn.Group{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) DeleteGroup(ctx context.Context, actor authn.Actor, request authn.GroupMutationRequest) error {
+	if f.deleteGroup != nil {
+		return f.deleteGroup(ctx, actor, request)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) ListUsers(ctx context.Context, actor authn.Actor, page authn.PageRequest) (authn.UserPage, error) {
+	if f.listUsers != nil {
+		return f.listUsers(ctx, actor, page)
+	}
+	return authn.UserPage{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) CreateUserInGroup(ctx context.Context, actor authn.Actor, request authn.CreateUserRequest) (authn.UserSummary, error) {
+	if f.createUserInGroup != nil {
+		return f.createUserInGroup(ctx, actor, request)
+	}
+	return authn.UserSummary{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) SetUserGroup(ctx context.Context, actor authn.Actor, request authn.SetUserGroupRequest) (authn.UserSummary, error) {
+	if f.setUserGroup != nil {
+		return f.setUserGroup(ctx, actor, request)
+	}
+	return authn.UserSummary{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetUserPolicyOverride(ctx context.Context, actor authn.Actor, userID int64) (authn.UserPolicyOverride, error) {
+	if f.getOverride != nil {
+		return f.getOverride(ctx, actor, userID)
+	}
+	return authn.UserPolicyOverride{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ReplaceUserPolicyOverride(ctx context.Context, actor authn.Actor, request authn.ReplaceUserPolicyOverrideRequest) (authn.UserPolicyOverride, error) {
+	if f.replaceOverride != nil {
+		return f.replaceOverride(ctx, actor, request)
+	}
+	return authn.UserPolicyOverride{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ClearUserPolicyOverride(ctx context.Context, actor authn.Actor, request authn.ClearUserPolicyOverrideRequest) (authn.UserPolicyOverride, error) {
+	if f.clearOverride != nil {
+		return f.clearOverride(ctx, actor, request)
+	}
+	return authn.UserPolicyOverride{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ResolveEffectivePolicy(ctx context.Context, actor authn.Actor) (authn.EffectivePolicy, error) {
+	if f.resolvePolicy != nil {
+		return f.resolvePolicy(ctx, actor)
+	}
+	return authn.EffectivePolicy{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) AuthorizeCapability(ctx context.Context, actor authn.Actor, capability authn.Capability) (authn.EffectivePolicy, error) {
+	if f.authorizeCapability != nil {
+		return f.authorizeCapability(ctx, actor, capability)
+	}
+	return authn.EffectivePolicy{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ListTokensV2(ctx context.Context, actor authn.Actor, page authn.PageRequest) (authn.TokenV2Page, error) {
+	if f.listTokensV2 != nil {
+		return f.listTokensV2(ctx, actor, page)
+	}
+	return authn.TokenV2Page{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) CreateTokenV2(ctx context.Context, actor authn.Actor, request authn.CreateTokenV2Request) (authn.TokenV2Credentials, error) {
+	if f.createTokenV2 != nil {
+		return f.createTokenV2(ctx, actor, request)
+	}
+	return authn.TokenV2Credentials{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) RevokeTokenV2(ctx context.Context, actor authn.Actor, request authn.RevokeTokenV2Request) error {
+	if f.revokeTokenV2 != nil {
+		return f.revokeTokenV2(ctx, actor, request)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) GetRootFolder(ctx context.Context, actor authn.Actor) (authn.Folder, error) {
+	if f.getRootFolder != nil {
+		return f.getRootFolder(ctx, actor)
+	}
+	return authn.Folder{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ListFolders(ctx context.Context, actor authn.Actor, parentID int64) (authn.FolderPage, error) {
+	if f.listFolders != nil {
+		return f.listFolders(ctx, actor, parentID)
+	}
+	return authn.FolderPage{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetFolder(ctx context.Context, actor authn.Actor, id int64) (authn.Folder, error) {
+	if f.getFolder != nil {
+		return f.getFolder(ctx, actor, id)
+	}
+	return authn.Folder{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) CreateFolder(ctx context.Context, actor authn.Actor, request authn.CreateFolderRequest) (authn.Folder, error) {
+	if f.createFolder != nil {
+		return f.createFolder(ctx, actor, request)
+	}
+	return authn.Folder{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ReplaceFolder(ctx context.Context, actor authn.Actor, request authn.ReplaceFolderRequest) (authn.Folder, error) {
+	if f.replaceFolder != nil {
+		return f.replaceFolder(ctx, actor, request)
+	}
+	return authn.Folder{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ListResourcesV2(ctx context.Context, actor authn.Actor, query authn.ResourceV2Query) (authn.ResourceV2Page, error) {
+	if f.listResourcesV2 != nil {
+		return f.listResourcesV2(ctx, actor, query)
+	}
+	return authn.ResourceV2Page{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ListAdminResources(ctx context.Context, actor authn.Actor, query authn.PageRequest) (authn.AdminResourcePage, error) {
+	return authn.AdminResourcePage{}, authn.ErrPermissionDenied
+}
+
+func (f *fakeAuth) GetAdminResource(ctx context.Context, actor authn.Actor, id int64) (authn.AdminResource, error) {
+	return authn.AdminResource{}, authn.ErrPermissionDenied
+}
+
+func (f *fakeAuth) GetResourceV2(ctx context.Context, actor authn.Actor, id int64) (authn.ResourceV2, error) {
+	if f.getResourceV2 != nil {
+		return f.getResourceV2(ctx, actor, id)
+	}
+	return authn.ResourceV2{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetUploadedResourceV2(ctx context.Context, actor authn.Actor, id int64) (authn.ResourceV2, error) {
+	if f.getUploadedV2 != nil {
+		return f.getUploadedV2(ctx, actor, id)
+	}
+	return authn.ResourceV2{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetUploadedImageResourceV2(ctx context.Context, actor authn.Actor, id int64) (authn.ResourceV2, error) {
+	if f.getUploadedImageV2 != nil {
+		return f.getUploadedImageV2(ctx, actor, id)
+	}
+	return authn.ResourceV2{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetUploadedImagePublication(ctx context.Context, actor authn.Actor, id int64) (authn.ResourcePublication, error) {
+	if f.getUploadedImagePublish != nil {
+		return f.getUploadedImagePublish(ctx, actor, id)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ReplaceResourceV2(ctx context.Context, actor authn.Actor, request authn.ReplaceResourceV2Request) (authn.ResourceV2, error) {
+	if f.replaceResourceV2 != nil {
+		return f.replaceResourceV2(ctx, actor, request)
+	}
+	return authn.ResourceV2{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) PatchResourceV2(ctx context.Context, actor authn.Actor, request authn.PatchResourceV2Request) (authn.ResourceV2, error) {
+	if f.patchResourceV2 != nil {
+		return f.patchResourceV2(ctx, actor, request)
+	}
+	return authn.ResourceV2{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ListTags(ctx context.Context, actor authn.Actor) (authn.TagPage, error) {
+	if f.listTags != nil {
+		return f.listTags(ctx, actor)
+	}
+	return authn.TagPage{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetTag(ctx context.Context, actor authn.Actor, id int64) (authn.Tag, error) {
+	if f.getTag != nil {
+		return f.getTag(ctx, actor, id)
+	}
+	return authn.Tag{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) CreateTag(ctx context.Context, actor authn.Actor, request authn.CreateTagRequest) (authn.Tag, error) {
+	if f.createTag != nil {
+		return f.createTag(ctx, actor, request)
+	}
+	return authn.Tag{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) ReplaceTag(ctx context.Context, actor authn.Actor, request authn.ReplaceTagRequest) (authn.Tag, error) {
+	if f.replaceTag != nil {
+		return f.replaceTag(ctx, actor, request)
+	}
+	return authn.Tag{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) DeleteTag(ctx context.Context, actor authn.Actor, request authn.DeleteTagRequest) error {
+	if f.deleteTag != nil {
+		return f.deleteTag(ctx, actor, request)
+	}
+	return authn.ErrInternal
+}
+
+func (f *fakeAuth) ListPublications(ctx context.Context, query authn.PublicPublicationQuery) (authn.PublicPublicationPage, error) {
+	if f.listPublications != nil {
+		return f.listPublications(ctx, query)
+	}
+	return authn.PublicPublicationPage{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) GetPublicPublication(ctx context.Context, publicID string) (authn.PublicPublication, error) {
+	if f.getPublication != nil {
+		return f.getPublication(ctx, publicID)
+	}
+	return authn.PublicPublication{}, authn.ErrNotFound
+}
+
+func (f *fakeAuth) ResolvePublicDownload(ctx context.Context, publicID string) (authn.PublicDownloadDescriptor, error) {
+	if f.resolvePublic != nil {
+		return f.resolvePublic(ctx, publicID)
+	}
+	return authn.PublicDownloadDescriptor{}, authn.ErrNotFound
+}
+
+func (f *fakeAuth) AdmitPublicDownload(ctx context.Context, publicID string, expected authn.PublicDownloadDescriptor) (authn.PublicDownloadDescriptor, error) {
+	if f.admitPublic != nil {
+		return f.admitPublic(ctx, publicID, expected)
+	}
+	return expected, nil
+}
+
+func (f *fakeAuth) CommitPublicDownload(ctx context.Context, publicID string, expected authn.PublicDownloadDescriptor) (authn.PublicDownloadDescriptor, error) {
+	if f.commitPublic != nil {
+		return f.commitPublic(ctx, publicID, expected)
+	}
+	return authn.PublicDownloadDescriptor{}, authn.ErrNotFound
+}
+
+func (f *fakeAuth) GetResourcePublication(ctx context.Context, actor authn.Actor, resourceID int64) (authn.ResourcePublication, error) {
+	if f.getPublicationState != nil {
+		return f.getPublicationState(ctx, actor, resourceID)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) PublishResource(ctx context.Context, actor authn.Actor, request authn.PublishResourceRequest) (authn.ResourcePublication, error) {
+	if f.publishResource != nil {
+		return f.publishResource(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) UnpublishPublication(ctx context.Context, actor authn.Actor, request authn.UnpublishPublicationRequest) (authn.ResourcePublication, error) {
+	if f.unpublish != nil {
+		return f.unpublish(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) RepublishPublication(ctx context.Context, actor authn.Actor, request authn.RepublishPublicationRequest) (authn.ResourcePublication, error) {
+	if f.republish != nil {
+		return f.republish(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) RotatePublication(ctx context.Context, actor authn.Actor, request authn.RotatePublicationRequest) (authn.ResourcePublication, error) {
+	if f.rotatePublication != nil {
+		return f.rotatePublication(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) AdminPublishResource(ctx context.Context, actor authn.Actor, request authn.AdminPublishResourceRequest) (authn.ResourcePublication, error) {
+	if f.adminPublish != nil {
+		return f.adminPublish(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) AdminHidePublication(ctx context.Context, actor authn.Actor, request authn.AdminHidePublicationRequest) (authn.ResourcePublication, error) {
+	if f.adminHide != nil {
+		return f.adminHide(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) AdminUnhidePublication(ctx context.Context, actor authn.Actor, request authn.AdminUnhidePublicationRequest) (authn.ResourcePublication, error) {
+	if f.adminUnhide != nil {
+		return f.adminUnhide(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) AdminRevokePublication(ctx context.Context, actor authn.Actor, request authn.AdminRevokePublicationRequest) (authn.ResourcePublication, error) {
+	if f.adminRevoke != nil {
+		return f.adminRevoke(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) AdminRotatePublication(ctx context.Context, actor authn.Actor, request authn.AdminRotatePublicationRequest) (authn.ResourcePublication, error) {
+	if f.adminRotate != nil {
+		return f.adminRotate(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
+}
+
+func (f *fakeAuth) AdminClearPublicationBlock(ctx context.Context, actor authn.Actor, request authn.AdminClearPublicationBlockRequest) (authn.ResourcePublication, error) {
+	if f.adminClearBlock != nil {
+		return f.adminClearBlock(ctx, actor, request)
+	}
+	return authn.ResourcePublication{}, authn.ErrInternal
 }
 
 type fakeIntake struct {
@@ -510,8 +1070,13 @@ func TestRouteInventoryAndBoundary(t *testing.T) {
 		{http.MethodPut, "/users/1/reset-required"}, {http.MethodPost, "/users/1/credentials/revoke"},
 		{http.MethodPost, "/intakes"}, {http.MethodGet, "/resources"},
 		{http.MethodGet, "/resources/1"}, {http.MethodGet, "/resources/1/download"},
-		{http.MethodDelete, "/resources/1"}, {http.MethodGet, "/resources/1/shares"},
-		{http.MethodPost, "/resources/1/shares"}, {http.MethodDelete, "/shares/1"},
+		{http.MethodDelete, "/api/v1/resources/1"}, {http.MethodPost, "/api/v1/resources/1/restore"}, {http.MethodPost, "/api/v1/resources/1/purge"}, {http.MethodGet, "/api/v1/shares"},
+		{http.MethodPost, "/api/v1/shares"}, {http.MethodDelete, "/api/v1/shares/1"},
+	}
+	for _, path := range []string{"/s/" + p4Token, "/s/" + p4Token + "/metadata", "/s/" + p4Token + "/entries"} {
+		if methods := allowedMethods(path); len(methods) != 1 || methods[0] != http.MethodGet {
+			t.Errorf("anonymous Share route %s methods = %v", path, methods)
+		}
 	}
 	for _, route := range required {
 		result := serve(handler, request(route.method, route.path, nil))
@@ -1083,9 +1648,9 @@ func TestHTTPFullCookiesHeaderAndHTTPSIsolation(t *testing.T) {
 			return authn.ErrCSRF
 		}
 		return nil
-	}, createShare: func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error) {
+	}, createShareV2: func(_ context.Context, _ authn.Actor, request authn.CreateShareV2Request) (authn.ShareV2Credentials, error) {
 		createShareCalls++
-		return authn.ShareCredentials{Token: "gfs_v1_http_share", Metadata: authn.Share{ID: 9, ResourceID: 7}}, nil
+		return authn.ShareV2Credentials{Token: p4Token, Metadata: authn.ShareV2Management{ID: 9, TargetType: authn.ShareV2TargetResource, TargetID: request.TargetID}}, nil
 	}, recordDenial: func(_ context.Context, request authn.AuthenticationDenialRequest) error {
 		denialReason = request.Reason
 		return nil
@@ -1122,14 +1687,15 @@ func TestHTTPFullCookiesHeaderAndHTTPSIsolation(t *testing.T) {
 	if len(loginCookies) != 2 || loginCookies[0].Name != authn.InsecureHTTPSessionCookieName || loginCookies[0].Value != "http-session" || loginCookies[1].Name != insecureCSRFCookieName || loginCookies[1].Value != "http-session-csrf" {
 		t.Fatalf("HTTP login cookies = %#v", loginCookies)
 	}
-	createShare := httptest.NewRequest(http.MethodPost, "http://app.example/resources/7/shares", strings.NewReader(`{}`))
+	shareBody := `{"target_type":"resource","target_id":7,"expires_at":"2030-01-01T00:00:00Z","max_downloads":null}`
+	createShare := httptest.NewRequest(http.MethodPost, "http://app.example/api/v1/shares", strings.NewReader(shareBody))
 	createShare.RemoteAddr = "192.0.2.10:1234"
 	createShare.Header.Set("Content-Type", "application/json")
 	createShare.Header.Set("Origin", "http://app.example")
 	createShare.Header.Set("X-CSRF-Token", "http-session-csrf")
 	createShare.AddCookie(loginCookies[0])
 	createShare.AddCookie(loginCookies[1])
-	if created := serve(handler, createShare); created.Code != http.StatusCreated || !strings.Contains(created.Body.String(), `"share_url":"http://app.example/s/gfs_v1_http_share"`) {
+	if created := serve(handler, createShare); created.Code != http.StatusCreated || !strings.Contains(created.Body.String(), `"detail_url":"http://app.example/s/`+p4Token+`"`) {
 		t.Fatalf("HTTP state change = %d body=%s", created.Code, created.Body.String())
 	}
 	for _, test := range []struct {
@@ -1144,7 +1710,7 @@ func TestHTTPFullCookiesHeaderAndHTTPSIsolation(t *testing.T) {
 		{name: "cryptographically invalid", headers: []string{"invalid"}, csrfCookie: "invalid"},
 	} {
 		t.Run("HTTP CSRF "+test.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "http://app.example/resources/7/shares", strings.NewReader(`{}`))
+			r := httptest.NewRequest(http.MethodPost, "http://app.example/api/v1/shares", strings.NewReader(shareBody))
 			r.RemoteAddr = "192.0.2.10:1234"
 			r.Header.Set("Content-Type", "application/json")
 			r.Header.Set("Origin", "http://app.example")
@@ -1233,8 +1799,8 @@ func TestShareURLUsesVerifiedRequestAuthority(t *testing.T) {
 		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
 			return authn.SessionPrincipal{}, nil
 		},
-		createShare: func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error) {
-			return authn.ShareCredentials{Token: "gfs_v1_share", Metadata: authn.Share{ID: 9, ResourceID: 7}}, nil
+		createShareV2: func(_ context.Context, _ authn.Actor, request authn.CreateShareV2Request) (authn.ShareV2Credentials, error) {
+			return authn.ShareV2Credentials{Token: p4Token, Metadata: authn.ShareV2Management{ID: 9, TargetType: authn.ShareV2TargetResource, TargetID: request.TargetID}}, nil
 		},
 	}
 	options := validOptions(t, authentication, &fakeIntake{})
@@ -1243,7 +1809,7 @@ func TestShareURLUsesVerifiedRequestAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := request(http.MethodPost, "/resources/7/shares", strings.NewReader(`{}`))
+	r := request(http.MethodPost, "/api/v1/shares", strings.NewReader(`{"target_type":"resource","target_id":7,"expires_at":"2030-01-01T00:00:00Z","max_downloads":null}`))
 	r.Host = "second.example:8443"
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Cookie", authn.SessionCookieName+"=session")
@@ -1252,7 +1818,7 @@ func TestShareURLUsesVerifiedRequestAuthority(t *testing.T) {
 	r.Header.Set("Origin", "https://second.example:8443")
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
 	result := serve(handler, r)
-	if result.Code != http.StatusCreated || !strings.Contains(result.Body.String(), `"share_path":"/s/gfs_v1_share"`) || !strings.Contains(result.Body.String(), `"share_url":"https://second.example:8443/s/gfs_v1_share"`) {
+	if result.Code != http.StatusCreated || !strings.Contains(result.Body.String(), `"detail_url":"https://second.example:8443/s/`+p4Token+`"`) {
 		t.Fatalf("share response = %d %s", result.Code, result.Body.String())
 	}
 }
@@ -1268,12 +1834,6 @@ func TestUIReadinessAndResourceQueryPolicy(t *testing.T) {
 			}
 			return authn.ResourcePage{Resources: []authn.Resource{{ID: 8, OriginalFilename: "public.txt"}}}, nil
 		},
-		listShares: func(_ context.Context, _ authn.Actor, resourceID, beforeID int64, limit int) (authn.SharePage, error) {
-			if resourceID != 7 || beforeID != 9 || limit != 3 {
-				t.Fatalf("share page = resource %d before %d limit %d", resourceID, beforeID, limit)
-			}
-			return authn.SharePage{Shares: []authn.Share{{ID: 8, ResourceID: 7}}, HasMore: true, NextBeforeID: 8}, nil
-		},
 	}
 	options := validOptions(t, authentication, &fakeIntake{})
 	readyErr := error(nil)
@@ -1287,6 +1847,8 @@ func TestUIReadinessAndResourceQueryPolicy(t *testing.T) {
 		{path: "/", contentType: "text/html; charset=utf-8"},
 		{path: "/assets/app.css", contentType: "text/css; charset=utf-8"},
 		{path: "/assets/app.js", contentType: "text/javascript; charset=utf-8"},
+		{path: "/assets/vue.css", contentType: "text/css; charset=utf-8"},
+		{path: "/assets/vue.js", contentType: "text/javascript; charset=utf-8"},
 	} {
 		result := serve(handler, request(http.MethodGet, test.path, nil))
 		if result.Code != http.StatusOK || result.Header().Get("Content-Type") != test.contentType || result.Header().Get(httpsecurity.RequestIDHeader) == "" {
@@ -1325,32 +1887,19 @@ func TestUIReadinessAndResourceQueryPolicy(t *testing.T) {
 			t.Errorf("resource query %q = %d body=%s", query, result.Code, result.Body.String())
 		}
 	}
-
-	shares := request(http.MethodGet, "/resources/7/shares?before_id=9&limit=3", nil)
-	shares.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
-	if result := serve(handler, shares); result.Code != http.StatusOK || !strings.Contains(result.Body.String(), `"next_before_id":8`) || !strings.Contains(result.Body.String(), `"has_more":true`) {
-		t.Fatalf("valid Share query = %d %s", result.Code, result.Body.String())
-	}
-	for _, query := range []string{"?", "?before_id=", "?before_id=0", "?before_id=01", "?limit=0", "?limit=101", "?unknown=1", "?before_id=1%30"} {
-		r := request(http.MethodGet, "/resources/7/shares"+query, nil)
-		r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
-		if result := serve(handler, r); result.Code != http.StatusBadRequest {
-			t.Errorf("Share query %q = %d body=%s", query, result.Code, result.Body.String())
-		}
-	}
 }
 
 func TestCreateShareCapacityIsConflictWithoutCapabilityLeak(t *testing.T) {
-	const token = "gfs_v1_must-not-appear-in-capacity-response"
+	const token = p4Token
 	authentication := &fakeAuth{
 		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
 			return authn.SessionPrincipal{}, nil
 		},
-		createShare: func(context.Context, authn.Actor, int64, *time.Time, authn.AuditMetadata) (authn.ShareCredentials, error) {
-			return authn.ShareCredentials{Token: token}, authn.ErrShareCapacity
+		createShareV2: func(context.Context, authn.Actor, authn.CreateShareV2Request) (authn.ShareV2Credentials, error) {
+			return authn.ShareV2Credentials{Token: token}, authn.ErrShareCapacity
 		},
 	}
-	r := request(http.MethodPost, "/resources/7/shares", strings.NewReader(`{}`))
+	r := request(http.MethodPost, "/api/v1/shares", strings.NewReader(`{"target_type":"resource","target_id":7,"expires_at":"2030-01-01T00:00:00Z","max_downloads":null}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Cookie", authn.SessionCookieName+"=session")
 	r.Header.Set("X-CSRF-Token", "csrf")
@@ -1527,6 +2076,105 @@ func TestResourceDownloadStreamsWithSafeHeadersAndConcealsAccess(t *testing.T) {
 	assertErrorEnvelope(t, serve(handler, concealed), http.StatusNotFound, "not_found", "resource was not found")
 }
 
+func TestResourceDownloadTrafficAdmissionReleaseAndQuota(t *testing.T) {
+	resource := authn.ResourceDownloadDescriptor{
+		TrafficAttemptID: strings.Repeat("T", 43), BlobID: 7,
+		Resource: authn.Resource{ID: 7, OwnerID: 4, OriginalFilename: "traffic.bin", Size: 4,
+			SHA256: strings.Repeat("a", 64), StorageKey: strings.Repeat("b", 64), ArtifactID: strings.Repeat("c", 64), ArtifactIdentity: strings.Repeat("d", 48)},
+	}
+
+	t.Run("open failure releases prewrite", func(t *testing.T) {
+		openCalls, commitCalls, releaseCalls := 0, 0, 0
+		authentication := &fakeAuth{
+			authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+				return authn.SessionPrincipal{}, nil
+			},
+			getResource: func(context.Context, authn.Actor, int64) (authn.Resource, error) {
+				return resource.Resource, nil
+			},
+			admitResourceDownload: func(context.Context, authn.Actor, int64) (authn.ResourceDownloadDescriptor, error) {
+				return resource, nil
+			},
+			commitResourceDownload: func(context.Context, authn.Actor, authn.ResourceDownloadDescriptor) error {
+				commitCalls++
+				return nil
+			},
+			releaseTrafficDownload: func(_ context.Context, attemptID string) error {
+				releaseCalls++
+				if attemptID != resource.TrafficAttemptID {
+					t.Fatalf("released attempt = %q", attemptID)
+				}
+				return nil
+			},
+		}
+		uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
+			openCalls++
+			return nil, intake.ErrVerification
+		}}
+		r := request(http.MethodGet, "/resources/7/download", nil)
+		r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+		assertErrorEnvelope(t, serve(newHandler(t, authentication, uploads), r), http.StatusInternalServerError, "internal_error", "request could not be completed")
+		if openCalls != 1 || commitCalls != 0 || releaseCalls != 1 {
+			t.Fatalf("calls = open:%d commit:%d release:%d", openCalls, commitCalls, releaseCalls)
+		}
+	})
+
+	t.Run("quota stops before blob", func(t *testing.T) {
+		openCalls := 0
+		authentication := &fakeAuth{
+			authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+				return authn.SessionPrincipal{}, nil
+			},
+			getResource: func(context.Context, authn.Actor, int64) (authn.Resource, error) { return resource.Resource, nil },
+			admitResourceDownload: func(context.Context, authn.Actor, int64) (authn.ResourceDownloadDescriptor, error) {
+				return authn.ResourceDownloadDescriptor{}, authn.ErrTrafficQuotaExceeded
+			},
+		}
+		uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
+			openCalls++
+			return nil, errors.New("unexpected")
+		}}
+		r := request(http.MethodGet, "/resources/7/download", nil)
+		r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+		assertErrorEnvelope(t, serve(newHandler(t, authentication, uploads), r), http.StatusForbidden, "traffic_quota_exceeded", "monthly traffic quota is exceeded")
+		if openCalls != 0 {
+			t.Fatalf("quota denial opened blob %d times", openCalls)
+		}
+	})
+
+	t.Run("short read settles actual bytes", func(t *testing.T) {
+		settledOutcome := ""
+		settledBytes := int64(-1)
+		authentication := &fakeAuth{
+			authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+				return authn.SessionPrincipal{}, nil
+			},
+			getResource: func(context.Context, authn.Actor, int64) (authn.Resource, error) { return resource.Resource, nil },
+			admitResourceDownload: func(context.Context, authn.Actor, int64) (authn.ResourceDownloadDescriptor, error) {
+				return resource, nil
+			},
+			commitResourceDownload: func(context.Context, authn.Actor, authn.ResourceDownloadDescriptor) error { return nil },
+			settleTrafficDownload: func(_ context.Context, _ string, outcome string, actualBytes int64) error {
+				settledOutcome, settledBytes = outcome, actualBytes
+				return nil
+			},
+		}
+		blob := &p3ShortBlob{Reader: bytes.NewReader([]byte("ab")), size: resource.Size}
+		handler := newHandler(t, authentication, &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) { return blob, nil }})
+		r := request(http.MethodGet, "/resources/7/download", nil)
+		r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+		result := httptest.NewRecorder()
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			handler.ServeHTTP(result, r)
+		}()
+		if recovered != http.ErrAbortHandler || result.Code != http.StatusOK || result.Body.String() != "ab" || settledOutcome != authn.ShareV2TransferInterrupted || settledBytes != 2 {
+			t.Fatalf("short read = recovered:%#v status:%d body:%q settlement:%s/%d", recovered, result.Code, result.Body.String(), settledOutcome, settledBytes)
+		}
+	})
+}
+
 func TestDownloadAdmissionHashCapacityAndProbeIsolation(t *testing.T) {
 	resource := authn.Resource{
 		ID: 7, OwnerID: 4, OriginalFilename: "share.txt", ContentType: "text/plain", Size: 1,
@@ -1535,9 +2183,12 @@ func TestDownloadAdmissionHashCapacityAndProbeIsolation(t *testing.T) {
 	}
 	started := make(chan struct{}, maxConcurrentBlobHashes)
 	release := make(chan struct{})
-	authentication := &fakeAuth{resolveShare: func(context.Context, string) (authn.Resource, error) {
-		return resource, nil
-	}}
+	authentication := &fakeAuth{
+		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+			return authn.SessionPrincipal{}, nil
+		},
+		getResource: func(context.Context, authn.Actor, int64) (authn.Resource, error) { return resource, nil },
+	}
 	uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
 		started <- struct{}{}
 		<-release
@@ -1550,17 +2201,19 @@ func TestDownloadAdmissionHashCapacityAndProbeIsolation(t *testing.T) {
 	}
 	results := make(chan result, maxConcurrentBlobHashes)
 	for index := 0; index < maxConcurrentBlobHashes; index++ {
-		r := request(http.MethodGet, fmt.Sprintf("/s/capability-%d", index), nil)
+		r := request(http.MethodGet, "/resources/7/download", nil)
 		r.RemoteAddr = net.JoinHostPort(fmt.Sprintf("192.0.2.%d", index+1), "1234")
+		r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
 		go func() { results <- result{response: serve(handler, r)} }()
 		waitForTestSignal(t, started, "download did not enter OpenVerifiedBlob")
 	}
 
-	blocked := request(http.MethodGet, "/s/capability-overflow", nil)
+	blocked := request(http.MethodGet, "/resources/7/download", nil)
 	blocked.RemoteAddr = "192.0.2.100:1234"
+	blocked.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
 	overflow := serve(handler, blocked)
 	assertErrorEnvelope(t, overflow, http.StatusServiceUnavailable, "service_unavailable", "service is at request capacity")
-	if overflow.Header().Get("Retry-After") != "1" || strings.Contains(overflow.Body.String(), "capability-overflow") {
+	if overflow.Header().Get("Retry-After") != "1" {
 		t.Fatalf("hash capacity response = Retry-After %q body=%s", overflow.Header().Get("Retry-After"), overflow.Body.String())
 	}
 	if health := serve(handler, request(http.MethodGet, "/healthz", nil)); health.Code != http.StatusNoContent {
@@ -1574,8 +2227,9 @@ func TestDownloadAdmissionHashCapacityAndProbeIsolation(t *testing.T) {
 			t.Fatalf("completed download = %d %q", completed.response.Code, completed.response.Body.String())
 		}
 	}
-	after := request(http.MethodGet, "/s/capability-after-release", nil)
+	after := request(http.MethodGet, "/resources/7/download", nil)
 	after.RemoteAddr = "192.0.2.101:1234"
+	after.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
 	if response := serve(handler, after); response.Code != http.StatusOK || response.Body.String() != "x" {
 		t.Fatalf("download after release = %d %q", response.Code, response.Body.String())
 	}
@@ -1583,57 +2237,22 @@ func TestDownloadAdmissionHashCapacityAndProbeIsolation(t *testing.T) {
 
 func TestDownloadHashPermitReleasesOnVerificationError(t *testing.T) {
 	resource := authn.Resource{ID: 1, OriginalFilename: "failed.bin", Size: 1}
-	authentication := &fakeAuth{resolveShare: func(context.Context, string) (authn.Resource, error) {
-		return resource, nil
-	}}
+	authentication := &fakeAuth{
+		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+			return authn.SessionPrincipal{}, nil
+		},
+		getResource: func(context.Context, authn.Actor, int64) (authn.Resource, error) { return resource, nil },
+	}
 	uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
 		return nil, intake.ErrVerification
 	}}
 	handler := newHandler(t, authentication, uploads)
 	for index := 0; index < maxConcurrentBlobHashes+2; index++ {
-		r := request(http.MethodGet, fmt.Sprintf("/s/error-%d", index), nil)
+		r := request(http.MethodGet, "/resources/1/download", nil)
 		r.RemoteAddr = net.JoinHostPort(fmt.Sprintf("198.51.100.%d", index+1), "1234")
+		r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
 		response := serve(handler, r)
 		assertErrorEnvelope(t, response, http.StatusInternalServerError, "internal_error", "request could not be completed")
-	}
-}
-
-func TestShareRevocationDoesNotCancelAuthorizedInFlightDownload(t *testing.T) {
-	release := make(chan struct{})
-	blob := &gatedBlob{first: []byte("abc"), second: []byte("def"), release: release}
-	resource := authn.Resource{
-		ID: 7, OriginalFilename: "share.txt", Size: 6, StorageKey: strings.Repeat("a", 64),
-		ArtifactID: strings.Repeat("b", 64), ArtifactIdentity: strings.Repeat("c", 48), SHA256: strings.Repeat("d", 64),
-	}
-	var revoked atomic.Bool
-	authentication := &fakeAuth{resolveShare: func(context.Context, string) (authn.Resource, error) {
-		if revoked.Load() {
-			return authn.Resource{}, authn.ErrNotFound
-		}
-		return resource, nil
-	}}
-	uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
-		return blob, nil
-	}}
-	handler := newHandler(t, authentication, uploads)
-	first := request(http.MethodGet, "/s/frozen-revocation-capability", nil)
-	recorder := &firstWriteRecorder{header: make(http.Header), firstWrite: make(chan struct{})}
-	done := make(chan struct{})
-	go func() {
-		handler.ServeHTTP(recorder, first)
-		close(done)
-	}()
-	waitForTestSignal(t, recorder.firstWrite, "authorized Share download did not start")
-
-	// This models a completed RevokeShare transaction. New authorization is
-	// concealed as 404, while no cancellation lease interrupts the old stream.
-	revoked.Store(true)
-	second := serve(handler, request(http.MethodGet, "/s/frozen-revocation-capability", nil))
-	assertErrorEnvelope(t, second, http.StatusNotFound, "not_found", "resource was not found")
-	close(release)
-	waitForTestSignal(t, done, "authorized download did not finish after revocation")
-	if recorder.status != http.StatusOK || recorder.body.String() != "abcdef" || !blob.closed {
-		t.Fatalf("in-flight download = %d %q closed=%v", recorder.status, recorder.body.String(), blob.closed)
 	}
 }
 
@@ -1668,7 +2287,7 @@ func TestDirectPanicRecoveryBeforeAndAfterCommit(t *testing.T) {
 			var recovered any
 			func() {
 				defer func() { recovered = recover() }()
-				handler.ServeHTTP(result, request(http.MethodGet, "/s/gfs_v1_token", nil))
+				handler.ServeHTTP(result, request(http.MethodGet, "/resources/1/download", nil))
 			}()
 			if test.wantAbort && recovered != http.ErrAbortHandler || !test.wantAbort && recovered != nil {
 				t.Fatalf("recovered panic = %#v, want abort=%v", recovered, test.wantAbort)
@@ -1738,7 +2357,7 @@ func TestHSTSDisabledAcrossResponseAndRecoveryPaths(t *testing.T) {
 			}),
 		},
 		{
-			name: "stream normal", path: "/s/gfs_v1_token", wantStatus: http.StatusOK,
+			name: "stream normal", path: "/resources/1/download", wantStatus: http.StatusOK,
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Strict-Transport-Security", "injected")
 				w.Header().Set("Content-Type", "application/octet-stream")
@@ -1747,14 +2366,14 @@ func TestHSTSDisabledAcrossResponseAndRecoveryPaths(t *testing.T) {
 			}),
 		},
 		{
-			name: "stream panic before commit", path: "/s/gfs_v1_token", wantStatus: http.StatusInternalServerError,
+			name: "stream panic before commit", path: "/resources/1/download", wantStatus: http.StatusInternalServerError,
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Strict-Transport-Security", "injected")
 				panic("private stream panic")
 			}),
 		},
 		{
-			name: "stream panic after commit", path: "/s/gfs_v1_token", wantStatus: http.StatusOK, wantAbort: true,
+			name: "stream panic after commit", path: "/resources/1/download", wantStatus: http.StatusOK, wantAbort: true,
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Strict-Transport-Security", "injected")
 				w.Header().Set("Content-Type", "application/octet-stream")
@@ -1792,7 +2411,10 @@ func TestHSTSDisabledOnApplicationHTTPSNormalErrorPanicAndStream(t *testing.T) {
 		installationStatus: func(context.Context) (authn.InstallationStatus, error) {
 			panic("private setup panic")
 		},
-		resolveShare: func(context.Context, string) (authn.Resource, error) { return resource, nil },
+		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {
+			return authn.SessionPrincipal{}, nil
+		},
+		getResource: func(context.Context, authn.Actor, int64) (authn.Resource, error) { return resource, nil },
 	}
 	uploads := &fakeIntake{openBlob: func(context.Context, intake.BlobDescriptor) (intake.VerifiedBlob, error) {
 		return newStaticBlob([]byte("x")), nil
@@ -1812,11 +2434,15 @@ func TestHSTSDisabledOnApplicationHTTPSNormalErrorPanicAndStream(t *testing.T) {
 		{name: "normal", path: "/", status: http.StatusOK},
 		{name: "error", path: "/not-a-route", status: http.StatusNotFound},
 		{name: "panic", path: "/setup/status", status: http.StatusInternalServerError},
-		{name: "stream", path: "/s/dual-capability", status: http.StatusOK},
+		{name: "stream", path: "/resources/1/download", status: http.StatusOK},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			response := serve(handler, request(http.MethodGet, test.path, nil))
+			r := request(http.MethodGet, test.path, nil)
+			if test.name == "stream" {
+				r.AddCookie(&http.Cookie{Name: authn.SessionCookieName, Value: "session"})
+			}
+			response := serve(handler, r)
 			if response.Code != test.status || response.Header().Get("Strict-Transport-Security") != "" {
 				t.Fatalf("response = %d HSTS=%q body=%q", response.Code, response.Header().Get("Strict-Transport-Security"), response.Body.String())
 			}
@@ -1846,7 +2472,7 @@ func TestBootstrapStrictJSONAndSecret(t *testing.T) {
 	if captured.Username != "admin" || string(captured.Password) != "correct horse" || !bytes.Equal(captured.Secret, secret) {
 		t.Fatalf("captured bootstrap = %#v", captured)
 	}
-	if captured.Audit.Source != authn.SourceAPI || captured.Audit.RequestID == "" {
+	if captured.Audit.Source != authn.SourceWeb || captured.Audit.RequestID == "" {
 		t.Fatalf("bootstrap audit = %#v", captured.Audit)
 	}
 	if strings.Contains(result.Body.String(), "correct horse") || strings.Contains(result.Body.String(), encoded) {
@@ -2946,6 +3572,18 @@ func TestLoginErrorClassesAndCookieClearing(t *testing.T) {
 	}
 }
 
+func TestDeleteResourceUnknownRequiresReadbackBeforeRetry(t *testing.T) {
+	response := httptest.NewRecorder()
+	handler := httpsecurity.RequestIDMiddleware(bytes.NewReader(bytes.Repeat([]byte{0x5e}, 16)))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeMappedError(w, r, authn.ErrDeleteResourceUnknown, false)
+	}))
+	handler.ServeHTTP(response, request(http.MethodDelete, "/resources/1", nil))
+	assertErrorEnvelope(t, response, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable")
+	if retryAfter := response.Header().Get("Retry-After"); retryAfter != "" {
+		t.Fatalf("Retry-After = %q, want empty", retryAfter)
+	}
+}
+
 func TestRateLimitFloodStopsBeforeCoreCalls(t *testing.T) {
 	authentication := &fakeAuth{
 		begin: func(context.Context, authn.AuditMetadata) (authn.SessionCredentials, error) {
@@ -3452,7 +4090,7 @@ func TestRequestRateLimiterPseudonymsBoundsAndFailClosed(t *testing.T) {
 
 func TestDownloadAdmissionDimensionsAndIdempotentRelease(t *testing.T) {
 	t.Run("per IP", func(t *testing.T) {
-		admission := newDownloadAdmission()
+		admission := newDownloadAdmission(maxConcurrentDownloads, maxDownloadsPerIP, maxDownloadsPerShare)
 		ip := net.ParseIP("192.0.2.1")
 		releases := make([]func(), 0, maxDownloadsPerIP)
 		for index := 0; index < maxDownloadsPerIP; index++ {
@@ -3479,7 +4117,7 @@ func TestDownloadAdmissionDimensionsAndIdempotentRelease(t *testing.T) {
 	})
 
 	t.Run("per IPv6 /64", func(t *testing.T) {
-		admission := newDownloadAdmission()
+		admission := newDownloadAdmission(maxConcurrentDownloads, maxDownloadsPerIP, maxDownloadsPerShare)
 		releases := make([]func(), 0, maxDownloadsPerIP)
 		for index := 0; index < maxDownloadsPerIP; index++ {
 			client := net.ParseIP(fmt.Sprintf("2001:db8:50:60::%x", index+1))
@@ -3509,7 +4147,7 @@ func TestDownloadAdmissionDimensionsAndIdempotentRelease(t *testing.T) {
 	})
 
 	t.Run("per Share", func(t *testing.T) {
-		admission := newDownloadAdmission()
+		admission := newDownloadAdmission(maxConcurrentDownloads, maxDownloadsPerIP, maxDownloadsPerShare)
 		capability := capabilityPseudonym([]byte("dedicated-test-key-material-12345"), "shared")
 		var releases []func()
 		for index := 0; index < maxDownloadsPerShare; index++ {
@@ -3528,7 +4166,7 @@ func TestDownloadAdmissionDimensionsAndIdempotentRelease(t *testing.T) {
 	})
 
 	t.Run("global", func(t *testing.T) {
-		admission := newDownloadAdmission()
+		admission := newDownloadAdmission(maxConcurrentDownloads, maxDownloadsPerIP, maxDownloadsPerShare)
 		releases := make([]func(), 0, maxConcurrentDownloads)
 		for index := 0; index < maxConcurrentDownloads; index++ {
 			ip := net.ParseIP(fmt.Sprintf("2001:db8:%x::1", index+1))
@@ -3548,20 +4186,113 @@ func TestDownloadAdmissionDimensionsAndIdempotentRelease(t *testing.T) {
 }
 
 func TestAggregateBandwidthLimiterHonorsContext(t *testing.T) {
-	limiter := newAggregateBandwidthLimiter()
+	limiter := newAggregateBandwidthLimiter(time.Now, 1)
 	limiter.mu.Lock()
-	limiter.tokens = 0
-	limiter.last = time.Now()
+	limiter.global.tokens = 0
+	limiter.global.last = time.Now()
 	limiter.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	started := time.Now()
-	if err := limiter.Wait(ctx, downloadCopyBufferSize); !errors.Is(err, context.Canceled) {
+	if err := limiter.Wait(ctx, authn.DownloadBandwidthPolicy{GlobalBPS: 1}, downloadCopyBufferSize); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Wait(canceled) error = %v, want context.Canceled", err)
 	}
 	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
 		t.Fatalf("canceled bandwidth wait took %v", elapsed)
 	}
+}
+
+func TestAggregateBandwidthLimiterSharesGroupAndUserBuckets(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	limiter := newAggregateBandwidthLimiter(func() time.Time { return now }, 100)
+	first := authn.DownloadBandwidthPolicy{GlobalBPS: 100, GroupID: 7, GroupBPS: 2, UserID: 11, UserBPS: 1}
+	if err := limiter.Wait(context.Background(), first, 1); err != nil {
+		t.Fatal(err)
+	}
+	if limiter.global.tokens != 99 || limiter.groups[7].tokens != 1 || limiter.users[11].tokens != 0 {
+		t.Fatalf("first deduction = global:%v group:%v user:%v", limiter.global.tokens, limiter.groups[7].tokens, limiter.users[11].tokens)
+	}
+	otherUser := authn.DownloadBandwidthPolicy{GlobalBPS: 100, GroupID: 7, GroupBPS: 2, UserID: 12}
+	if err := limiter.Wait(context.Background(), otherUser, 1); err != nil {
+		t.Fatal(err)
+	}
+	if limiter.groups[7].tokens != 0 || limiter.global.tokens != 98 {
+		t.Fatalf("shared Group deduction = group:%v global:%v", limiter.groups[7].tokens, limiter.global.tokens)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := limiter.Wait(ctx, first, 1); !errors.Is(err, context.Canceled) || limiter.global.tokens != 98 {
+		t.Fatalf("canceled request deducted tokens: err=%v global=%v", err, limiter.global.tokens)
+	}
+	otherGroup := authn.DownloadBandwidthPolicy{GlobalBPS: 100, GroupID: 8, GroupBPS: 2, UserID: 11, UserBPS: 1}
+	if err := limiter.Wait(ctx, otherGroup, 1); !errors.Is(err, context.Canceled) || limiter.users[11].tokens != 0 {
+		t.Fatalf("same user across Groups bypassed user bucket: err=%v user=%v", err, limiter.users[11].tokens)
+	}
+}
+
+func TestBandwidthWriterSplitsLowRateAndPreservesPartialBytes(t *testing.T) {
+	limiter := newAggregateBandwidthLimiter(time.Now, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	var payload bytes.Buffer
+	firstByte := make(chan struct{}, 1)
+	writer := &bandwidthWriter{ctx: ctx, writer: signalWriter{Writer: &payload, signal: firstByte}, limiter: limiter, policy: authn.DownloadBandwidthPolicy{GlobalBPS: 1}}
+	done := make(chan struct{})
+	var written int
+	var writeErr error
+	go func() {
+		written, writeErr = writer.Write([]byte("abc"))
+		close(done)
+	}()
+	select {
+	case <-firstByte:
+	case <-time.After(time.Second):
+		cancel()
+		<-done
+		t.Fatal("first byte was delayed by full 3-byte request")
+	}
+	cancel()
+	<-done
+	if written != 1 || !errors.Is(writeErr, context.Canceled) || payload.String() != "a" {
+		t.Fatalf("interrupted writer = written:%d err:%v payload:%q", written, writeErr, payload.String())
+	}
+}
+
+type signalWriter struct {
+	io.Writer
+	signal chan<- struct{}
+}
+
+func (w signalWriter) Write(value []byte) (int, error) {
+	n, err := w.Writer.Write(value)
+	select {
+	case w.signal <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+func TestDownloadAdmissionConfiguredLimits(t *testing.T) {
+	admission := newDownloadAdmission(2, 1, 1)
+	share := capabilityPseudonym([]byte("dedicated-test-key-material-12345"), "shared")
+	first, ok := admission.TryAcquire(net.ParseIP("192.0.2.1"), &share)
+	if !ok {
+		t.Fatal("first configured download denied")
+	}
+	if _, ok := admission.TryAcquire(net.ParseIP("192.0.2.1"), nil); ok {
+		t.Fatal("configured IP limit bypassed")
+	}
+	if _, ok := admission.TryAcquire(net.ParseIP("192.0.2.2"), &share); ok {
+		t.Fatal("configured Share limit bypassed")
+	}
+	second, ok := admission.TryAcquire(net.ParseIP("192.0.2.2"), nil)
+	if !ok {
+		t.Fatal("second configured download denied")
+	}
+	if _, ok := admission.TryAcquire(net.ParseIP("192.0.2.3"), nil); ok {
+		t.Fatal("configured global limit bypassed")
+	}
+	first()
+	second()
 }
 
 type rateLimitCall struct {

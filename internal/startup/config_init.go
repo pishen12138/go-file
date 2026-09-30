@@ -91,6 +91,10 @@ database:
 storage:
   intake_root: %s
   max_upload_bytes: 1073741824
+  # Optional: download_bandwidth_bps: 134217728
+  # Optional: max_downloads: 64
+  # Optional: max_downloads_per_ip: 4
+  # Optional: max_downloads_per_share: 4
 security:
   host_policy: allowlist
   allowed_hosts:

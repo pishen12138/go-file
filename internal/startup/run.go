@@ -2,6 +2,7 @@ package startup
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -84,6 +85,18 @@ func run(ctx context.Context, args, environ []string, dependencies Dependencies,
 		return runResourceAuthorityTransition(ctx, config, dependencies, goos, "")
 	case commandResourceTransition:
 		return runResourceAuthorityTransition(ctx, config, dependencies, goos, parsed.operand)
+	case commandLegacyTokenInspect:
+		return runLegacyTokenAuthorityTransition(ctx, config, dependencies, goos, "")
+	case commandLegacyTokenTransition:
+		return runLegacyTokenAuthorityTransition(ctx, config, dependencies, goos, parsed.operand)
+	case commandContentAuthorityInspect:
+		return runContentAuthorityTransition(ctx, config, dependencies, goos, "")
+	case commandContentAuthorityTransition:
+		return runContentAuthorityTransition(ctx, config, dependencies, goos, parsed.operand)
+	case commandShareAuthorityInspect:
+		return runShareAuthorityTransition(ctx, config, dependencies, goos, "")
+	case commandShareAuthorityTransition:
+		return runShareAuthorityTransition(ctx, config, dependencies, goos, parsed.operand)
 	case commandServe:
 	default:
 		return invalidConfig("command")
@@ -99,6 +112,242 @@ func run(ctx context.Context, args, environ []string, dependencies Dependencies,
 		return startupFailure("serve", err)
 	}
 	return nil
+}
+
+func runContentAuthorityTransition(ctx context.Context, config Config, dependencies Dependencies, goos, expectedDigest string) error {
+	if ctx == nil {
+		return startupFailure("validate context", errors.New("context is required"))
+	}
+	if err := ctx.Err(); err != nil {
+		return startupFailure("validate context", err)
+	}
+	if dependencies.Clock == nil || expectedDigest == "" && nilInterface(dependencies.Output) {
+		return startupFailure("validate dependencies", errors.New("clock and inspect output are required"))
+	}
+	if dependencies.Clock().IsZero() {
+		return startupFailure("validate dependencies", errors.New("clock must return a non-zero time"))
+	}
+	if expectedDigest != "" && !canonicalAuthorityDigest(expectedDigest) {
+		return startupFailure("validate content authority confirmation", authn.ErrInvalidInput)
+	}
+	if err := validateConfig(config); err != nil {
+		return startupFailure("validate configuration", err)
+	}
+	if goos != "linux" {
+		return startupFailure("validate platform", ErrUnsupportedPlatform)
+	}
+	if len(config.BootstrapSecret) != 0 {
+		return startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
+	}
+	db, err := OpenDatabase(ctx, config.DatabaseDialect, config.DatabaseSource, config.MySQLCAFile)
+	if err != nil {
+		return startupFailure("open database", err)
+	}
+	defer db.Close()
+	lease, err := acquireDatabaseLease(ctx, db, config.DatabaseDialect, config.DatabaseSource)
+	if err != nil {
+		return startupFailure("acquire exclusive database lease", err)
+	}
+	defer lease.Close()
+	installed, err := inspectInstallation(ctx, db)
+	if err != nil || !installed {
+		if err == nil {
+			err = ErrUnsafeInstallState
+		}
+		return startupFailure("inspect installation state", err)
+	}
+	maintenance, err := authn.NewMaintenance(authn.MaintenanceOptions{
+		DB: db, Dialect: config.DatabaseDialect, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey,
+		SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		return startupFailure("construct maintenance coordinator", err)
+	}
+	defer maintenance.Close()
+	operation := maintenance.ContentAuthorityTransitionOperation(expectedDigest)
+	if expectedDigest == "" {
+		digest, err := migrate.InspectContentAuthorityTransition(ctx, db, config.DatabaseDialect, operation)
+		if err != nil {
+			return startupFailure("inspect content authority inventory", err)
+		}
+		if _, err := fmt.Fprintln(dependencies.Output, digest); err != nil {
+			return startupFailure("write content authority inventory digest", err)
+		}
+		return nil
+	}
+	if err := migrate.ApplyContentAuthorityTransition(ctx, db, config.DatabaseDialect, operation); err != nil {
+		return startupFailure("transition content authority", err)
+	}
+	if err := ApplyMigrations(ctx, db, config.DatabaseDialect); err != nil {
+		if !errors.Is(err, migrate.ErrShareAuthorityTransitionRequired) || migrate.VerifyCatalogPrefixSchema(ctx, db, config.DatabaseDialect, 9) != nil {
+			return startupFailure("verify transitioned schema", err)
+		}
+	}
+	return nil
+}
+
+func runShareAuthorityTransition(ctx context.Context, config Config, dependencies Dependencies, goos, expectedDigest string) error {
+	if ctx == nil {
+		return startupFailure("validate context", errors.New("context is required"))
+	}
+	if err := ctx.Err(); err != nil {
+		return startupFailure("validate context", err)
+	}
+	if dependencies.Clock == nil || expectedDigest == "" && nilInterface(dependencies.Output) {
+		return startupFailure("validate dependencies", errors.New("clock and inspect output are required"))
+	}
+	if dependencies.Clock().IsZero() {
+		return startupFailure("validate dependencies", errors.New("clock must return a non-zero time"))
+	}
+	if expectedDigest != "" && !canonicalAuthorityDigest(expectedDigest) {
+		return startupFailure("validate share authority confirmation", authn.ErrInvalidInput)
+	}
+	if err := validateConfig(config); err != nil {
+		return startupFailure("validate configuration", err)
+	}
+	if goos != "linux" {
+		return startupFailure("validate platform", ErrUnsupportedPlatform)
+	}
+	if len(config.BootstrapSecret) != 0 {
+		return startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
+	}
+	db, err := OpenDatabase(ctx, config.DatabaseDialect, config.DatabaseSource, config.MySQLCAFile)
+	if err != nil {
+		return startupFailure("open database", err)
+	}
+	defer db.Close()
+	lease, err := acquireDatabaseLease(ctx, db, config.DatabaseDialect, config.DatabaseSource)
+	if err != nil {
+		return startupFailure("acquire exclusive database lease", err)
+	}
+	defer lease.Close()
+	installed, err := inspectInstallation(ctx, db)
+	if err != nil || !installed {
+		if err == nil {
+			err = ErrUnsafeInstallState
+		}
+		return startupFailure("inspect installation state", err)
+	}
+	maintenance, err := authn.NewMaintenance(authn.MaintenanceOptions{
+		DB: db, Dialect: config.DatabaseDialect, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey,
+		SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		return startupFailure("construct maintenance coordinator", err)
+	}
+	defer maintenance.Close()
+	operation := maintenance.ShareAuthorityTransitionOperation(expectedDigest)
+	if expectedDigest == "" {
+		digest, err := migrate.InspectShareAuthorityTransition(ctx, db, config.DatabaseDialect, operation)
+		if err != nil {
+			return startupFailure("inspect share authority inventory", err)
+		}
+		if _, err := fmt.Fprintln(dependencies.Output, digest); err != nil {
+			return startupFailure("write share authority inventory digest", err)
+		}
+		return nil
+	}
+	if err := migrate.ApplyShareAuthorityTransition(ctx, db, config.DatabaseDialect, operation); err != nil {
+		return startupFailure("transition share authority", err)
+	}
+	if err := ApplyMigrations(ctx, db, config.DatabaseDialect); err != nil {
+		return startupFailure("verify transitioned schema", err)
+	}
+	return nil
+}
+
+func runLegacyTokenAuthorityTransition(ctx context.Context, config Config, dependencies Dependencies, goos, expectedDigest string) error {
+	if ctx == nil {
+		return startupFailure("validate context", errors.New("context is required"))
+	}
+	if err := ctx.Err(); err != nil {
+		return startupFailure("validate context", err)
+	}
+	if dependencies.Clock == nil || expectedDigest == "" && nilInterface(dependencies.Output) {
+		return startupFailure("validate dependencies", errors.New("clock and inspect output are required"))
+	}
+	if dependencies.Clock().IsZero() {
+		return startupFailure("validate dependencies", errors.New("clock must return a non-zero time"))
+	}
+	if expectedDigest != "" && !canonicalAuthorityDigest(expectedDigest) {
+		return startupFailure("validate legacy token authority confirmation", authn.ErrInvalidInput)
+	}
+	if err := validateConfig(config); err != nil {
+		return startupFailure("validate configuration", err)
+	}
+	if goos != "linux" {
+		return startupFailure("validate platform", ErrUnsupportedPlatform)
+	}
+	if len(config.BootstrapSecret) != 0 {
+		return startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
+	}
+	db, err := OpenDatabase(ctx, config.DatabaseDialect, config.DatabaseSource, config.MySQLCAFile)
+	if err != nil {
+		return startupFailure("open database", err)
+	}
+	defer db.Close()
+	lease, err := acquireDatabaseLease(ctx, db, config.DatabaseDialect, config.DatabaseSource)
+	if err != nil {
+		return startupFailure("acquire exclusive database lease", err)
+	}
+	defer lease.Close()
+	installed, err := inspectInstallation(ctx, db)
+	if err != nil || !installed {
+		if err == nil {
+			err = ErrUnsafeInstallState
+		}
+		return startupFailure("inspect installation state", err)
+	}
+	maintenance, err := authn.NewMaintenance(authn.MaintenanceOptions{
+		DB: db, Dialect: config.DatabaseDialect, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey,
+		SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+	})
+	if err != nil {
+		return startupFailure("construct maintenance coordinator", err)
+	}
+	defer maintenance.Close()
+	operation := maintenance.LegacyTokenAuthorityTransitionOperation(expectedDigest)
+	if expectedDigest != "" {
+		maintenanceOperation := operation
+		operation = func(ctx context.Context, tx *sql.Tx, seal bool) (string, error) {
+			digest, err := maintenanceOperation(ctx, tx, seal)
+			if err == nil && !seal && digest != expectedDigest {
+				return digest, authn.ErrInvalidInput
+			}
+			return digest, err
+		}
+	}
+	if expectedDigest == "" {
+		digest, err := migrate.InspectLegacyTokenAuthorityTransition(ctx, db, config.DatabaseDialect, operation)
+		if err != nil {
+			return startupFailure("inspect legacy token authority inventory", err)
+		}
+		if _, err := fmt.Fprintln(dependencies.Output, digest); err != nil {
+			return startupFailure("write legacy token authority inventory digest", err)
+		}
+		return nil
+	}
+	if err := migrate.ApplyLegacyTokenAuthorityTransition(ctx, db, config.DatabaseDialect, operation); err != nil {
+		return startupFailure("transition legacy token authority", err)
+	}
+	if err := ApplyMigrations(ctx, db, config.DatabaseDialect); err != nil {
+		if !errors.Is(err, migrate.ErrContentAuthorityTransitionRequired) || migrate.VerifyCatalogPrefixSchema(ctx, db, config.DatabaseDialect, 7) != nil {
+			return startupFailure("verify transitioned schema", err)
+		}
+	}
+	return nil
+}
+
+func canonicalAuthorityDigest(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for index := range value {
+		if value[index] < '0' || value[index] > '9' && value[index] < 'a' || value[index] > 'f' {
+			return false
+		}
+	}
+	return true
 }
 
 func runResourceAuthorityTransition(ctx context.Context, config Config, dependencies Dependencies, goos, expectedDigest string) error {
@@ -166,7 +415,9 @@ func runResourceAuthorityTransition(ctx context.Context, config Config, dependen
 		return startupFailure("transition Resource authority", err)
 	}
 	if err := ApplyMigrations(ctx, db, config.DatabaseDialect); err != nil {
-		return startupFailure("verify transitioned schema", err)
+		if !errors.Is(err, migrate.ErrLegacyTokenAuthorityTransitionRequired) || migrate.VerifyCatalogPrefixSchema(ctx, db, config.DatabaseDialect, 6) != nil {
+			return startupFailure("verify transitioned schema", err)
+		}
 	}
 	return nil
 }
@@ -224,7 +475,9 @@ func runLegacySeal(ctx context.Context, config Config, dependencies Dependencies
 	}
 	defer lease.Close()
 	if err := VerifyCurrentSchema(ctx, db, config.DatabaseDialect); err != nil {
-		return startupFailure("verify current schema", err)
+		if !errors.Is(err, ErrMigrationsIncomplete) || migrate.VerifyCatalogPrefixSchema(ctx, db, config.DatabaseDialect, 7) != nil {
+			return startupFailure("verify current schema", err)
+		}
 	}
 	if config.DatabaseDialect == migrate.MySQL {
 		compatibility, err := migrate.InspectMySQLCompatibility(ctx, db)

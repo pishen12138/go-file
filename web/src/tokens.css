@@ -1,0 +1,132 @@
+.token-panel {
+  margin-top: 84px;
+  padding-top: 26px;
+  border-top: 1px solid var(--line, #3b4144);
+}
+
+.token-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 32px;
+}
+
+.token-heading h2,
+.token-heading p,
+.token-form fieldset,
+.token-form legend,
+.token-list,
+.token-list dl,
+.token-list dd,
+.token-secret p {
+  margin: 0;
+}
+
+.token-heading > div > p:last-child {
+  max-width: 660px;
+  margin-top: 10px;
+  color: #a8b0b4;
+}
+
+.token-form {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(180px, 0.7fr) auto;
+  gap: 18px;
+  align-items: end;
+  margin-top: 28px;
+  padding: 22px;
+  border: 1px solid #3b4144;
+  background: #181d20;
+}
+
+.token-form > label,
+.token-form fieldset {
+  display: grid;
+  gap: 9px;
+}
+
+.token-form label > span,
+.token-form legend,
+.token-list dt {
+  color: #a8b0b4;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.token-form input[type="text"],
+.token-form input[type="datetime-local"] {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid #697174;
+  padding: 9px 11px;
+  color: #eef0e8;
+  background: #111416;
+}
+
+.token-form fieldset {
+  grid-column: 1 / -1;
+  border: 0;
+  padding: 4px 0 0;
+}
+
+.token-scope {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 36px;
+}
+
+.token-scope input { accent-color: #d6ff43; }
+.token-scope code, .token-scopes code { color: #d6ff43; font-size: 0.75rem; }
+
+.token-secret {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 20px;
+  align-items: center;
+  margin-top: 20px;
+  padding: 20px;
+  border: 2px solid #d6ff43;
+  background: #111416;
+}
+
+.token-secret output {
+  display: block;
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+  color: #eef0e8;
+  font-family: ui-monospace, "Cascadia Mono", monospace;
+}
+
+.token-actions, .token-scopes { display: flex; flex-wrap: wrap; gap: 8px; }
+.token-copy-field { position: fixed; inset: 0 auto auto -10000px; }
+.token-empty { margin: 24px 0 0; color: #a8b0b4; }
+.token-list { margin-top: 24px; padding: 0; border-top: 1px solid #3b4144; list-style: none; }
+.token-list > li { display: grid; grid-template-columns: minmax(150px, 0.8fr) minmax(190px, 1fr) minmax(300px, 1.4fr) auto; gap: 20px; align-items: center; padding: 18px 4px; border-bottom: 1px solid #3b4144; }
+.token-name { display: grid; gap: 7px; min-width: 0; }
+.token-name strong { overflow-wrap: anywhere; }
+.token-name span { color: #d6ff43; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+.token-list dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.token-list dd { margin-top: 5px; color: #eef0e8; font-size: 0.78rem; overflow-wrap: anywhere; }
+.token-more { margin-top: 18px; }
+
+@media (max-width: 900px) {
+  .token-list > li { grid-template-columns: 1fr auto; }
+  .token-list dl, .token-scopes { grid-column: 1 / -1; }
+}
+
+@media (max-width: 700px) {
+  .token-panel { margin-top: 64px; }
+  .token-heading, .token-secret { grid-template-columns: 1fr; align-items: start; }
+  .token-heading { display: grid; }
+  .token-form { grid-template-columns: 1fr; }
+  .token-form fieldset { grid-column: 1; }
+  .token-list > li { grid-template-columns: 1fr; }
+  .token-list dl, .token-scopes { grid-column: 1; }
+  .token-list dl { grid-template-columns: 1fr; }
+  .token-scope { grid-template-columns: auto minmax(0, 1fr); }
+  .token-scope code { grid-column: 2; }
+}

@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"time"
 )
@@ -161,12 +162,12 @@ func lockSQLiteResourceAuthorityTx(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-func inspectMySQLResourceAuthority(ctx context.Context, db *sql.DB, operation ResourceAuthorityOperation) (string, error) {
+func inspectMySQLResourceAuthority(ctx context.Context, db *sql.DB, operation ResourceAuthorityOperation) (digest string, resultErr error) {
 	conn, release, err := acquireMySQLResourceAuthorityLock(ctx, db)
 	if err != nil {
 		return "", err
 	}
-	defer release()
+	defer func() { resultErr = combineMySQLAuthorityTransitionError(resultErr, release()) }()
 	if err := verifyMySQLResourceAuthorityGuardConn(ctx, conn); err != nil {
 		return "", err
 	}
@@ -193,12 +194,12 @@ const (
 	resourceTransitionCleanV5
 )
 
-func applyMySQLResourceAuthority(ctx context.Context, db *sql.DB, operation ResourceAuthorityOperation) error {
+func applyMySQLResourceAuthority(ctx context.Context, db *sql.DB, operation ResourceAuthorityOperation) (resultErr error) {
 	conn, release, err := acquireMySQLResourceAuthorityLock(ctx, db)
 	if err != nil {
 		return err
 	}
-	defer release()
+	defer func() { resultErr = combineMySQLAuthorityTransitionError(resultErr, release()) }()
 	if err := verifyMySQLResourceAuthorityGuardConn(ctx, conn); err != nil {
 		return err
 	}
@@ -387,7 +388,7 @@ func verifyResourceAuthorityPostconditions(ctx context.Context, query schemaQuer
 	return nil
 }
 
-func acquireMySQLResourceAuthorityLock(ctx context.Context, db *sql.DB) (*sql.Conn, func(), error) {
+func acquireMySQLResourceAuthorityLock(ctx context.Context, db *sql.DB) (*sql.Conn, func() error, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -397,12 +398,32 @@ func acquireMySQLResourceAuthorityLock(ctx context.Context, db *sql.DB) (*sql.Co
 		_ = conn.Close()
 		return nil, nil, fmt.Errorf("%w: MySQL Resource authority schema lock", ErrLockUnavailable)
 	}
-	release := func() {
+	release := func() error {
 		var released sql.NullInt64
 		releaseCtx, cancel := context.WithTimeout(context.Background(), mysqlReleaseWait)
-		_ = conn.QueryRowContext(releaseCtx, `SELECT RELEASE_LOCK(`+mysqlLockExpression+`)`).Scan(&released)
+		err := conn.QueryRowContext(releaseCtx, `SELECT RELEASE_LOCK(`+mysqlLockExpression+`)`).Scan(&released)
 		cancel()
+		if err == nil && (!released.Valid || released.Int64 != 1) {
+			err = fmt.Errorf("RELEASE_LOCK returned %v", released)
+		}
+		if err != nil {
+			_ = conn.Raw(func(interface{}) error { return driver.ErrBadConn })
+		}
 		_ = conn.Close()
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrLockRelease, err)
+		}
+		return nil
 	}
 	return conn, release, nil
+}
+
+func combineMySQLAuthorityTransitionError(primary, release error) error {
+	if release == nil {
+		return primary
+	}
+	if primary == nil {
+		return release
+	}
+	return &combinedError{primary: primary, secondary: release}
 }

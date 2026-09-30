@@ -978,6 +978,242 @@ func TestIntakeServiceSQLStoreCommitAuditFailureAndReconciliation(t *testing.T) 
 	}
 }
 
+func TestV8IntakeCommitAndDeleteDualWrite(t *testing.T) {
+	environment := newTestEnvironmentAtVersion(t, 4, 8)
+	owner := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	bound, err := environment.manager.BindActor(context.Background(), session.Session.Actor, requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := newIntakeService(t, environment)
+	payload := []byte("v8 dual write")
+	size := int64(len(payload))
+	result, err := service.Upload(context.Background(), intake.Request{Principal: bound, OriginalFilename: "v8.txt", DeclaredMIME: "text/plain", ExpectedSize: &size, Payload: bytes.NewReader(payload)})
+	if err != nil {
+		t.Fatalf("Upload() error = %v", err)
+	}
+	var rootID, blobCount, resourceCount int64
+	var artifactID string
+	if err := environment.db.QueryRow(`SELECT id FROM m4_folders WHERE owner_user_id = ? AND parent_folder_id IS NULL`, owner.ID).Scan(&rootID); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT artifact_id FROM m1_upload_intakes WHERE id = ?`, result.ResourceID).Scan(&artifactID); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m4_blobs WHERE id = ? AND owner_user_id = ? AND source_intake_id = ? AND storage_key = ? AND artifact_id = ? AND artifact_identity = ? AND size_bytes = ? AND sha256 = ? AND declared_mime = 'text/plain' AND detected_mime IS NULL AND state = 'accounted'`, result.ResourceID, owner.ID, result.ResourceID, result.StorageKey, artifactID, result.ArtifactIdentity, size, mustDecodeHex(t, result.SHA256)).Scan(&blobCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m4_resources WHERE id = ? AND legacy_m2_resource_id = ? AND owner_user_id = ? AND folder_id = ? AND blob_id = ? AND name = 'v8.txt' AND title = '' AND description = '' AND kind = 'file' AND state = 'active' AND recycled_at IS NULL`, result.ResourceID, result.ResourceID, owner.ID, rootID, result.ResourceID).Scan(&resourceCount); err != nil {
+		t.Fatal(err)
+	}
+	if blobCount != 1 || resourceCount != 1 {
+		t.Fatalf("v8 m4 projection counts blob=%d resource=%d", blobCount, resourceCount)
+	}
+	restarted := secondManager(t, environment)
+	if _, err := restarted.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("restarted VerifyAuditChain(upload) error = %v", err)
+	}
+	restartedPrincipal, err := restarted.AuthenticateSession(context.Background(), session.Cookie.Value, requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatalf("restarted AuthenticateSession() error = %v", err)
+	}
+	if _, err := environment.manager.IntakeStore().CommitWithAudit(context.Background(), result, intake.AuditEvent{Action: intake.AuditCommitted, OwnerID: bound.OwnerID(), Principal: bound, StorageKey: result.StorageKey, Size: result.Size, SHA256: result.SHA256}); err != nil {
+		t.Fatalf("idempotent CommitWithAudit() error = %v", err)
+	}
+	if err := restarted.DeleteResource(context.Background(), restartedPrincipal.Actor, result.ResourceID, requestAudit(SourceWeb)); err != nil {
+		t.Fatalf("DeleteResource() error = %v", err)
+	}
+	var m2Status, m4State string
+	var m2Deleted, m4Recycled sql.NullInt64
+	if err := environment.db.QueryRow(`SELECT status, deleted_at FROM m2_resources WHERE id = ?`, result.ResourceID).Scan(&m2Status, &m2Deleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT state, recycled_at FROM m4_resources WHERE id = ?`, result.ResourceID).Scan(&m4State, &m4Recycled); err != nil {
+		t.Fatal(err)
+	}
+	var blobState string
+	if err := environment.db.QueryRow(`SELECT state FROM m4_blobs WHERE id = ?`, result.ResourceID).Scan(&blobState); err != nil {
+		t.Fatal(err)
+	}
+	if m2Status != ResourceStatusDeleted || !m2Deleted.Valid || m4State != "recycled" || !m4Recycled.Valid || m4Recycled.Int64 != m2Deleted.Int64 || blobState != "accounted" {
+		t.Fatalf("delete projections m2=%q/%v m4=%q/%v blob=%q", m2Status, m2Deleted, m4State, m4Recycled, blobState)
+	}
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = maintenance.Close() })
+	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("maintenance VerifyAuditChain() error = %v", err)
+	}
+	if err := maintenance.BeginRestore(context.Background()); err != nil {
+		t.Fatalf("BeginRestore() error = %v", err)
+	}
+	restoreStore, err := maintenance.RestoreStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := restoreStore.LookupRestoreArtifact(context.Background(), result.StorageKey)
+	if err != nil || !found {
+		t.Fatalf("LookupRestoreArtifact() = %+v, %v, found=%v", record, err, found)
+	}
+	newIdentity := strings.Repeat("e", 48)
+	if newIdentity == record.PriorIdentity {
+		newIdentity = strings.Repeat("f", 48)
+	}
+	prepared, needed, err := restoreStore.PrepareRestoreArtifact(context.Background(), intake.RestoreArtifactBinding{RestoreArtifactRecord: record, NewIdentity: newIdentity, MarkerRestored: true})
+	if err != nil || !needed {
+		t.Fatalf("PrepareRestoreArtifact() = %+v, %v, needed=%v", prepared, err, needed)
+	}
+	if err := restoreStore.CommitRestoreArtifact(context.Background(), prepared); err != nil {
+		t.Fatalf("CommitRestoreArtifact() error = %v", err)
+	}
+	var legacyIdentity, contentIdentity, restoredState string
+	if err := environment.db.QueryRow(`SELECT artifact_identity FROM m1_upload_intakes WHERE id = ?`, result.ResourceID).Scan(&legacyIdentity); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT b.artifact_identity, r.state FROM m4_blobs b JOIN m4_resources r ON r.blob_id = b.id WHERE r.id = ?`, result.ResourceID).Scan(&contentIdentity, &restoredState); err != nil {
+		t.Fatal(err)
+	}
+	if legacyIdentity != newIdentity || contentIdentity != newIdentity || restoredState != "recycled" {
+		t.Fatalf("restored projections legacy=%q content=%q state=%q", legacyIdentity, contentIdentity, restoredState)
+	}
+	if err := maintenance.FinalizeRestore(context.Background()); err != nil {
+		t.Fatalf("FinalizeRestore() error = %v", err)
+	}
+	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain() error = %v", err)
+	}
+}
+
+func TestV8DualWriteFailuresRollBackAllProjections(t *testing.T) {
+	environment := newTestEnvironmentAtVersion(t, 4, 8)
+	owner := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	bound, err := environment.manager.BindActor(context.Background(), session.Session.Actor, requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := environment.manager.IntakeStore()
+	storageKey := strings.Repeat("a", 64)
+	reservation := intake.Reservation{StorageKey: storageKey, ArtifactID: intakeArtifactID(storageKey), OwnerID: bound.OwnerID(), Principal: bound, OriginalFilename: "rollback.txt", DeclaredMIME: "text/plain", ExpectedSize: 3}
+	if err := store.Reserve(context.Background(), reservation, reservationAudit(reservation)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ExpectArtifact(context.Background(), reservation); err != nil {
+		t.Fatal(err)
+	}
+	identity := strings.Repeat("c", 48)
+	if err := store.BindArtifact(context.Background(), intake.ArtifactBinding{StorageKey: storageKey, ArtifactID: reservation.ArtifactID, Identity: identity}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.db.Exec(`CREATE TRIGGER reject_v8_upload_audit BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'resource.create' BEGIN SELECT RAISE(ABORT, 'reject'); END`); err != nil {
+		t.Fatal(err)
+	}
+	result := intake.Result{StorageKey: storageKey, ArtifactIdentity: identity, OwnerID: bound.OwnerID(), Principal: bound, OriginalFilename: reservation.OriginalFilename, MIME: reservation.DeclaredMIME, Size: 3, SHA256: strings.Repeat("b", 64), Durability: intake.DurabilityFileSyncedDirectoryUnsupported}
+	if _, err := store.CommitWithAudit(context.Background(), result, intake.AuditEvent{Action: intake.AuditCommitted, OwnerID: bound.OwnerID(), Principal: bound, StorageKey: storageKey, Size: 3, SHA256: result.SHA256}); !errors.Is(err, intake.ErrCommitAborted) {
+		t.Fatalf("CommitWithAudit() error = %v, want ErrCommitAborted", err)
+	}
+	if _, err := environment.db.Exec(`DROP TRIGGER reject_v8_upload_audit`); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var released sql.NullInt64
+	var legacyResources, blobs, resources int64
+	if err := environment.db.QueryRow(`SELECT i.status, q.released_at FROM m1_upload_intakes i JOIN m1_quota_reservations q ON q.intake_id = i.id WHERE i.storage_key = ?`, storageKey).Scan(&status, &released); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT (SELECT COUNT(*) FROM m2_resources), (SELECT COUNT(*) FROM m4_blobs), (SELECT COUNT(*) FROM m4_resources)`).Scan(&legacyResources, &blobs, &resources); err != nil {
+		t.Fatal(err)
+	}
+	if status != "reserved" || released.Valid || legacyResources != 0 || blobs != 0 || resources != 0 {
+		t.Fatalf("upload rollback status=%q released=%v m2=%d blobs=%d resources=%d", status, released, legacyResources, blobs, resources)
+	}
+
+	service := newIntakeService(t, environment)
+	payload := []byte("delete and restore rollback")
+	size := int64(len(payload))
+	committed, err := service.Upload(context.Background(), intake.Request{Principal: bound, OriginalFilename: "committed.txt", DeclaredMIME: "text/plain", ExpectedSize: &size, Payload: bytes.NewReader(payload)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.db.Exec(`CREATE TRIGGER reject_v8_delete_audit BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'resource.delete' BEGIN SELECT RAISE(ABORT, 'reject'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.manager.DeleteResource(context.Background(), session.Session.Actor, committed.ResourceID, requestAudit(SourceWeb)); !errors.Is(err, ErrAudit) {
+		t.Fatalf("DeleteResource() error = %v, want ErrAudit", err)
+	}
+	if _, err := environment.db.Exec(`DROP TRIGGER reject_v8_delete_audit`); err != nil {
+		t.Fatal(err)
+	}
+	var m2State, m4State string
+	if err := environment.db.QueryRow(`SELECT legacy.status, content.state FROM m2_resources legacy JOIN m4_resources content ON content.id = legacy.id WHERE legacy.id = ?`, committed.ResourceID).Scan(&m2State, &m4State); err != nil {
+		t.Fatal(err)
+	}
+	if m2State != ResourceStatusActive || m4State != "active" {
+		t.Fatalf("delete rollback m2=%q m4=%q", m2State, m4State)
+	}
+
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = maintenance.Close() })
+	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := maintenance.BeginRestore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	restoreStore, err := maintenance.RestoreStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := restoreStore.LookupRestoreArtifact(context.Background(), committed.StorageKey)
+	if err != nil || !found {
+		t.Fatalf("LookupRestoreArtifact() = %+v, %v, found=%v", record, err, found)
+	}
+	newIdentity := strings.Repeat("d", 48)
+	if newIdentity == record.PriorIdentity {
+		newIdentity = strings.Repeat("e", 48)
+	}
+	prepared, needed, err := restoreStore.PrepareRestoreArtifact(context.Background(), intake.RestoreArtifactBinding{RestoreArtifactRecord: record, NewIdentity: newIdentity})
+	if err != nil || !needed {
+		t.Fatalf("PrepareRestoreArtifact() = %+v, %v, needed=%v", prepared, err, needed)
+	}
+	if _, err := environment.db.Exec(`CREATE TRIGGER reject_v8_restore_audit BEFORE INSERT ON m1_audit_events WHEN NEW.action = 'upload.restore_rebind' BEGIN SELECT RAISE(ABORT, 'reject'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreStore.CommitRestoreArtifact(context.Background(), prepared); !errors.Is(err, ErrAudit) {
+		t.Fatalf("CommitRestoreArtifact() error = %v, want ErrAudit", err)
+	}
+	var legacyIdentity, contentIdentity string
+	if err := environment.db.QueryRow(`SELECT intake.artifact_identity, blob.artifact_identity FROM m1_upload_intakes intake JOIN m4_blobs blob ON blob.id = intake.id WHERE intake.id = ?`, committed.ResourceID).Scan(&legacyIdentity, &contentIdentity); err != nil {
+		t.Fatal(err)
+	}
+	if legacyIdentity != record.PriorIdentity || contentIdentity != record.PriorIdentity {
+		t.Fatalf("restore rollback legacy=%q content=%q want=%q", legacyIdentity, contentIdentity, record.PriorIdentity)
+	}
+}
+
+func TestOrdinaryIntakeStoreDoesNotExposeRestoreAuthority(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	bootstrapAdmin(t, environment)
+	if _, ok := environment.manager.IntakeStore().(intake.RestoreStore); ok {
+		t.Fatal("ordinary IntakeStore exposes restore authority")
+	}
+}
+
+func mustDecodeHex(t *testing.T, value string) []byte {
+	t.Helper()
+	decoded, err := hex.DecodeString(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decoded
+}
+
 func TestIntakeCommitAuditRollbackAndFailedUploadRelease(t *testing.T) {
 	environment := newTestEnvironment(t, 4)
 	bootstrapAdmin(t, environment)
@@ -1025,7 +1261,9 @@ func TestIntakeCommitAuditRollbackAndFailedUploadRelease(t *testing.T) {
 	if resources != 0 || uploadAudits != 0 {
 		t.Fatalf("resource audit rollback left resources=%d upload_audits=%d", resources, uploadAudits)
 	}
-	_, _ = environment.db.Exec(`DROP TRIGGER reject_upload_audit`)
+	if _, err := environment.db.Exec(`DROP TRIGGER reject_upload_audit`); err != nil {
+		t.Fatal(err)
+	}
 
 	service := newIntakeService(t, environment)
 	declared := int64(10)
@@ -1040,8 +1278,8 @@ func TestIntakeCommitAuditRollbackAndFailedUploadRelease(t *testing.T) {
 	if failed == 0 || failedReleased != failed {
 		t.Fatalf("failed intakes=%d released=%d", failed, failedReleased)
 	}
-	if err := migrate.VerifyLiveSchema(context.Background(), environment.db, migrate.SQLite); err != nil {
-		t.Fatalf("VerifyLiveSchema(after bound upload failure) error = %v", err)
+	if err := migrate.VerifyCatalogPrefixSchema(context.Background(), environment.db, migrate.SQLite, 6); err != nil {
+		t.Fatalf("VerifyCatalogPrefixSchema(v6 after bound upload failure) error = %v", err)
 	}
 }
 
@@ -2471,8 +2709,8 @@ func TestIntakeCleanupPendingTransitionsAreAtomicAndIdempotent(t *testing.T) {
 			}
 		})
 	}
-	if err := migrate.VerifyLiveSchema(context.Background(), environment.db, migrate.SQLite); err != nil {
-		t.Fatalf("VerifyLiveSchema() error = %v", err)
+	if err := migrate.VerifyCatalogPrefixSchema(context.Background(), environment.db, migrate.SQLite, 6); err != nil {
+		t.Fatalf("VerifyCatalogPrefixSchema(v6) error = %v", err)
 	}
 	if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("VerifyAuditChain() error = %v", err)

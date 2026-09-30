@@ -12,7 +12,6 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -116,10 +115,6 @@ func (value *optionalRFC3339) UnmarshalJSON(data []byte) error {
 type createTokenInput struct {
 	Name      string          `json:"name"`
 	Scopes    []authn.Scope   `json:"scopes"`
-	ExpiresAt optionalRFC3339 `json:"expires_at"`
-}
-
-type createShareInput struct {
 	ExpiresAt optionalRFC3339 `json:"expires_at"`
 }
 
@@ -381,13 +376,19 @@ func (a *app) bootstrap(c *gin.Context) {
 	user, err := a.auth.BootstrapNetwork(c.Request.Context(), authn.BootstrapNetworkRequest{
 		BootstrapRequest: authn.BootstrapRequest{
 			Username: input.Username, Password: []byte(input.Password),
-			Audit: auditMetadata(c.Request, authn.SourceAPI),
+			Audit: auditMetadata(c.Request, authn.SourceWeb),
 		},
 		Secret: secret,
 	})
 	if err != nil {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
+	}
+	if a.activateRuntime != nil {
+		if err := a.activateRuntime(c.Request.Context()); err != nil {
+			writeError(c.Writer, c.Request, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable", false)
+			return
+		}
 	}
 	writeJSON(c.Writer, http.StatusCreated, struct {
 		User userOutput `json:"user"`
@@ -917,139 +918,48 @@ func (a *app) getResource(c *gin.Context) {
 	}{Resource: publicResource(resource)})
 }
 
-func (a *app) deleteResource(c *gin.Context) {
-	authenticated, resourceID, ok := a.authenticateResource(c, true)
-	if !ok {
-		return
-	}
-	if err := requireEmptyBody(c.Request); err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
-		return
-	}
-	if err := a.auth.DeleteResource(c.Request.Context(), authenticated.actor, resourceID, auditMetadata(c.Request, authn.SourceWeb)); err != nil {
-		writeConcealedResourceError(c.Writer, c.Request, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
-}
-
-func (a *app) listShares(c *gin.Context) {
-	if err := requireEmptyBody(c.Request); err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
-		return
-	}
-	beforeID, limit, err := resourcePageQuery(c.Request)
-	if err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
-		return
-	}
-	authenticated, resourceID, ok := a.authenticateResource(c, false)
-	if !ok {
-		return
-	}
-	page, err := a.auth.ListShares(c.Request.Context(), authenticated.actor, resourceID, beforeID, limit)
-	if err != nil {
-		writeConcealedResourceError(c.Writer, c.Request, err)
-		return
-	}
-	writeJSON(c.Writer, http.StatusOK, struct {
-		Shares       []authn.Share `json:"shares"`
-		NextBeforeID int64         `json:"next_before_id,omitempty"`
-		HasMore      bool          `json:"has_more"`
-	}{Shares: page.Shares, NextBeforeID: page.NextBeforeID, HasMore: page.HasMore})
-}
-
-func (a *app) createShare(c *gin.Context) {
-	authenticated, resourceID, ok := a.authenticateResource(c, true)
-	if !ok {
-		return
-	}
-	var input createShareInput
-	if err := decodeJSON(c.Request, &input, 2<<10); err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
-		return
-	}
-	var expiresAt *time.Time
-	if input.ExpiresAt.present {
-		if !a.clock().Before(input.ExpiresAt.value) {
-			writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
-			return
-		}
-		expiresAt = &input.ExpiresAt.value
-	}
-	credentials, err := a.auth.CreateShare(c.Request.Context(), authenticated.actor, resourceID, expiresAt, auditMetadata(c.Request, authn.SourceWeb))
-	if err != nil {
-		writeConcealedResourceError(c.Writer, c.Request, err)
-		return
-	}
-	writeJSON(c.Writer, http.StatusCreated, struct {
-		Share     authn.Share `json:"share"`
-		SharePath string      `json:"share_path"`
-		ShareURL  string      `json:"share_url"`
-	}{
-		Share:     credentials.Metadata,
-		SharePath: "/s/" + url.PathEscape(credentials.Token),
-		ShareURL: func() string {
-			authority, _ := requestAuthority(c.Request)
-			return authority.Origin + "/s/" + url.PathEscape(credentials.Token)
-		}(),
-	})
-}
-
-func (a *app) revokeShare(c *gin.Context) {
-	authenticated, err := a.authenticate(c.Request, nil, true, true)
-	if err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
-		return
-	}
-	shareID, err := canonicalPositiveDecimal(c.Param("shareID"))
-	if err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
-		return
-	}
-	if err := requireEmptyBody(c.Request); err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
-		return
-	}
-	if err := a.auth.RevokeShare(c.Request.Context(), authenticated.actor, shareID, auditMetadata(c.Request, authn.SourceWeb)); err != nil {
-		writeConcealedResourceError(c.Writer, c.Request, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
-}
-
 func (a *app) downloadResource(c *gin.Context) {
 	authenticated, resourceID, ok := a.authenticateResource(c, false)
 	if !ok {
 		return
 	}
-	if err := requireEmptyBody(c.Request); err != nil {
-		writeMappedError(c.Writer, c.Request, err, false)
-		return
-	}
-	resource, err := a.auth.GetResource(c.Request.Context(), authenticated.actor, resourceID)
-	if err != nil {
+	if _, err := a.auth.GetResource(c.Request.Context(), authenticated.actor, resourceID); err != nil {
 		writeConcealedResourceError(c.Writer, c.Request, err)
 		return
 	}
-	a.streamResource(c.Writer, c.Request, resource)
-}
-
-func (a *app) resolveShare(c *gin.Context) {
-	if _, present := headerValues(c.Request.Header, "Authorization"); present {
-		writeError(c.Writer, c.Request, http.StatusNotFound, "not_found", "resource was not found", false)
+	if _, present := headerValues(c.Request.Header, "Range"); present {
+		writeMappedError(c.Writer, c.Request, errInvalidRequest, false)
 		return
 	}
 	if err := requireEmptyBody(c.Request); err != nil {
 		writeMappedError(c.Writer, c.Request, err, false)
 		return
 	}
-	resource, err := a.auth.ResolveShare(c.Request.Context(), c.Param("shareToken"))
+	preview := isResourcePreviewRoute(c.Request)
+	var resource authn.ResourceDownloadDescriptor
+	var err error
+	if preview {
+		resource, err = a.auth.AdmitResourcePreview(c.Request.Context(), authenticated.actor, resourceID)
+	} else {
+		resource, err = a.auth.AdmitResourceDownload(c.Request.Context(), authenticated.actor, resourceID)
+	}
 	if err != nil {
 		writeConcealedResourceError(c.Writer, c.Request, err)
 		return
 	}
-	a.streamResource(c.Writer, c.Request, resource)
+	admitted := resource.TrafficAttemptID != ""
+	defer func() {
+		if admitted {
+			_ = a.releaseTrafficAttempt(c.Request.Context(), resource.TrafficAttemptID)
+		}
+	}()
+	if preview && p3ApprovedInlineMIME(resource.InlineMIME) == "" {
+		writeConcealedResourceError(c.Writer, c.Request, authn.ErrNotFound)
+		return
+	}
+	if a.streamResource(c.Writer, c.Request, authenticated.actor, resource, &admitted) {
+		return
+	}
 }
 
 func (a *app) authenticateResource(c *gin.Context, csrf bool) (authenticated, int64, bool) {
@@ -1074,11 +984,11 @@ func writeConcealedResourceError(w http.ResponseWriter, r *http.Request, err err
 	writeMappedError(w, r, err, false)
 }
 
-func (a *app) streamResource(w http.ResponseWriter, r *http.Request, resource authn.Resource) {
+func (a *app) streamResource(w http.ResponseWriter, r *http.Request, actor authn.Actor, resource authn.ResourceDownloadDescriptor, admitted *bool) bool {
 	permit, ok := requestHashPermit(r)
 	if !ok {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
-		return
+		return false
 	}
 	blob, err := a.intake.OpenVerifiedBlob(r.Context(), intake.BlobDescriptor{
 		StorageKey: resource.StorageKey, ArtifactID: resource.ArtifactID,
@@ -1092,19 +1002,36 @@ func (a *app) streamResource(w http.ResponseWriter, r *http.Request, resource au
 			_ = blob.Close()
 		}
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
-		return
+		return false
 	}
 	defer blob.Close()
 	if blob.Size() != resource.Size || resource.Size < 0 {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
-		return
+		return false
 	}
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": resource.OriginalFilename})
+	dispositionType, contentType := "attachment", "application/octet-stream"
+	if isResourcePreviewRoute(r) {
+		dispositionType, contentType = "inline", resource.InlineMIME
+	}
+	disposition := mime.FormatMediaType(dispositionType, map[string]string{"filename": resource.OriginalFilename})
 	if disposition == "" {
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "request could not be completed", false)
-		return
+		return false
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
+	if err := a.auth.CommitResourceDownload(r.Context(), actor, resource); err != nil {
+		writeMappedError(w, r, err, false)
+		return false
+	}
+	*admitted = false
+	intent := resource.TrafficAttemptID != ""
+	outcome := authn.ShareV2TransferInterrupted
+	writer := &countingWriter{Writer: &bandwidthWriter{ctx: r.Context(), writer: w, limiter: a.bandwidth, policy: resource.Bandwidth}}
+	defer func() {
+		if intent {
+			_ = a.settleTrafficAttempt(r.Context(), resource.TrafficAttemptID, outcome, writer.written)
+		}
+	}()
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("Content-Length", strconv.FormatInt(resource.Size, 10))
 	w.Header().Set("Cache-Control", "no-store")
@@ -1112,11 +1039,41 @@ func (a *app) streamResource(w http.ResponseWriter, r *http.Request, resource au
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", httpsecurity.ContentSecurityPolicy)
 	w.WriteHeader(http.StatusOK)
-	writer := &bandwidthWriter{ctx: r.Context(), writer: w, limiter: a.bandwidth}
 	written, err := io.CopyBuffer(writer, io.LimitReader(blob, resource.Size), make([]byte, downloadCopyBufferSize))
-	if err != nil || written != resource.Size {
+	if err == nil && written == resource.Size {
+		outcome = authn.ShareV2TransferCompleted
+	}
+	settleErr := a.settleTrafficAttempt(r.Context(), resource.TrafficAttemptID, outcome, written)
+	if settleErr == nil {
+		intent = false
+	}
+	if err != nil || written != resource.Size || settleErr != nil {
 		panic(http.ErrAbortHandler)
 	}
+	return true
+}
+
+type countingWriter struct {
+	io.Writer
+	written int64
+}
+
+func (w *countingWriter) Write(value []byte) (int, error) {
+	n, err := w.Writer.Write(value)
+	w.written += int64(n)
+	return n, err
+}
+
+func (a *app) releaseTrafficAttempt(requestContext context.Context, attemptID string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestContext), 5*time.Second)
+	defer cancel()
+	return a.auth.ReleaseTrafficDownload(ctx, attemptID)
+}
+
+func (a *app) settleTrafficAttempt(requestContext context.Context, attemptID, outcome string, actualBytes int64) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestContext), 5*time.Second)
+	defer cancel()
+	return a.auth.SettleTrafficDownload(ctx, attemptID, outcome, actualBytes)
 }
 
 func (a *app) upload(c *gin.Context) {
@@ -1329,7 +1286,7 @@ func (p *multipartPayload) Read(buffer []byte) (int, error) {
 	if next != nil {
 		return 0, fmt.Errorf("%w: multipart request has extra parts", intake.ErrInvalidRequest)
 	}
-	if !errors.Is(err, io.EOF) || p.tracker.read != p.requestSize || !bytes.HasSuffix(p.tracker.tail, p.finalBoundary) {
+	if !errors.Is(err, io.EOF) || p.requestSize >= 0 && p.tracker.read != p.requestSize || !bytes.HasSuffix(p.tracker.tail, p.finalBoundary) {
 		return 0, fmt.Errorf("%w: malformed multipart trailer", intake.ErrInvalidRequest)
 	}
 	p.complete = true
@@ -1665,13 +1622,17 @@ func writeErrorPayload(w io.Writer, code, message, requestID string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, response interface{}) {
+	payload, err := json.Marshal(response)
+	if err != nil {
+		panic(err)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(response)
+	_, _ = w.Write(append(payload, '\n'))
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, status int, code, message string, bearer bool) {
-	if status == http.StatusUnauthorized && r.URL.Path == "/intakes" {
+	if status == http.StatusUnauthorized && (r.URL.Path == "/intakes" || r.URL.Path == "/api/v1/uploads/files") {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
 	requestID, _ := httpsecurity.RequestIDFromContext(r.Context())
@@ -1693,6 +1654,17 @@ func writeLoginError(w http.ResponseWriter, r *http.Request, err error) {
 
 func writeCommitUnknown(w http.ResponseWriter, r *http.Request, resourceID int64) {
 	requestID, _ := httpsecurity.RequestIDFromContext(r.Context())
+	if r.URL.Path == "/api/v1/uploads/files" || r.URL.Path == "/api/v1/uploads/text" {
+		type response struct {
+			Error      errorEnvelopeDetail `json:"error"`
+			ResourceID int64               `json:"resource_id,omitempty"`
+		}
+		writeJSON(w, http.StatusInternalServerError, response{
+			Error:      errorEnvelopeDetail{Code: "commit_unknown", Message: "upload outcome requires reconciliation", RequestID: requestID},
+			ResourceID: resourceID,
+		})
+		return
+	}
 	type reconciliation struct {
 		ResourceID int64 `json:"resource_id,omitempty"`
 	}
@@ -1713,46 +1685,121 @@ func writeCommitUnknown(w http.ResponseWriter, r *http.Request, resourceID int64
 	})
 }
 
+type errorEnvelopeDetail struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"request_id"`
+}
+
 func writeMappedError(w http.ResponseWriter, r *http.Request, err error, bearer bool) {
 	var limited rateLimitError
+	p1 := strings.HasPrefix(r.URL.Path, "/api/v1/") || isAnonymousSharePath(r.URL.Path)
+	p2Upload := r.URL.Path == "/api/v1/uploads/files" || r.URL.Path == "/api/v1/uploads/text"
+	imageUpload := r.URL.Path == "/api/v1/uploads/images" || r.URL.Path == "/api/v1/uploads/images/session"
 	switch {
 	case errors.As(err, &limited):
 		w.Header().Set("Retry-After", canonicalRetryAfter(limited.retryAfter))
+		if p1 {
+			writeError(w, r, http.StatusTooManyRequests, "rate_limited", "request rate limit exceeded", false)
+			return
+		}
 		writeError(w, r, http.StatusTooManyRequests, "too_many_requests", "too many requests", false)
 	case errors.Is(err, authn.ErrPreAuthCapacity), errors.Is(err, authn.ErrAuthenticationCapacity):
 		w.Header().Set("Retry-After", canonicalRetryAfter(authn.PreAuthLifetime))
+		if p1 {
+			writeError(w, r, http.StatusTooManyRequests, "rate_limited", "request rate limit exceeded", false)
+			return
+		}
 		writeError(w, r, http.StatusTooManyRequests, "too_many_requests", "too many requests", false)
 	case errors.Is(err, httpsecurity.ErrJSONContentType):
+		if p1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
+			return
+		}
 		writeError(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "content type is not supported", false)
-	case errors.Is(err, httpsecurity.ErrJSONBodyTooLarge), errors.Is(err, intake.ErrFileTooLarge):
+	case errors.Is(err, httpsecurity.ErrJSONBodyTooLarge):
+		if p1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
+			return
+		}
+		writeError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "request payload is too large", false)
+	case errors.Is(err, intake.ErrFileTooLarge):
+		if p2Upload || imageUpload {
+			writeError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "request is not valid", false)
+			return
+		}
+		if p1 {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
+			return
+		}
 		writeError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "request payload is too large", false)
 	case errors.Is(err, httpsecurity.ErrOrigin), errors.Is(err, httpsecurity.ErrFetchSite):
+		if p1 {
+			writeError(w, r, http.StatusForbidden, "permission_denied", "permission was denied", false)
+			return
+		}
 		writeError(w, r, http.StatusForbidden, "origin_rejected", "browser request was rejected", false)
 	case errors.Is(err, authn.ErrCSRF):
+		if p1 {
+			writeError(w, r, http.StatusForbidden, "permission_denied", "permission was denied", false)
+			return
+		}
 		writeError(w, r, http.StatusForbidden, "csrf_rejected", "browser request was rejected", false)
 	case errors.Is(err, authn.ErrReauthenticationFailed):
 		writeError(w, r, http.StatusUnauthorized, "reauthentication_failed", "reauthentication failed", false)
 	case errors.Is(err, authn.ErrUnauthenticated), errors.Is(err, intake.ErrUnauthenticated), errors.Is(err, authn.ErrInvalidCredentials), errors.Is(err, authn.ErrRevoked):
+		if p1 {
+			writeError(w, r, http.StatusUnauthorized, "unauthenticated", "authentication failed", false)
+			return
+		}
 		writeError(w, r, http.StatusUnauthorized, "authentication_failed", "authentication failed", bearer)
 	case errors.Is(err, authn.ErrInsufficientScope), errors.Is(err, authn.ErrPermissionDenied):
 		writeError(w, r, http.StatusForbidden, "permission_denied", "permission was denied", bearer)
+	case errors.Is(err, authn.ErrTrafficQuotaExceeded):
+		writeError(w, r, http.StatusForbidden, "traffic_quota_exceeded", "monthly traffic quota is exceeded", false)
 	case errors.Is(err, authn.ErrBootstrapDenied):
 		writeError(w, r, http.StatusForbidden, "bootstrap_denied", "bootstrap was denied", false)
+	case errors.Is(err, authn.ErrConflict) && p1:
+		writeError(w, r, http.StatusConflict, "conflict", "request conflicts with current state", false)
 	case errors.Is(err, authn.ErrAlreadyInstalled), errors.Is(err, authn.ErrNoChange), errors.Is(err, authn.ErrShareCapacity):
 		writeError(w, r, http.StatusConflict, "conflict", "request conflicts with current state", false)
 	case errors.Is(err, authn.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "resource was not found", false)
 	case errors.Is(err, intake.ErrTooManyConcurrent):
 		w.Header().Set("Retry-After", "1")
+		if p1 {
+			writeError(w, r, http.StatusTooManyRequests, "rate_limited", "request rate limit exceeded", false)
+			return
+		}
 		writeError(w, r, http.StatusTooManyRequests, "too_many_requests", "too many requests", false)
 	case errors.Is(err, errLengthRequired):
 		writeError(w, r, http.StatusLengthRequired, "length_required", "content length is required", false)
 	case errors.Is(err, intake.ErrActiveContent), errors.Is(err, intake.ErrTypeMismatch):
+		if p2Upload {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
+			return
+		}
 		writeError(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "content type is not supported", false)
 	case errors.Is(err, intake.ErrCapacity):
+		if p2Upload || imageUpload {
+			writeError(w, r, http.StatusInsufficientStorage, "insufficient_storage", "storage capacity is insufficient", false)
+			return
+		}
+		if p1 {
+			writeError(w, r, http.StatusForbidden, "quota_exceeded", "storage quota is exceeded", false)
+			return
+		}
 		writeError(w, r, http.StatusInsufficientStorage, "insufficient_storage", "storage capacity is insufficient", false)
+	case errors.Is(err, intake.ErrQuotaExceeded):
+		writeError(w, r, http.StatusForbidden, "quota_exceeded", "storage quota is exceeded", false)
 	case errors.Is(err, intake.ErrCommitUnknown):
 		writeCommitUnknown(w, r, 0)
+	case errors.Is(err, authn.ErrDeleteResourceUnknown), errors.Is(err, authn.ErrRestoreResourceUnknown), errors.Is(err, authn.ErrPurgeRequestUnknown):
+		writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable", false)
+	case errors.Is(err, authn.ErrServiceUnavailable):
+		writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "service is unavailable", false)
+	case errors.Is(err, intake.ErrParserLimit) && p2Upload:
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "request is not valid", false)
 	case errors.Is(err, errInvalidRequest), errors.Is(err, authn.ErrInvalidInput),
 		errors.Is(err, httpsecurity.ErrJSONBodyEmpty), errors.Is(err, httpsecurity.ErrJSONMultipleValues),
 		errors.Is(err, httpsecurity.ErrInvalidRedirect), errors.Is(err, intake.ErrExpectedSize),

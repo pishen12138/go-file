@@ -20,8 +20,12 @@ import (
 const testHTTPListenerAddress = "127.0.0.1:3000"
 
 func newHTTPListenerTestEnvironment(t *testing.T, connections int, address string) testEnvironment {
+	return newHTTPListenerTestEnvironmentAtVersion(t, connections, address, 6)
+}
+
+func newHTTPListenerTestEnvironmentAtVersion(t *testing.T, connections int, address string, version int) testEnvironment {
 	t.Helper()
-	environment := newTestEnvironment(t, connections)
+	environment := newTestEnvironmentAtVersion(t, connections, version)
 	if err := environment.manager.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +44,17 @@ func newHTTPListenerTestEnvironment(t *testing.T, connections int, address strin
 	environment.manager = manager
 	t.Cleanup(func() { _ = manager.Close() })
 	return environment
+}
+
+func TestFreshV10HTTPListenerBootstrapPreservesShareAuthority(t *testing.T) {
+	environment := newHTTPListenerTestEnvironmentAtVersion(t, 4, testHTTPListenerAddress, 10)
+	bootstrapAdmin(t, environment)
+	if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("VerifyAuditChain(fresh v10 listener) error = %v", err)
+	}
+	if err := environment.manager.ReconcileResources(context.Background()); err != nil {
+		t.Fatalf("ReconcileResources(fresh v10 listener) error = %v", err)
+	}
 }
 
 func TestOperatorHTTPListenerOptionsRequireCanonicalTCPAuthority(t *testing.T) {
@@ -315,7 +330,7 @@ func TestHTTPListenerReplayRejectsRechainedSemanticTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rewriteHTTPListenerAuditHistoryTx(t, environment, tx, func(record *auditRecord) {
+	rewriteAuditHistoryTx(t, environment, tx, func(record *auditRecord) {
 		if record.Event.Action == "listener.http.enable" {
 			record.Event.Before["updated_at"] = int64(1)
 		}
@@ -349,7 +364,7 @@ func TestSetHTTPListenerControlRehashesLegacyPasswordInMutation(t *testing.T) {
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}
-	rewriteHTTPListenerAuditHistoryTx(t, environment, tx, func(record *auditRecord) {
+	rewriteAuditHistoryTx(t, environment, tx, func(record *auditRecord) {
 		if record.Event.Action == "install.bootstrap" {
 			record.Event.After = environment.manager.userAuthorityAuditState(projection)
 			record.Event.After["key_set_binding"] = environment.manager.keySetBinding()
@@ -389,7 +404,11 @@ type httpListenerAuditHistoryItem struct {
 	record   auditRecord
 }
 
-func rewriteHTTPListenerAuditHistoryTx(t *testing.T, environment testEnvironment, tx *sql.Tx, mutate func(*auditRecord)) {
+func rewriteAuditHistoryTx(t *testing.T, environment testEnvironment, tx *sql.Tx, mutate func(*auditRecord)) {
+	rewriteAuditHistoryAtTx(t, environment, tx, func(_ *int64, record *auditRecord) { mutate(record) })
+}
+
+func rewriteAuditHistoryAtTx(t *testing.T, environment testEnvironment, tx *sql.Tx, mutate func(*int64, *auditRecord)) {
 	t.Helper()
 	rows, err := tx.Query(`SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events ORDER BY event_id`)
 	if err != nil {
@@ -415,18 +434,22 @@ func rewriteHTTPListenerAuditHistoryTx(t *testing.T, environment testEnvironment
 		_ = tx.Rollback()
 		t.Fatal(err)
 	}
+	for index := range history {
+		mutate(&history[index].occurred, &history[index].record)
+	}
 	previous := make([]byte, sha256.Size)
 	var lastID, lastOccurred int64
 	var lastHash []byte
 	for _, item := range history {
-		mutate(&item.record)
-		_, beforeJSON, afterJSON, canonical, err := canonicalHistoricalAuditEvent(item.eventID, fromMicros(item.occurred), item.record)
+		stored, beforeJSON, afterJSON, canonical, err := canonicalHistoricalAuditEvent(item.eventID, fromMicros(item.occurred), item.record)
 		if err != nil {
 			_ = tx.Rollback()
 			t.Fatalf("canonical audit event %d/%s: %v", item.eventID, item.record.Event.Action, err)
 		}
 		eventHash := keyedHMAC(environment.keys.Audit, "audit-event", previous, canonical)
-		if _, err := tx.Exec(`UPDATE m1_audit_events SET before_json = ?, after_json = ?, previous_hash = ?, event_hash = ? WHERE event_id = ?`, beforeJSON, afterJSON, previous, eventHash, item.eventID); err != nil {
+		if _, err := tx.Exec(`UPDATE m1_audit_events SET occurred_at = ?, actor_user_id = ?, auth_method = ?, target_type = ?, target_id = ?, action = ?, result = ?, reason = ?, request_id = ?, source_channel = ?, before_json = ?, after_json = ?, previous_hash = ?, event_hash = ? WHERE event_id = ?`,
+			stored.OccurredAt, stored.ActorUserID, stored.AuthMethod, stored.TargetType, stored.TargetID, stored.Action, stored.Result, stored.Reason,
+			stored.RequestID, stored.Source, beforeJSON, afterJSON, previous, eventHash, item.eventID); err != nil {
 			_ = tx.Rollback()
 			t.Fatal(err)
 		}

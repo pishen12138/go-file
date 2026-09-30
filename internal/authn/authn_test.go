@@ -53,18 +53,24 @@ type testEnvironment struct {
 }
 
 func newTestEnvironment(t *testing.T, connections int) testEnvironment {
+	return newTestEnvironmentAtVersion(t, connections, 6)
+}
+
+func newP1TestEnvironment(t *testing.T, connections int) testEnvironment {
+	return newTestEnvironmentAtVersion(t, connections, 7)
+}
+
+func newTestEnvironmentAtVersion(t *testing.T, connections, version int) testEnvironment {
 	t.Helper()
 	name := strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())
-	dsn := fmt.Sprintf("file:authn-review-%s?mode=memory&cache=shared&_foreign_keys=on&_busy_timeout=10000", name)
+	dsn := fmt.Sprintf("file:authn-review-%s-v%d?mode=memory&cache=shared&_foreign_keys=on&_busy_timeout=10000", name, version)
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	db.SetMaxOpenConns(connections)
 	t.Cleanup(func() { _ = db.Close() })
-	if err := migrate.Apply(context.Background(), db, migrate.SQLite); err != nil {
-		t.Fatalf("migrate.Apply() error = %v", err)
-	}
+	applyTestMigrationPrefix(t, db, version)
 	hasher, err := password.New(password.Options{MaxConcurrency: 32, Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +89,47 @@ func newTestEnvironment(t *testing.T, connections int) testEnvironment {
 		t.Fatalf("New() error = %v", err)
 	}
 	return testEnvironment{db: db, dsn: dsn, manager: manager, clock: clock, keys: keys, shareKey: shareKey, secret: secret}
+}
+
+func applyTestMigrationPrefix(t *testing.T, db *sql.DB, version int) {
+	t.Helper()
+	catalog := migrate.Catalog()
+	if version < 1 || version > len(catalog) {
+		t.Fatalf("invalid test migration version %d", version)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_migrations (
+    version INTEGER NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    checksum TEXT NOT NULL,
+    dirty INTEGER NOT NULL CHECK (dirty IN (0, 1)),
+    applied_at INTEGER NOT NULL
+)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE schema_migration_lock (id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migration_lock (id) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range catalog[:version] {
+		statements, err := migration.Statements(migrate.SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatalf("apply test migration %d: %v", migration.Version(), err)
+			}
+		}
+		checksum, err := migration.Checksum(migrate.SQLite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, ?, ?, 0, ?)`, migration.Version(), migration.Name(), checksum, migration.Version()); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func requestAudit(source Source) AuditMetadata {
@@ -865,6 +912,39 @@ func TestPasswordVerificationCapacityDoesNotBlockEstablishedCredentials(t *testi
 	}
 	if _, err := environment.manager.AuthenticateToken(context.Background(), token.Token, requestAudit(SourceAPI), ScopeUpload); err != nil {
 		t.Fatalf("AuthenticateToken() while login slots full = %v", err)
+	}
+}
+
+func TestValidationStringLengthContractsUseUnicodeCodePoints(t *testing.T) {
+	for _, contract := range []struct {
+		name     string
+		validate func(string) error
+		limit    int
+	}{
+		{name: "username", validate: validateUsername, limit: 191},
+		{name: "token name", validate: validateName, limit: 255},
+		{name: "group name", validate: validateGroupName, limit: 255},
+	} {
+		for _, boundary := range []struct {
+			name  string
+			value string
+			valid bool
+		}{
+			{name: "ASCII maximum", value: strings.Repeat("a", contract.limit), valid: true},
+			{name: "ASCII over maximum", value: strings.Repeat("a", contract.limit+1)},
+			{name: "multibyte maximum", value: strings.Repeat("\u754c", contract.limit), valid: true},
+			{name: "multibyte over maximum", value: strings.Repeat("\u754c", contract.limit+1)},
+		} {
+			t.Run(contract.name+"/"+boundary.name, func(t *testing.T) {
+				err := contract.validate(boundary.value)
+				if boundary.valid && err != nil {
+					t.Fatalf("maximum-length value was rejected: %v", err)
+				}
+				if !boundary.valid && !errors.Is(err, ErrInvalidInput) {
+					t.Fatalf("over-length value error = %v, want ErrInvalidInput", err)
+				}
+			})
+		}
 	}
 }
 

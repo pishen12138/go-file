@@ -8,7 +8,175 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"time"
+
+	"go-file/internal/migrate"
 )
+
+func TestLegacySealInitializesEmptyP1Authority(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	admin := bootstrapAdmin(t, environment)
+	other, _ := addUser(t, environment, "legacy-p1-user", RoleUser)
+	session := beginAndLogin(t, environment, admin.Username, testPassword, SourceWeb)
+	legacyToken := createToken(t, environment, session.Session.Actor, "legacy-p1-token", []Scope{ScopeUpload}, nil)
+	rewriteAuthorityHistoryAsLegacy(t, environment)
+	activateEmptyP1Schema(t, environment)
+
+	tx, err := environment.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedDigest, err := environment.manager.legacyTokenInventoryDigestTx(context.Background(), tx)
+	_ = tx.Rollback()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	maintenance, err := NewMaintenance(legacySealMaintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.Close()
+	newPassword := []byte("new P1 recovery administrator password")
+	if err := maintenance.LegacySeal(context.Background(), admin.Username, newPassword); err != nil {
+		t.Fatalf("LegacySeal(empty P1) error = %v", err)
+	}
+	if err := maintenance.VerifyRestoreComplete(context.Background()); err != nil {
+		t.Fatalf("VerifyRestoreComplete(empty P1) error = %v", err)
+	}
+
+	var users, groups, memberships, overrides, v1Tokens, v2Tokens, scopes, authorities int64
+	if err := environment.db.QueryRow(`SELECT (SELECT COUNT(*) FROM m1_users), (SELECT COUNT(*) FROM m3_groups), (SELECT COUNT(*) FROM m3_user_group_memberships), (SELECT COUNT(*) FROM m3_user_policy_overrides), (SELECT COUNT(*) FROM m1_api_tokens), (SELECT COUNT(*) FROM m3_api_tokens), (SELECT COUNT(*) FROM m3_api_token_scopes), (SELECT COUNT(*) FROM m3_api_token_authority)`).
+		Scan(&users, &groups, &memberships, &overrides, &v1Tokens, &v2Tokens, &scopes, &authorities); err != nil {
+		t.Fatal(err)
+	}
+	if users != 2 || groups != 2 || memberships != users || overrides != users || v1Tokens != 0 || v2Tokens != 0 || scopes != 0 || authorities != 1 {
+		t.Fatalf("P1 seal cardinality users/groups/memberships/overrides/v1/v2/scopes/authority = %d/%d/%d/%d/%d/%d/%d/%d", users, groups, memberships, overrides, v1Tokens, v2Tokens, scopes, authorities)
+	}
+	var storedDigest, legacyState, v2State, authMethod, reason, requestID, source string
+	var actor sql.NullInt64
+	var transitionEvent, sealEvent int64
+	if err := environment.db.QueryRow(`SELECT a.legacy_inventory_digest, a.legacy_v1_state, a.v2_state, e.event_id, e.actor_user_id, e.auth_method, e.reason, e.request_id, e.source_channel, (SELECT event_id FROM m1_audit_events WHERE action = 'operator.legacy_seal') FROM m3_api_token_authority a JOIN m1_audit_events e ON e.event_id = a.cutover_event_id WHERE a.id = 1`).
+		Scan(&storedDigest, &legacyState, &v2State, &transitionEvent, &actor, &authMethod, &reason, &requestID, &source, &sealEvent); err != nil {
+		t.Fatal(err)
+	}
+	if storedDigest != expectedDigest || legacyState != "disabled" || v2State != "enabled" || actor.Valid || authMethod != string(AuthMethodSystem) || reason != "legacy_api_token_authority_disabled" || requestID != p1AuthorityRequestID || source != string(SourceCLI) || transitionEvent <= 0 || sealEvent != transitionEvent+1 {
+		t.Fatalf("P1 seal authority digest/state/event = %q/%s/%s/%d/%v/%s/%s/%s/%s/%d", storedDigest, legacyState, v2State, transitionEvent, actor, authMethod, reason, requestID, source, sealEvent)
+	}
+	var adminGroup, otherGroup string
+	if err := environment.db.QueryRow(`SELECT g.system_key FROM m3_user_group_memberships m JOIN m3_groups g ON g.id = m.group_id WHERE m.user_id = ?`, admin.ID).Scan(&adminGroup); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT g.system_key FROM m3_user_group_memberships m JOIN m3_groups g ON g.id = m.group_id WHERE m.user_id = ?`, other.ID).Scan(&otherGroup); err != nil {
+		t.Fatal(err)
+	}
+	if adminGroup != SystemGroupDefaultAdmin || otherGroup != SystemGroupDefaultUser {
+		t.Fatalf("P1 seal groups admin/user = %q/%q", adminGroup, otherGroup)
+	}
+	if _, err := environment.manager.AuthenticateToken(context.Background(), legacyToken.Token, requestAudit(SourceAPI), ScopeUpload); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("AuthenticateToken(sealed legacy token) error = %v", err)
+	}
+	recovery, err := loginAttempt(environment, admin.Username, newPassword)
+	if err != nil {
+		t.Fatalf("Login(P1 recovery administrator) error = %v", err)
+	}
+	policy, err := environment.manager.ResolveEffectivePolicy(context.Background(), recovery.Session.Actor)
+	if err != nil || policy.Group.SystemKey == nil || *policy.Group.SystemKey != SystemGroupDefaultAdmin {
+		t.Fatalf("ResolveEffectivePolicy(P1 recovery administrator) = %+v, %v", policy, err)
+	}
+	if _, err := environment.manager.CreateTokenV2(context.Background(), recovery.Session.Actor, CreateTokenV2Request{
+		Name: "post-seal-v2", Scopes: []TokenScope{TokenScopeUploadFile}, ExpiresAt: environment.clock.Now().Add(time.Hour), Audit: requestAudit(SourceWeb),
+	}); err != nil {
+		t.Fatalf("CreateTokenV2(after P1 seal) error = %v", err)
+	}
+}
+
+func TestLegacySealRejectsPartialP1Authority(t *testing.T) {
+	environment := newTestEnvironment(t, 2)
+	admin := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, admin.Username, testPassword, SourceWeb)
+	legacyToken := createToken(t, environment, session.Session.Actor, "partial-p1-token", []Scope{ScopeUpload}, nil)
+	rewriteAuthorityHistoryAsLegacy(t, environment)
+	activateEmptyP1Schema(t, environment)
+	now := environment.clock.Now().UnixMicro()
+	if _, err := environment.db.Exec(`INSERT INTO m3_groups (system_key, name, status, policy_version, can_login, can_upload_web, can_upload_api, can_publish_public, can_create_private_share, can_share_folder, can_create_api_token, storage_quota_bytes, max_file_size_bytes, max_file_count, monthly_egress_bytes, download_bandwidth_bps, max_share_lifetime_seconds, max_share_downloads, created_at, updated_at) VALUES ('default_admin', 'Default administrators', 'active', 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	var beforeHead int64
+	var beforePassword []byte
+	if err := environment.db.QueryRow(`SELECT last_event_id FROM m1_audit_head WHERE id = 1`).Scan(&beforeHead); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT password_hash FROM m1_users WHERE id = ?`, admin.ID).Scan(&beforePassword); err != nil {
+		t.Fatal(err)
+	}
+	maintenance, err := NewMaintenance(legacySealMaintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.Close()
+	if err := maintenance.LegacySeal(context.Background(), admin.Username, []byte("new recovery administrator password")); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("LegacySeal(partial P1) error = %v, want ErrAuditIntegrity", err)
+	}
+	var afterHead, groups, tokens, seals int64
+	var afterPassword []byte
+	if err := environment.db.QueryRow(`SELECT last_event_id FROM m1_audit_head WHERE id = 1`).Scan(&afterHead); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT password_hash FROM m1_users WHERE id = ?`, admin.ID).Scan(&afterPassword); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT (SELECT COUNT(*) FROM m3_groups), (SELECT COUNT(*) FROM m1_api_tokens WHERE id = ?), (SELECT COUNT(*) FROM m1_audit_events WHERE action = 'operator.legacy_seal')`, legacyToken.Metadata.ID).Scan(&groups, &tokens, &seals); err != nil {
+		t.Fatal(err)
+	}
+	if beforeHead != afterHead || !bytes.Equal(beforePassword, afterPassword) || groups != 1 || tokens != 1 || seals != 0 {
+		t.Fatalf("partial P1 rejection mutated head/password/groups/tokens/seals = %d/%v/%d/%d/%d", afterHead-beforeHead, !bytes.Equal(beforePassword, afterPassword), groups, tokens, seals)
+	}
+}
+
+func TestLegacySealUsesExistingP1Authority(t *testing.T) {
+	environment := newTestEnvironment(t, 4)
+	admin := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, admin.Username, testPassword, SourceWeb)
+	createToken(t, environment, session.Session.Actor, "transitioned-token", []Scope{ScopeUpload}, nil)
+	rewriteAuthorityHistoryAsLegacy(t, environment)
+	activateEmptyP1Schema(t, environment)
+	tx, err := environment.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := environment.manager.legacyTokenInventoryDigestTx(context.Background(), tx)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	record := auditRecord{AuthMethod: AuthMethodSystem, Metadata: AuditMetadata{RequestID: p1AuthorityRequestID, Source: SourceCLI}}
+	if err := environment.manager.appendDefaultP1AuthorityTx(context.Background(), tx, environment.clock.Now(), digest, record); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	maintenance, err := NewMaintenance(legacySealMaintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maintenance.Close()
+	if err := maintenance.LegacySeal(context.Background(), admin.Username, []byte("new transitioned recovery password")); err != nil {
+		t.Fatalf("LegacySeal(existing P1) error = %v", err)
+	}
+	var groups, authorities, transitions, tokens int64
+	if err := environment.db.QueryRow(`SELECT (SELECT COUNT(*) FROM m3_groups), (SELECT COUNT(*) FROM m3_api_token_authority), (SELECT COUNT(*) FROM m1_audit_events WHERE action = 'api_token_authority.transition'), (SELECT COUNT(*) FROM m1_api_tokens)`).Scan(&groups, &authorities, &transitions, &tokens); err != nil {
+		t.Fatal(err)
+	}
+	if groups != 2 || authorities != 1 || transitions != 1 || tokens != 0 {
+		t.Fatalf("existing P1 seal groups/authority/transitions/tokens = %d/%d/%d/%d", groups, authorities, transitions, tokens)
+	}
+	if err := maintenance.VerifyRestoreComplete(context.Background()); err != nil {
+		t.Fatalf("VerifyRestoreComplete(existing P1) error = %v", err)
+	}
+}
 
 func TestLegacySealEstablishesModernAuthorityAndInvalidatesLegacyCapabilities(t *testing.T) {
 	environment := newTestEnvironment(t, 4)
@@ -379,6 +547,35 @@ func rewriteAuthorityHistoryAsLegacy(t *testing.T, environment testEnvironment) 
 		t.Fatal("legacy fixture has no audit events")
 	}
 	if _, err := tx.Exec(`UPDATE m1_audit_head SET last_event_id = ?, last_event_hash = ?, anchor_hmac = ?, updated_at = ? WHERE id = 1`, lastID, lastHash, environment.manager.auditAnchor(lastID, lastHash), lastOccurred); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func activateEmptyP1Schema(t *testing.T, environment testEnvironment) {
+	t.Helper()
+	migration := migrate.Catalog()[6]
+	statements, err := migration.Statements(migrate.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := environment.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checksum, err := migration.Checksum(migrate.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO schema_migrations (version, name, checksum, dirty, applied_at) VALUES (?, ?, ?, 0, ?)`, migration.Version(), migration.Name(), checksum, migration.Version()); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

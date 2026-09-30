@@ -1,0 +1,38 @@
+<template>
+  <main id="setup-view" class="setup-shell" hidden>
+    <section class="setup-aside" aria-labelledby="setup-title">
+      <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">GFS</span><span class="brand-name" data-i18n="brand.name">文件中转台</span></div>
+      <div class="setup-statement"><p class="eyebrow" data-i18n="setup.eyebrow">一次性初始化</p><h1 id="setup-title"><span data-i18n="setup.titleLine1">创建首个</span><br><span data-i18n="setup.titleLine2">管理空间</span></h1><p data-i18n="setup.description">创建初始管理员账户。数据库、监听器、TLS、代理和密钥设置仍由运维人员控制。</p></div>
+      <ol class="setup-steps" aria-label="初始化进度" data-i18n-aria-label="setup.progressLabel"><li class="active"><span>01</span> <span data-i18n="setup.progressAdmin">管理员</span></li><li><span>02</span> <span data-i18n="setup.progressLogin">登录</span></li></ol>
+    </section>
+    <section class="setup-card" aria-labelledby="setup-form-title">
+      <div><p class="sequence" data-i18n="setup.sequence">01 / 管理员</p><h2 id="setup-form-title" data-i18n="setup.formTitle">初始化访问权限</h2><p class="muted" data-i18n="setup.help">使用运行中进程直接提供的一次性初始化令牌。</p></div>
+      <form id="setup-form" class="stacked-form">
+        <label for="setup-username" data-i18n="setup.username">管理员用户名</label><input id="setup-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <label for="setup-password" data-i18n="common.password">密码</label><input id="setup-password" type="password" autocomplete="new-password" required>
+        <label for="setup-password-confirm" data-i18n="setup.confirmPassword">确认密码</label><input id="setup-password-confirm" type="password" autocomplete="new-password" required>
+        <label for="setup-token" data-i18n="setup.token">初始化令牌</label><input id="setup-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="text" required>
+        <p class="field-hint" data-i18n="setup.tokenHint">43 个字符，使用规范的无填充 base64url 格式。</p>
+        <button id="setup-button" class="button button-primary button-wide" type="submit" data-i18n="setup.createButton">创建管理员</button>
+      </form>
+      <p id="setup-status" class="status-line" role="status" aria-live="polite"></p>
+      <button id="setup-recheck" class="button button-secondary" type="button" hidden data-i18n="setup.recheck">复查安装状态</button>
+    </section>
+  </main>
+  <main id="login-view" class="login-shell" hidden>
+    <section class="login-intro" aria-labelledby="login-title">
+      <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">GFS</span><span class="brand-name" data-i18n="brand.name">文件中转台</span></div>
+      <div class="login-statement"><p class="eyebrow" data-i18n="login.eyebrow">私有文件交换</p><h1 id="login-title"><span data-i18n="login.titleLine1">文件流转</span><br><span data-i18n="login.titleLine2">控制始终在手</span></h1><p data-i18n="login.description">上传任意格式的文件，管理全部资源，并按需创建或撤销分享链接。</p></div>
+      <p class="system-note"><span aria-hidden="true"></span> <span data-i18n="login.sessionNote">同源浏览器会话</span></p>
+    </section>
+    <section class="login-card" aria-labelledby="sign-in-title">
+      <div><p class="sequence" data-i18n="login.sequence">01 / 身份验证</p><h2 id="sign-in-title" data-i18n="login.formTitle">进入文件中转台</h2><p class="muted" data-i18n="login.help">使用账户凭据继续。</p></div>
+      <form id="login-form" class="stacked-form">
+        <label for="username" data-i18n="common.username">用户名</label><input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        <label for="password" data-i18n="common.password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button id="login-button" class="button button-primary button-wide" type="submit" data-i18n="login.button">登录</button>
+      </form>
+      <p id="login-status" class="status-line" role="status" aria-live="polite" data-i18n-runtime="login.checking" data-i18n-values="{}">正在检查会话...</p>
+    </section>
+  </main>
+</template>

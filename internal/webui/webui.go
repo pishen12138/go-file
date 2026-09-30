@@ -16,6 +16,8 @@ var (
 	indexHTML = mustReadAsset("assets/index.html")
 	appCSS    = mustReadAsset("assets/app.css")
 	appJS     = mustReadAsset("assets/app.js")
+	vueCSS    = mustReadAsset("assets/vue.css")
+	vueJS     = mustReadAsset("assets/vue.js")
 )
 
 // Handler returns a concurrency-safe handler for the exact web UI routes.
@@ -48,6 +50,14 @@ func serveHTTP(w http.ResponseWriter, r *http.Request) {
 		cacheControl = "public, max-age=300, must-revalidate"
 	case "/assets/app.js":
 		contents = appJS
+		contentType = "text/javascript; charset=utf-8"
+		cacheControl = "public, max-age=300, must-revalidate"
+	case "/assets/vue.css":
+		contents = vueCSS
+		contentType = "text/css; charset=utf-8"
+		cacheControl = "public, max-age=300, must-revalidate"
+	case "/assets/vue.js":
+		contents = vueJS
 		contentType = "text/javascript; charset=utf-8"
 		cacheControl = "public, max-age=300, must-revalidate"
 	default:

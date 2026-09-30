@@ -17,6 +17,22 @@ until mechanical evidence closes all obligations or a remaining legal ambiguity 
 
 ## Embedded Browser Assets
 
+### Vue 3.5.43
+
+- Files: `internal/webui/assets/vue.js`, `internal/webui/assets/vue.css`
+- Source: `https://www.npmjs.com/package/vue/v/3.5.43`
+- Upstream source: `https://github.com/vuejs/core/tree/v3.5.43`
+- JavaScript SHA-256: `8cc98a7548c347976014dddd250fcfe6146ae772023b65af6bf1aea1e1fb8adb`
+- CSS SHA-256: `fc39a1774be011949ad9b85001f9ea964fd4eab424317ec612710bcc1c7f5b37`
+- License: MIT
+- Distribution: Vue runtime compiled into the active embedded public, Share, usage, API Token, upload, recycle-bin, private-library, owner-Publication, administrator and authentication-template slices
+- Notice: Copyright (c) 2018-present, Yuxi (Evan) You
+
+The complete Vue MIT terms are retained in `LICENSE-MIT-VUE.md`. The exact
+frontend dependency graph and package archive integrity values are locked by
+`web/package-lock.json`; release-candidate source archives, build-host identity,
+frontend SBOM and clean-cache reproduction remain open.
+
 ### Marked 4.0.17
 
 - File: `common/public/lib/marked.umd.min.js`
@@ -64,7 +80,7 @@ complete copyright, permission, and disclaimer text is packaged in
 
 ## Go Runtime Components
 
-These are the 19 non-standard-library modules in the production root package
+These are the 20 non-standard-library modules in the production root package
 dependency closure as reported by `go list -deps .`.
 
 | Module | Version | License | License source | License file SHA-256 |
@@ -83,6 +99,7 @@ dependency closure as reported by `go list -deps .`.
 | github.com/pelletier/go-toml/v2 | v2.2.0 | MIT | `https://github.com/pelletier/go-toml/tree/v2.2.0` | `26844e4b53c5adec04e557fd7dfef281cc0205a7d355626b1c68b778b99e9e7b` |
 | github.com/ugorji/go/codec | v1.2.12 | MIT | `https://github.com/ugorji/go/tree/codec/v1.2.12` | `c8a84b926246b4ac76e3810722858b0f83bdea8378de49911dccbefd70b0692e` |
 | golang.org/x/crypto | v0.53.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/crypto/+/v0.53.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
+| golang.org/x/image | v0.40.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/image/+/v0.40.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
 | golang.org/x/net | v0.56.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/net/+/v0.56.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
 | golang.org/x/sys | v0.46.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/sys/+/v0.46.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
 | golang.org/x/text | v0.39.0 | BSD-3-Clause | `https://cs.opensource.google/go/x/text/+/v0.39.0:LICENSE` | `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad` |
@@ -90,7 +107,7 @@ dependency closure as reported by `go list -deps .`.
 | gopkg.in/yaml.v3 | v3.0.1 | MIT AND Apache-2.0 | `https://github.com/go-yaml/yaml/tree/v3.0.1` | `d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b` |
 
 The Go modules above require preservation of copyright, license, and
-disclaimer notices. The four `golang.org/x` modules and protobuf also carry the
+disclaimer notices. The five `golang.org/x` modules and protobuf also carry the
 same Go patent grant. The MySQL driver is MPL-2.0 and requires source-form
 notice and source-availability handling. `gopkg.in/yaml.v3` is a mixed-license
 project and also carries a `NOTICE` file. The SQLite driver contains bundled
@@ -235,7 +252,7 @@ are included so the build boundary is explicit.
 | Debian dynamic runtime | `debian:bookworm-slim@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e` (`linux/amd64`) | Final image runtime | Fixed 88-package closure and source/license index are recorded; candidate ELF/SBOM and legal review remain open |
 | Operator-supplied MySQL CA | Absolute file named by `GFP_MYSQL_CA_FILE` | Deployment-only trust input | Dedicated CA is not shipped in the image and must not fall back to a system public CA pool |
 | Oracle MySQL service | `mysql@sha256:8dbcf531a03aade657e181b9cf2f1d1803ce621a1d55610cb44cb531ab7d7db6` | MVP deployment and isolated proof | MySQL Community Server GPL distribution is selected as a separately deployed service, not included in the application image; exact image SBOM, corresponding source and distribution obligations remain open |
-| Caddy HTTPS service | `caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648` | MVP deployment | Separately deployed fixed image; exact module/SBOM, license texts, corresponding source and distribution obligations remain open |
+| Caddy HTTPS service | `caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648` | Historical planned MVP deployment input; not present in the current Compose tree | Retained for historical inventory; reintroduction requires a fresh module/SBOM, license-text, source, and distribution review |
 | Redis test service | `redis:7-alpine` in historical test harness | Authorized isolated test only | Test-only image; exact current digest and license inventory are not release evidence |
 | actions/checkout | `11bd71901bbe5b1630ceea73d27597364c9af683` (v4.2.2) | CI-only | MIT; CI-only and not shipped |
 | actions/setup-go | `d35c59abb061a4a6fb18e82ac0862c26744d6ab5` (v5.5.0) | CI-only | MIT; CI-only and not shipped |
@@ -244,18 +261,21 @@ are included so the build boundary is explicit.
 | Docker client/server/runtime/build backend | Runner-provided and not fixed | Container build and verification | Client/server/runtime versions, executable hashes, selected BuildKit or legacy backend, and Dockerfile frontend identity are open |
 | Go platform toolchain artifacts | `go1.26.7` selected by setup-go; Docker-job host Go not fixed | Compiler/runtime and CI verifier | Record Go source revision separately from every selected platform archive SHA-256 and pin or eliminate the host verifier Go |
 | Go module proxy/checksum services and archives | `proxy.golang.org`, `sum.golang.org`, `go.mod`, and `go.sum` | Network build resolution | Candidate-bound clean-cache module archive identities/raw hashes and source/license mapping are open; `h1:` is not a raw 64-hex artifact SHA-256 |
+| Vue | `3.5.43` | Embedded browser runtime | MIT text retained in `LICENSE-MIT-VUE.md`; candidate-bound source archive and frontend SBOM remain open |
+| Node.js and npm | Node `24.16.0`, npm `11.13.0` | Frontend build and test input | Selected in `web/.node-version` and `web/package.json`; executable/archive hashes, source and host provenance remain open |
+| Vite frontend build closure | Vite `8.3.0`, TypeScript `5.9.3`, Vue TSC `3.3.11`, plugin-vue `6.0.9`, exact transitive graph in `web/package-lock.json` | Build-only | Lockfile integrity and license labels are recorded; release requires clean-cache archive hashes, complete license/source inventory and reproducible bundle evidence |
 | Git and CI utility closure | Runner/builder-provided versions | Source binding and evidence tooling | Record executable path/version/hash and supplying package for Git, shells, curl, tar, coreutils, binutils, ldd, and other evidence-producing tools |
 
 ## Tier-1 Deployment Inputs
 
-The current MVP baseline selects a single application instance with Oracle
-MySQL 8.4 and Caddy HTTPS through `deploy/compose.yml`; Redis is deliberately
-outside this single-instance MVP. Older M0-M7 documents that name Redis are
-historical under `docs/mvp-requirements.md` and do not change the current
-topology. MySQL and Caddy now have fixed service digests and reviewed source
-configuration, but the final application image, candidate-bound Compose proof,
-image SBOMs, license/source obligations, and distribution evidence remain open
-in `frontend-components.csv`. Selection is not legal or release closure.
+The transitional deployment tree contains a SQLite quickstart and a managed
+single-application Oracle MySQL 8.4 topology. Direct HTTP/HTTPS are selected by
+Compose overlays; trusted-proxy mode relies on an administrator-managed external
+edge and does not deploy Caddy. The V1 target additionally includes systemd.
+Vue and its current build inputs are selected above but their candidate-bound closure remains open. Redis remains
+outside V1. The final application image, candidate-bound deployment proof,
+image and frontend SBOMs, license/source obligations, and distribution evidence
+remain open. Selection is not legal or release closure.
 
 Candidate-image ELF/SBOM evidence, Debian source-availability fulfillment and
 legal review, builder package composition, runner image composition, and

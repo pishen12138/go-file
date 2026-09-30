@@ -3,6 +3,7 @@
 package intake
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -43,6 +46,9 @@ const (
 	keyAttempts    = 8
 	streamBuffer   = 32 * 1024
 	maxFilenameLen = 1024
+	maxTitleRunes  = 255
+	maxDescRunes   = 4096
+	maxTagIDs      = 100
 )
 
 var (
@@ -54,6 +60,7 @@ var (
 	ErrFileTooLarge             = errors.New("intake: file exceeds maximum size")
 	ErrTooManyConcurrent        = errors.New("intake: upload concurrency limit reached")
 	ErrCapacity                 = errors.New("intake: insufficient storage capacity")
+	ErrQuotaExceeded            = errors.New("intake: storage quota exceeded")
 	ErrActiveContent            = errors.New("intake: active content is not allowed")
 	ErrTypeMismatch             = errors.New("intake: filename extension, MIME, and content do not match")
 	ErrParserLimit              = errors.New("intake: parser resource limit exceeded")
@@ -95,6 +102,36 @@ type Options struct {
 	MaxConcurrentUploads  int
 }
 
+// Metadata is logical resource metadata carried through intake without
+// depending on an authentication or content package. FolderID zero means the
+// owner's root Folder. TagIDs is canonical when strictly increasing.
+type Metadata struct {
+	FolderID    int64
+	Title       string
+	Description string
+	TagIDs      []int64
+	Text        bool
+	Image       *ImageMetadata
+	Derivative  *DerivativeMetadata
+}
+
+// ImageMetadata records image validation performed by a trusted adapter over
+// the complete source bytes. It is not accepted from public request parsing.
+type ImageMetadata struct {
+	DetectedMIME string
+	Publish      bool
+}
+
+// DerivativeMetadata identifies an internal generated artifact. It is not
+// accepted from public request parsing.
+type DerivativeMetadata struct {
+	ResourceID       int64
+	Kind             string
+	GeneratorVersion int64
+	Width            int64
+	Height           int64
+}
+
 // Request describes one authenticated upload. ExpectedSize is a pointer so
 // an omitted size is distinguishable from an explicitly declared empty file.
 // OriginalFilename is retained as metadata and never used to build a path.
@@ -104,6 +141,8 @@ type Request struct {
 	DeclaredMIME     string
 	ExpectedSize     *int64
 	Payload          io.Reader
+	Metadata         Metadata
+	Validate         func(context.Context, []byte) error
 }
 
 // Reservation is atomically persisted before payload bytes are read. Its
@@ -118,6 +157,7 @@ type Reservation struct {
 	OriginalFilename string
 	DeclaredMIME     string
 	ExpectedSize     int64
+	Metadata         Metadata
 }
 
 // Result describes a verified blob in the private staged directory.
@@ -133,6 +173,7 @@ type Result struct {
 	Size             int64
 	SHA256           string
 	Durability       Durability
+	Metadata         Metadata
 }
 
 // BlobDescriptor identifies a committed private blob without exposing its
@@ -162,6 +203,7 @@ type Failure struct {
 	ArtifactExpected bool
 	ArtifactIdentity string
 	CleanupPending   bool
+	Metadata         Metadata
 }
 
 // RecoveryRecord is durable intake state discovered after a process restart.
@@ -179,6 +221,7 @@ type RecoveryRecord struct {
 	ArtifactExpected bool
 	ArtifactIdentity string
 	CleanupPending   bool
+	Metadata         Metadata
 }
 
 // ArtifactBinding durably associates an expected artifact with the native
@@ -597,12 +640,29 @@ func (s *Service) Upload(ctx context.Context, request Request) (Result, error) {
 	if request.OriginalFilename == "" || len(request.OriginalFilename) > maxFilenameLen || strings.IndexByte(request.OriginalFilename, 0) >= 0 {
 		return Result{}, s.reject(ctx, request, fmt.Errorf("%w: original filename is invalid", ErrInvalidRequest))
 	}
+	metadata, err := normalizeMetadata(request.Metadata)
+	if err != nil {
+		return Result{}, s.reject(ctx, request, err)
+	}
+	request.Metadata = metadata
 
 	declaredMIME, err := normalizeDeclaredMIME(request.DeclaredMIME)
 	if err != nil {
 		return Result{}, s.reject(ctx, request, err)
 	}
 	request.DeclaredMIME = declaredMIME
+	if request.Metadata.Text && expected > 1<<20 {
+		return Result{}, s.reject(ctx, request, ErrFileTooLarge)
+	}
+	if request.Metadata.Text && declaredMIME != "text/plain" {
+		return Result{}, s.reject(ctx, request, ErrInvalidRequest)
+	}
+	if request.Metadata.Image != nil && request.Metadata.Image.DetectedMIME != declaredMIME {
+		return Result{}, s.reject(ctx, request, ErrTypeMismatch)
+	}
+	if request.Metadata.Image != nil && request.Validate == nil {
+		return Result{}, s.reject(ctx, request, fmt.Errorf("%w: image validator is required", ErrInvalidRequest))
+	}
 
 	if !s.acquireGlobal() {
 		return Result{}, s.reject(ctx, request, ErrTooManyConcurrent)
@@ -668,7 +728,7 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 				preparationErr = err
 				return
 			}
-			if err := s.callStoreLocked(func() error { return s.store.ExpectArtifact(ctx, reservation) }); err != nil {
+			if err := s.callStoreLocked(func() error { return s.store.ExpectArtifact(ctx, cloneReservation(reservation)) }); err != nil {
 				preparationErr = classified(ErrStore, "persist artifact expectation", err)
 				if errors.Is(err, ErrExpectArtifactUnknown) {
 					s.unavailable.Store(true)
@@ -732,12 +792,17 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 
 		input := io.LimitReader(contextReader{ctx: ctx, reader: request.Payload}, expected+1)
 		hasher := sha256.New()
+		validator := byteValidator{}
+		writers := []io.Writer{s.payloadWriter(tempFile), hasher, validator}
+		var validationBytes bytes.Buffer
+		if request.Validate != nil || request.Metadata.Text {
+			writers = append(writers, &validationBytes)
+		}
 		limited := &io.LimitedReader{R: input, N: expected + 1}
 		var written int64
 		copyErr := func() error {
-			validator := byteValidator{}
 			var err error
-			written, err = io.CopyBuffer(io.MultiWriter(s.payloadWriter(tempFile), hasher, validator), limited, make([]byte, streamBuffer))
+			written, err = io.CopyBuffer(io.MultiWriter(writers...), limited, make([]byte, streamBuffer))
 			if err != nil {
 				return err
 			}
@@ -755,6 +820,14 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 				sizeErr = ErrFileTooLarge
 			}
 			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, sizeErr)
+		}
+		if request.Validate != nil {
+			if err := request.Validate(ctx, validationBytes.Bytes()); err != nil {
+				return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, err)
+			}
+		}
+		if request.Metadata.Text && (!utf8.Valid(validationBytes.Bytes()) || bytes.IndexByte(validationBytes.Bytes(), 0) >= 0) {
+			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, ErrTypeMismatch)
 		}
 		if err := s.syncPayload(tempFile); err != nil {
 			return Result{}, s.compensateAfterClose(reservation, tempName, "", closeTemp, classified(ErrPayloadIO, "sync temp file", err))
@@ -783,7 +856,7 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 
 		stagedFile, stagedGuard := tempFile, tempGuard
 		closed = true
-		if err := verifyOpenedPlacedFile(stagedFile, stagedGuard, reservation.ArtifactID, reservation.ArtifactIdentity, expected, checksum); err != nil {
+		if err := verifyOpenedPlacedFile(context.Background(), stagedFile, stagedGuard, reservation.ArtifactID, reservation.ArtifactIdentity, expected, checksum); err != nil {
 			s.unavailable.Store(true)
 			s.transitionMu.Unlock()
 			_ = closeVerifiedPrivateFile(stagedFile, stagedGuard)
@@ -842,6 +915,7 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 			Size:             expected,
 			SHA256:           checksum,
 			Durability:       durability,
+			Metadata:         cloneMetadata(reservation.Metadata),
 		}
 		commitEvent := AuditEvent{
 			Action: AuditCommitted, OwnerID: result.OwnerID,
@@ -872,7 +946,7 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 				return err
 			}
 			storeCalled = true
-			resourceID, storeErr := s.store.CommitWithAudit(ctx, result, commitEvent)
+			resourceID, storeErr := s.store.CommitWithAudit(ctx, cloneResult(result), commitEvent)
 			if resourceID > 0 {
 				result.ResourceID = resourceID
 			}
@@ -885,7 +959,7 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 				postCommitErr = classified(ErrUnsafeStorage, "verify staged identity after commit", err)
 			} else if err := verifyRetainedPrivateArtifact(stagedFile, stagedGuard, reservation.ArtifactID); err != nil {
 				postCommitErr = classified(ErrUnsafeStorage, "verify staged artifact after commit", err)
-			} else if err := verifyPrivateFileContent(stagedFile, expected, checksum); err != nil {
+			} else if err := verifyPrivateFileContent(context.Background(), stagedFile, expected, checksum); err != nil {
 				postCommitErr = err
 			} else if err := verifyPrivateFileState(stagedFile, stagedState); err != nil {
 				postCommitErr = err
@@ -913,7 +987,7 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 			recoveryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			recoveryErr := s.withTransition(func() error {
-				if err := s.store.ConfirmCommit(recoveryCtx, result); err != nil {
+				if err := s.store.ConfirmCommit(recoveryCtx, cloneResult(result)); err != nil {
 					return err
 				}
 				if err := s.validateStorage(); err != nil {
@@ -925,17 +999,17 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 				if err := verifyRetainedPrivateArtifact(stagedFile, stagedGuard, reservation.ArtifactID); err != nil {
 					return classified(ErrUnsafeStorage, "verify staged artifact after commit confirmation", err)
 				}
-				if err := verifyPrivateFileContent(stagedFile, expected, checksum); err != nil {
+				if err := verifyPrivateFileContent(context.Background(), stagedFile, expected, checksum); err != nil {
 					return err
 				}
 				return verifyPrivateFileState(stagedFile, stagedState)
 			})
 			if recoveryErr == nil {
 				if closeErr := closeStaged(); closeErr != nil {
-					return result, &CommitUnknownError{Result: result, Cause: classified(ErrVerification, "close confirmed staged file", closeErr)}
+					return result, &CommitUnknownError{Result: cloneResult(result), Cause: classified(ErrVerification, "close confirmed staged file", closeErr)}
 				}
 				if postCommitErr != nil {
-					return result, &CommitUnknownError{Result: result, Cause: postCommitErr}
+					return result, &CommitUnknownError{Result: cloneResult(result), Cause: postCommitErr}
 				}
 				return result, nil
 			}
@@ -951,21 +1025,21 @@ func (s *Service) completeReservedUpload(ctx context.Context, request Request, o
 			s.transitionMu.Lock()
 			s.unavailable.Store(true)
 			s.transitionMu.Unlock()
-			return result, &CommitUnknownError{Result: result, Cause: err}
+			return result, &CommitUnknownError{Result: cloneResult(result), Cause: err}
 		}
 		if result.ResourceID <= 0 {
 			s.unavailable.Store(true)
-			return result, &CommitUnknownError{Result: result, Cause: fmt.Errorf("%w: commit returned no resource ID", ErrStore)}
+			return result, &CommitUnknownError{Result: cloneResult(result), Cause: fmt.Errorf("%w: commit returned no resource ID", ErrStore)}
 		}
 		if postCommitErr != nil {
 			if closeErr := closeStaged(); closeErr != nil {
 				postCommitErr = secondary(postCommitErr, "close changed staged file", closeErr)
 			}
-			return result, &CommitUnknownError{Result: result, Cause: postCommitErr}
+			return result, &CommitUnknownError{Result: cloneResult(result), Cause: postCommitErr}
 		}
 		if err := closeStaged(); err != nil {
 			s.unavailable.Store(true)
-			return result, &CommitUnknownError{Result: result, Cause: classified(ErrVerification, "close verified staged file after commit", err)}
+			return result, &CommitUnknownError{Result: cloneResult(result), Cause: classified(ErrVerification, "close verified staged file after commit", err)}
 		}
 
 		return result, nil
@@ -1263,7 +1337,7 @@ func (s *Service) rebindRestoredArtifact(ctx context.Context, store RestoreStore
 	if err != nil {
 		return classified(ErrVerification, "capture rebound artifact state", err)
 	}
-	if err := verifyOpenedPlacedFile(file, guard, record.ArtifactID, newIdentity, record.Size, record.SHA256); err != nil {
+	if err := verifyOpenedPlacedFile(context.Background(), file, guard, record.ArtifactID, newIdentity, record.Size, record.SHA256); err != nil {
 		return err
 	}
 	if err := verifyPrivateFileState(file, stableState); err != nil {
@@ -1581,10 +1655,24 @@ func (s *Service) OpenVerifiedBlob(ctx context.Context, descriptor BlobDescripto
 		s.unavailable.Store(true)
 		return nil, fmt.Errorf("%w: storage validation failed", ErrUnsafeStorage)
 	}
-	file, guard, err := openVerifiedPlacedFile(s.stagedStorage, descriptor.StorageKey, descriptor.ArtifactID, descriptor.ArtifactIdentity, descriptor.Size, descriptor.SHA256)
+	file, guard, err := openVerifiedPlacedFile(context.Background(), s.stagedStorage, descriptor.StorageKey, descriptor.ArtifactID, descriptor.ArtifactIdentity, descriptor.Size, descriptor.SHA256)
 	if err != nil {
 		s.unavailable.Store(true)
 		return nil, verifiedBlobMismatchError(err)
+	}
+	snapshot, err := snapshotVerifiedPrivateFile(file, descriptor.Size, descriptor.SHA256)
+	if err != nil {
+		s.unavailable.Store(true)
+		_ = closeVerifiedPrivateFile(file, guard)
+		return nil, fmt.Errorf("%w: create immutable verified blob snapshot", ErrVerification)
+	}
+	if snapshot != file {
+		if err := closeVerifiedPrivateFile(file, guard); err != nil {
+			s.unavailable.Store(true)
+			_ = snapshot.Close()
+			return nil, fmt.Errorf("%w: close mutable verified blob source", ErrVerification)
+		}
+		file, guard = snapshot, nil
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		s.unavailable.Store(true)
@@ -1635,6 +1723,9 @@ func validateRecoveryRecord(record RecoveryRecord) error {
 	if record.ExpectedSize < 0 || record.OriginalFilename == "" || record.DeclaredMIME == "" || (record.Status != "reserved" && record.Status != "staged" && record.Status != "failed") {
 		return fmt.Errorf("%w: invalid durable recovery record", ErrStore)
 	}
+	if _, err := normalizeMetadata(record.Metadata); err != nil {
+		return fmt.Errorf("%w: invalid durable recovery metadata", ErrStore)
+	}
 	if record.CleanupPending != (record.Status == "failed" && record.ArtifactExpected) {
 		return fmt.Errorf("%w: invalid durable cleanup state", ErrStore)
 	}
@@ -1674,7 +1765,7 @@ func (s *Service) openVerifiedRecoveryFile(ctx context.Context, directory *priva
 		}
 		identity = captured.String()
 	}
-	if err := verifyOpenedPlacedFile(file, guard, record.ArtifactID, identity, record.ExpectedSize, record.SHA256); err != nil {
+	if err := verifyOpenedPlacedFile(context.Background(), file, guard, record.ArtifactID, identity, record.ExpectedSize, record.SHA256); err != nil {
 		_ = closeVerifiedPrivateFile(file, guard)
 		return nil, nil, err
 	}
@@ -1736,7 +1827,7 @@ func (s *Service) removeRecoveryEntry(ctx context.Context, directory *privateDir
 				return false, classified(ErrStore, "persist recovered artifact identity", err)
 			}
 			record.ArtifactIdentity = boundIdentity
-		} else if identity.String() != record.ArtifactIdentity {
+		} else if !identity.matches(record.ArtifactIdentity) {
 			_ = file.Close()
 			return false, fmt.Errorf("%w: cleanup target native identity mismatch", ErrUnsafeStorage)
 		}
@@ -1835,9 +1926,10 @@ func (s *Service) reserve(ctx context.Context, request Request, ownerID, declare
 			OriginalFilename: request.OriginalFilename,
 			DeclaredMIME:     declaredMIME,
 			ExpectedSize:     expected,
+			Metadata:         cloneMetadata(request.Metadata),
 		}
 		event := AuditEvent{Action: AuditReserved, OwnerID: ownerID, Principal: request.Principal, StorageKey: key, Size: expected}
-		err = s.store.Reserve(ctx, reservation, event)
+		err = s.store.Reserve(ctx, cloneReservation(reservation), event)
 		if err == nil {
 			return reservation, nil
 		}
@@ -2091,9 +2183,9 @@ func (s *Service) failWithoutCleanup(reservation Reservation, primary error) err
 }
 
 func (s *Service) failLocked(reservation Reservation, artifactExpected, cleanupPending bool, primary error) error {
-	failure := Failure{StorageKey: reservation.StorageKey, OwnerID: reservation.OwnerID, Principal: reservation.Principal, Reason: stableFailureReason(primary), ArtifactExpected: artifactExpected, ArtifactIdentity: reservation.ArtifactIdentity, CleanupPending: cleanupPending}
+	failure := Failure{StorageKey: reservation.StorageKey, OwnerID: reservation.OwnerID, Principal: reservation.Principal, Reason: stableFailureReason(primary), ArtifactExpected: artifactExpected, ArtifactIdentity: reservation.ArtifactIdentity, CleanupPending: cleanupPending, Metadata: cloneMetadata(reservation.Metadata)}
 	event := AuditEvent{Action: AuditFailed, OwnerID: failure.OwnerID, Principal: failure.Principal, StorageKey: failure.StorageKey, Reason: failure.Reason}
-	if err := s.callStoreLocked(func() error { return s.store.Fail(context.Background(), failure, event) }); err != nil {
+	if err := s.callStoreLocked(func() error { return s.store.Fail(context.Background(), cloneFailure(failure), event) }); err != nil {
 		s.unavailable.Store(true)
 		primary = secondary(primary, "mark failed and release reservation", err)
 	}
@@ -2101,6 +2193,82 @@ func (s *Service) failLocked(reservation Reservation, artifactExpected, cleanupP
 		s.unavailable.Store(true)
 	}
 	return primary
+}
+
+func normalizeMetadata(metadata Metadata) (Metadata, error) {
+	if metadata.FolderID < 0 || len(metadata.TagIDs) > maxTagIDs || !validMetadataText(metadata.Title, maxTitleRunes) || !validMetadataText(metadata.Description, maxDescRunes) {
+		return Metadata{}, fmt.Errorf("%w: upload metadata is invalid", ErrInvalidRequest)
+	}
+	if metadata.Image != nil && (metadata.Derivative != nil || !supportedImageMIME(metadata.Image.DetectedMIME)) || metadata.Text && (metadata.Image != nil || metadata.Derivative != nil) {
+		return Metadata{}, fmt.Errorf("%w: image metadata is invalid", ErrInvalidRequest)
+	}
+	if metadata.Derivative != nil && (metadata.Image != nil || metadata.FolderID != 0 || metadata.Title != "" || metadata.Description != "" || len(metadata.TagIDs) != 0 || metadata.Derivative.ResourceID <= 0 || metadata.Derivative.Kind != "thumbnail" || metadata.Derivative.GeneratorVersion <= 0 || metadata.Derivative.Width < 1 || metadata.Derivative.Width > 256 || metadata.Derivative.Height < 1 || metadata.Derivative.Height > 256) {
+		return Metadata{}, fmt.Errorf("%w: derivative metadata is invalid", ErrInvalidRequest)
+	}
+	metadata.TagIDs = append([]int64(nil), metadata.TagIDs...)
+	if metadata.Image != nil {
+		image := *metadata.Image
+		metadata.Image = &image
+	}
+	if metadata.Derivative != nil {
+		derivative := *metadata.Derivative
+		metadata.Derivative = &derivative
+	}
+	for index, id := range metadata.TagIDs {
+		if id <= 0 || index > 0 && id <= metadata.TagIDs[index-1] {
+			return Metadata{}, fmt.Errorf("%w: tag IDs must be positive, sorted, and unique", ErrInvalidRequest)
+		}
+	}
+	return metadata, nil
+}
+
+func validMetadataText(value string, maximum int) bool {
+	if !utf8.ValidString(value) || utf8.RuneCountInString(value) > maximum {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneMetadata(metadata Metadata) Metadata {
+	metadata.TagIDs = append([]int64(nil), metadata.TagIDs...)
+	if metadata.Image != nil {
+		image := *metadata.Image
+		metadata.Image = &image
+	}
+	if metadata.Derivative != nil {
+		derivative := *metadata.Derivative
+		metadata.Derivative = &derivative
+	}
+	return metadata
+}
+
+func supportedImageMIME(value string) bool {
+	switch value {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func cloneReservation(reservation Reservation) Reservation {
+	reservation.Metadata = cloneMetadata(reservation.Metadata)
+	return reservation
+}
+
+func cloneResult(result Result) Result {
+	result.Metadata = cloneMetadata(result.Metadata)
+	return result
+}
+
+func cloneFailure(failure Failure) Failure {
+	failure.Metadata = cloneMetadata(failure.Metadata)
+	return failure
 }
 
 func (s *Service) withTransition(operation func() error) (err error) {
@@ -2660,7 +2828,7 @@ func verifyPrivateRegularFile(file *os.File) error {
 	return nil
 }
 
-func openVerifiedPlacedFile(directory *privateDirectory, name, artifactID, artifactIdentity string, expectedSize int64, expectedChecksum string) (*os.File, *privateArtifactGuard, error) {
+func openVerifiedPlacedFile(ctx context.Context, directory *privateDirectory, name, artifactID, artifactIdentity string, expectedSize int64, expectedChecksum string) (*os.File, *privateArtifactGuard, error) {
 	file, err := directory.OpenForVerification(name)
 	if err != nil {
 		return nil, nil, classified(ErrVerification, "open staged file", err)
@@ -2670,7 +2838,7 @@ func openVerifiedPlacedFile(directory *privateDirectory, name, artifactID, artif
 		_ = file.Close()
 		return nil, nil, err
 	}
-	if err := verifyOpenedPlacedFile(file, guard, artifactID, artifactIdentity, expectedSize, expectedChecksum); err != nil {
+	if err := verifyOpenedPlacedFile(ctx, file, guard, artifactID, artifactIdentity, expectedSize, expectedChecksum); err != nil {
 		_ = closeVerifiedPrivateFile(file, guard)
 		return nil, nil, err
 	}
@@ -2692,7 +2860,7 @@ func verifyPrivateFileState(file *os.File, expected privateFileState) error {
 	return nil
 }
 
-func verifyOpenedPlacedFile(file *os.File, guard *privateArtifactGuard, artifactID, artifactIdentity string, expectedSize int64, expectedChecksum string) error {
+func verifyOpenedPlacedFile(ctx context.Context, file *os.File, guard *privateArtifactGuard, artifactID, artifactIdentity string, expectedSize int64, expectedChecksum string) error {
 	if err := verifyPrivateRegularFile(file); err != nil {
 		return err
 	}
@@ -2703,10 +2871,10 @@ func verifyOpenedPlacedFile(file *os.File, guard *privateArtifactGuard, artifact
 	if err != nil {
 		return classified(ErrVerification, "capture staged artifact identity", err)
 	}
-	if artifactIdentity == "" || identity.String() != artifactIdentity {
+	if artifactIdentity == "" || !identity.matches(artifactIdentity) {
 		return fmt.Errorf("%w: staged native identity changed", ErrUnsafeStorage)
 	}
-	if err := verifyPrivateFileContent(file, expectedSize, expectedChecksum); err != nil {
+	if err := verifyPrivateFileContent(ctx, file, expectedSize, expectedChecksum); err != nil {
 		return err
 	}
 	if err := syncVerifiedPrivateFile(file); err != nil {
@@ -2715,7 +2883,7 @@ func verifyOpenedPlacedFile(file *os.File, guard *privateArtifactGuard, artifact
 	return nil
 }
 
-func verifyPrivateFileContent(file *os.File, expectedSize int64, expectedChecksum string) error {
+func verifyPrivateFileContent(ctx context.Context, file *os.File, expectedSize int64, expectedChecksum string) error {
 	info, err := file.Stat()
 	if err != nil {
 		return classified(ErrVerification, "inspect opened staged file", err)
@@ -2727,7 +2895,7 @@ func verifyPrivateFileContent(file *os.File, expectedSize int64, expectedChecksu
 		return classified(ErrVerification, "rewind staged file", err)
 	}
 	hasher := sha256.New()
-	actualSize, copyErr := io.CopyBuffer(hasher, file, make([]byte, streamBuffer))
+	actualSize, copyErr := io.CopyBuffer(hasher, contextReader{ctx: ctx, reader: file}, make([]byte, streamBuffer))
 	if copyErr != nil {
 		return classified(ErrVerification, "read staged file", copyErr)
 	}
@@ -2745,6 +2913,7 @@ func stableFailureReason(err error) string {
 		{ErrUnauthenticated, "unauthenticated"},
 		{ErrTooManyConcurrent, "concurrency_limit"},
 		{ErrCapacity, "capacity_limit"},
+		{ErrQuotaExceeded, "quota_exceeded"},
 		{ErrFileTooLarge, "file_too_large"},
 		{ErrExpectedSize, "expected_size_required"},
 		{ErrSizeMismatch, "size_mismatch"},
@@ -2819,7 +2988,7 @@ func removePrivateEntry(directory *privateDirectory, name, artifactID, artifactI
 			_ = file.Close()
 			return false, err
 		}
-		if identity.String() != artifactIdentity {
+		if !identity.matches(artifactIdentity) {
 			_ = file.Close()
 			return false, fmt.Errorf("%w: cleanup target native identity mismatch", ErrUnsafeStorage)
 		}

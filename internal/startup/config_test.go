@@ -28,6 +28,10 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 				environ = appendEnvironment(environ, "GFP_LISTEN_ADDR", "[0:0:0:0:0:0:0:1]:8443")
 				environ = append(environ,
 					"GFP_MAX_UPLOAD_BYTES=1048576",
+					"GFP_DOWNLOAD_BANDWIDTH_BPS=4096",
+					"GFP_MAX_DOWNLOADS=8",
+					"GFP_MAX_DOWNLOADS_PER_IP=2",
+					"GFP_MAX_DOWNLOADS_PER_SHARE=3",
 					"GFP_SESSION_IDLE_TIMEOUT_SECONDS=300",
 					"GFP_SESSION_ABSOLUTE_TIMEOUT_SECONDS=3600",
 					"GFP_BOOTSTRAP_SECRET="+encodedTestSecret(6),
@@ -47,6 +51,9 @@ func TestParseConfigValidConfigurations(t *testing.T) {
 				}
 				if config.MaxUploadBytes != 1048576 || !bytes.Equal(config.BootstrapSecret, testSecret(6)) {
 					t.Fatalf("optional configuration was not parsed")
+				}
+				if config.DownloadBandwidthBPS != 4096 || config.MaxDownloads != 8 || config.MaxDownloadsPerIP != 2 || config.MaxDownloadsPerShare != 3 {
+					t.Fatalf("download configuration = %+v", config)
 				}
 				if config.SessionIdle != 5*time.Minute || config.SessionAbsolute != time.Hour {
 					t.Fatalf("session configuration = %v/%v", config.SessionIdle, config.SessionAbsolute)
@@ -323,6 +330,11 @@ func TestParseConfigRejectsInvalidOriginListenCIDRsAndMaximum(t *testing.T) {
 		{name: "maximum plus", base: direct, field: "GFP_MAX_UPLOAD_BYTES", value: "+1"},
 		{name: "maximum overflow", base: direct, field: "GFP_MAX_UPLOAD_BYTES", value: "9223372036854775808"},
 		{name: "maximum above hard limit", base: direct, field: "GFP_MAX_UPLOAD_BYTES", value: "2147483649"},
+		{name: "download bandwidth zero", base: direct, field: "GFP_DOWNLOAD_BANDWIDTH_BPS", value: "0"},
+		{name: "download bandwidth negative", base: direct, field: "GFP_DOWNLOAD_BANDWIDTH_BPS", value: "-1"},
+		{name: "download IP zero", base: direct, field: "GFP_MAX_DOWNLOADS_PER_IP", value: "0"},
+		{name: "download Share too large", base: direct, field: "GFP_MAX_DOWNLOADS_PER_SHARE", value: "4097"},
+		{name: "download global noncanonical", base: direct, field: "GFP_MAX_DOWNLOADS", value: "01"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

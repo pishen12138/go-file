@@ -4,8 +4,11 @@ package intake
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -204,6 +207,10 @@ func verifyPrivateEntryIdentity(directory *privateDirectory, name string, file *
 }
 
 func removeVerifiedPrivateFile(directory *privateDirectory, name string, file *os.File) error {
+	return removeVerifiedPrivateFileChecked(directory, name, file, nil, nil)
+}
+
+func removeVerifiedPrivateFileChecked(directory *privateDirectory, name string, file *os.File, beforeMutation func() error, mutationStarted *bool) error {
 	if err := verifyPrivateEntryIdentity(directory, name, file); err != nil {
 		return err
 	}
@@ -211,13 +218,24 @@ func removeVerifiedPrivateFile(directory *privateDirectory, name string, file *o
 	if err := verifyPrivateEntryIdentity(directory, name, file); err != nil {
 		return err
 	}
+	if beforeMutation != nil {
+		if err := beforeMutation(); err != nil {
+			return err
+		}
+	}
 	if strings.HasSuffix(name, removalSuffix) {
+		if mutationStarted != nil {
+			*mutationStarted = true
+		}
 		if err := directory.Remove(name); err != nil {
 			return err
 		}
 		return verifyPrivateFileUnlinked(file)
 	}
 	removing := privateRemovalName(name)
+	if mutationStarted != nil {
+		*mutationStarted = true
+	}
 	if err := unix.Renameat2(int(directory.file.Fd()), name, int(directory.file.Fd()), removing, unix.RENAME_NOREPLACE); err != nil {
 		return err
 	}
@@ -267,7 +285,12 @@ func capturePrivateFileIdentity(file *os.File) (privateFileIdentity, error) {
 	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
 		return privateFileIdentity{}, err
 	}
-	return privateFileIdentity{values: [3]uint64{stat.Dev, stat.Ino}}, nil
+	var statx unix.Statx_t
+	var generation uint64
+	if err := unix.Statx(int(file.Fd()), "", unix.AT_EMPTY_PATH|unix.AT_STATX_SYNC_AS_STAT, unix.STATX_BTIME, &statx); err == nil && statx.Mask&unix.STATX_BTIME != 0 {
+		generation = uint64(statx.Btime.Sec)*1_000_000_000 + uint64(statx.Btime.Nsec)
+	}
+	return privateFileIdentity{values: [3]uint64{stat.Dev, stat.Ino, generation}}, nil
 }
 
 func retainPrivateArtifact(file *os.File, artifactID string) (*privateArtifactGuard, error) {
@@ -293,6 +316,47 @@ func createAndRetainPrivateArtifact(file *os.File, artifactID string) (*privateA
 
 func restrictPrivateFile(file *os.File) (*os.File, error) { return file, nil }
 func lockPrivatePayload(*os.File) error                   { return nil }
+
+func snapshotVerifiedPrivateFile(source *os.File, expectedSize int64, expectedChecksum string) (*os.File, error) {
+	if source == nil || expectedSize < 0 {
+		return nil, fmt.Errorf("%w: invalid verified snapshot source", ErrVerification)
+	}
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return nil, classified(ErrVerification, "rewind verified snapshot source", err)
+	}
+	fd, err := unix.MemfdCreate("gfp-verified-blob", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	if err != nil {
+		return nil, classified(ErrVerification, "create verified snapshot", err)
+	}
+	snapshot := os.NewFile(uintptr(fd), "gfp-verified-blob")
+	closed := false
+	defer func() {
+		if !closed {
+			_ = snapshot.Close()
+		}
+	}()
+	hasher := sha256.New()
+	written, err := io.CopyBuffer(io.MultiWriter(snapshot, hasher), io.LimitReader(source, expectedSize+1), make([]byte, streamBuffer))
+	if err != nil {
+		return nil, classified(ErrVerification, "copy verified snapshot", err)
+	}
+	if written != expectedSize || hex.EncodeToString(hasher.Sum(nil)) != expectedChecksum {
+		return nil, fmt.Errorf("%w: verified snapshot checksum or size changed", ErrVerification)
+	}
+	if _, err := snapshot.Seek(0, io.SeekStart); err != nil {
+		return nil, classified(ErrVerification, "rewind verified snapshot", err)
+	}
+	seals := unix.F_SEAL_WRITE | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK | unix.F_SEAL_SEAL
+	if _, err := unix.FcntlInt(snapshot.Fd(), unix.F_ADD_SEALS, seals); err != nil {
+		return nil, classified(ErrVerification, "seal verified snapshot", err)
+	}
+	actualSeals, err := unix.FcntlInt(snapshot.Fd(), unix.F_GET_SEALS, 0)
+	if err != nil || actualSeals&seals != seals {
+		return nil, fmt.Errorf("%w: verified snapshot seals differ", ErrVerification)
+	}
+	closed = true
+	return snapshot, nil
+}
 
 func verifyRetainedPrivateArtifact(file *os.File, _ *privateArtifactGuard, artifactID string) error {
 	return verifyPrivateArtifact(file, artifactID)

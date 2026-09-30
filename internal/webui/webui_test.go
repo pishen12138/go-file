@@ -15,11 +15,11 @@ func TestEmbeddedAssets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read embedded asset directory: %v", err)
 	}
-	if len(entries) != 3 {
-		t.Fatalf("embedded entry count = %d, want 3", len(entries))
+	if len(entries) != 5 {
+		t.Fatalf("embedded entry count = %d, want 5", len(entries))
 	}
 
-	want := map[string]bool{"app.css": true, "app.js": true, "index.html": true}
+	want := map[string]bool{"app.css": true, "app.js": true, "index.html": true, "vue.css": true, "vue.js": true}
 	for _, entry := range entries {
 		if entry.IsDir() || !want[entry.Name()] {
 			t.Fatalf("unexpected embedded entry %q", entry.Name())
@@ -44,6 +44,8 @@ func TestHandlerServesExactAssets(t *testing.T) {
 		{path: "/", contentType: "text/html; charset=utf-8", cache: "no-store", body: indexHTML},
 		{path: "/assets/app.css", contentType: "text/css; charset=utf-8", cache: "public, max-age=300, must-revalidate", body: appCSS},
 		{path: "/assets/app.js", contentType: "text/javascript; charset=utf-8", cache: "public, max-age=300, must-revalidate", body: appJS},
+		{path: "/assets/vue.css", contentType: "text/css; charset=utf-8", cache: "public, max-age=300, must-revalidate", body: vueCSS},
+		{path: "/assets/vue.js", contentType: "text/javascript; charset=utf-8", cache: "public, max-age=300, must-revalidate", body: vueJS},
 	}
 
 	securityHeaders := map[string]string{
@@ -134,6 +136,8 @@ func TestAssetsAreSelfContainedAndAvoidInlineCode(t *testing.T) {
 	html := string(indexHTML)
 	css := string(appCSS)
 	javascript := string(appJS)
+	vueStyles := string(vueCSS)
+	vueJavaScript := string(vueJS)
 	lowerHTML := strings.ToLower(html)
 
 	if regexp.MustCompile(`(?i)<style\b|\sstyle\s*=`).MatchString(html) {
@@ -143,8 +147,8 @@ func TestAssetsAreSelfContainedAndAvoidInlineCode(t *testing.T) {
 		t.Error("HTML contains an inline event handler")
 	}
 	scripts := regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`).FindAllStringSubmatch(html, -1)
-	if len(scripts) != 1 || !strings.Contains(scripts[0][1], `src="/assets/app.js"`) || strings.TrimSpace(scripts[0][2]) != "" {
-		t.Fatalf("script elements are not one empty, same-origin external script: %#v", scripts)
+	if len(scripts) != 2 || !strings.Contains(scripts[0][1], `src="/assets/app.js"`) || !strings.Contains(scripts[1][1], `src="/assets/vue.js"`) || strings.TrimSpace(scripts[0][2]) != "" || strings.TrimSpace(scripts[1][2]) != "" {
+		t.Fatalf("script elements are not empty same-origin external scripts: %#v", scripts)
 	}
 
 	resourceAttributes := regexp.MustCompile(`(?i)\b(?:src|href)\s*=\s*["']([^"']+)["']`).FindAllStringSubmatch(html, -1)
@@ -153,13 +157,26 @@ func TestAssetsAreSelfContainedAndAvoidInlineCode(t *testing.T) {
 			t.Errorf("external resource reference %q", match[1])
 		}
 	}
-	for name, contents := range map[string]string{"index.html": lowerHTML, "app.css": strings.ToLower(css), "app.js": strings.ToLower(javascript)} {
+	for name, contents := range map[string]string{"index.html": lowerHTML, "app.css": strings.ToLower(css), "app.js": strings.ToLower(javascript), "vue.css": strings.ToLower(vueStyles)} {
 		if strings.Contains(contents, "http://") || strings.Contains(contents, "https://") || strings.Contains(contents, "@import") {
 			t.Errorf("%s contains an external resource reference", name)
 		}
 	}
+	if regexp.MustCompile(`(?i)(?:fetch|import)\s*\(\s*["']https?://`).MatchString(vueJavaScript) {
+		t.Error("Vue bundle contains an external network import")
+	}
 	if strings.Contains(javascript, "innerHTML") {
 		t.Error("JavaScript uses innerHTML")
+	}
+	for _, required := range []string{"/api/v1/me/stats", "/api/v1/publications", "/metadata", "/entries?", "/thumbnail", "/download", "gfsTokenAPI", "gfsRecycleAPI", "gfsLibraryAPI", "gfsShareAPI", "gfsAdminAPI", "gfp_v2_", "gfs:session", "gfs:locale", "gfs:share-open", "gfs:resources-changed", "gfs:recycle-changed", "gfs:library-context", "gfs:admin-busy"} {
+		if !strings.Contains(vueJavaScript, required) {
+			t.Errorf("Vue bundle is missing integration contract %q", required)
+		}
+	}
+	for _, forbidden := range []string{"localStorage", "sessionStorage", "document.cookie", "location.search", "location.hash"} {
+		if strings.Contains(vueJavaScript, forbidden) {
+			t.Errorf("Vue bundle contains forbidden browser sink %q", forbidden)
+		}
 	}
 	for _, forbidden := range []string{"localStorage", "sessionStorage", "console.", "/bootstrap?", "location.search", "location.hash"} {
 		if strings.Contains(javascript, forbidden) {
@@ -168,12 +185,41 @@ func TestAssetsAreSelfContainedAndAvoidInlineCode(t *testing.T) {
 	}
 
 	for _, required := range []string{
-		"/setup/status", "/bootstrap", "bootstrap_secret", "/auth/session", "/auth/login/begin", "/auth/login", "/auth/logout", "/intakes",
-		"/resources?", "/resources/", "/shares/", "/admin/listeners/http", "__Host-gfs_csrf", "gfs_insecure_http_csrf", "location.protocol", "FormData",
+		"/setup/status", "/bootstrap", "bootstrap_secret", "/auth/session", "/auth/login/begin", "/auth/login", "/auth/logout", "/api/v1/uploads/files",
+		"/resources/", "/api/v1/folders", "/api/v1/resources", "/api/v1/tags", "/api/v1/shares", "/admin/listeners/http", "__Host-gfs_csrf", "gfs_insecure_http_csrf", "location.protocol", "multipart/form-data; boundary=", "XMLHttpRequest",
 		"ENABLE_CLEARTEXT_HTTP_EXPOSURE_V1", "DISABLE_HTTP_AND_CONTINUE_VIA_HTTPS_V1", "contract_version", "desired_state", "expected_version", "current_password", "risk_confirmation",
 	} {
 		if !strings.Contains(javascript, required) {
 			t.Errorf("JavaScript does not contain required API integration %q", required)
+		}
+	}
+	if !strings.Contains(html, `id="usage-app"`) {
+		t.Error("HTML is missing the Vue usage mount")
+	}
+	if !strings.Contains(html, `id="token-app"`) {
+		t.Error("HTML is missing the Vue token mount")
+	}
+	if !strings.Contains(html, `id="upload-app"`) {
+		t.Error("HTML is missing the Vue upload mount")
+	}
+	if !strings.Contains(html, `id="library-app"`) {
+		t.Error("HTML is missing the Vue private-library mount")
+	}
+	if !strings.Contains(html, `id="recycle-app"`) {
+		t.Error("HTML is missing the Vue recycle mount")
+	}
+	if !strings.Contains(html, `id="public-app"`) {
+		t.Error("HTML is missing the Vue public catalog mount")
+	}
+	if !strings.Contains(javascript, `^\/r\/[A-Za-z0-9_-]{43}$`) {
+		t.Error("legacy UI does not yield public detail routes to Vue")
+	}
+	if !strings.Contains(javascript, `^\/s\/gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`) {
+		t.Error("legacy UI does not yield canonical Share routes to Vue")
+	}
+	for _, required := range []string{`gfs:session`, `gfs:locale`, `gfs:share-open`, `gfs:locale-request`, `gfs:resources-changed`, `gfs:recycle-busy`, `gfs:library-busy`, `gfs:token-busy`, `gfs:upload-busy`, `gfs:admin-busy`, `gfsTokenAPI`, `gfsUploadAPI`, `gfsRecycleAPI`, `gfsLibraryAPI`, `gfsShareAPI`, `gfsAdminAPI`, `/api/v1/tokens`, `/api/v1/uploads/files`, `/api/v1/me/policy`, `/api/v1/shares`, `/api/v1/admin/stats`, `/api/v1/groups`, `/api/v1/users`, `X-Folder-ID`, `X-Resource-Title`, `state: "recycled", limit: "20"`} {
+		if !strings.Contains(javascript, required) {
+			t.Errorf("legacy UI is missing Vue integration event %q", required)
 		}
 	}
 
@@ -181,13 +227,83 @@ func TestAssetsAreSelfContainedAndAvoidInlineCode(t *testing.T) {
 		"setup-loading", "setup-view", "setup-form", "setup-username", "setup-password",
 		"setup-password-confirm", "setup-token", "setup-button", "setup-status", "login-view",
 	} {
-		if !strings.Contains(html, `id="`+id+`"`) {
-			t.Errorf("HTML is missing setup DOM element %q", id)
+		if !strings.Contains(html, `id="`+id+`"`) && !strings.Contains(vueJavaScript, `id: "`+id+`"`) {
+			t.Errorf("assets are missing setup DOM element %q", id)
 		}
 	}
-	setupToken := regexp.MustCompile(`(?i)<input\b[^>]*\bid="setup-token"[^>]*>`).FindString(html)
-	if setupToken == "" || !regexp.MustCompile(`(?i)\btype="password"`).MatchString(setupToken) {
-		t.Fatalf("setup token is not a password input: %q", setupToken)
+	if strings.Contains(html, `id="public-share-view"`) || strings.Contains(javascript, "publicShareToken") || strings.Contains(javascript, "initializePublicShare") {
+		t.Error("legacy anonymous Share renderer was not removed")
+	}
+	if !strings.Contains(html, `id="share-app"`) {
+		t.Error("HTML is missing the Vue Share management mount")
+	}
+	if !strings.Contains(html, `id="admin-app"`) {
+		t.Error("HTML is missing the Vue admin management mount")
+	}
+	for _, forbidden := range []string{`id="share-dialog"`, `id="share-max-downloads"`} {
+		if strings.Contains(html, forbidden) {
+			t.Errorf("legacy authenticated Share DOM remains %q", forbidden)
+		}
+	}
+	for _, id := range []string{"recycle-title", "recycle-list", "recycle-status", "refresh-recycle-button"} {
+		if strings.Contains(html, `id="`+id+`"`) {
+			t.Errorf("legacy recycle bin DOM element remains %q", id)
+		}
+	}
+	for _, id := range []string{"resources-title", "resource-status", "resource-list", "refresh-button", "load-more-button"} {
+		if strings.Contains(html, `id="`+id+`"`) {
+			t.Errorf("legacy active Resource DOM element remains %q", id)
+		}
+	}
+	for _, forbidden := range []string{"function renderResources", "function loadResources", "normalizeActiveResource", `api("/resources?`} {
+		if strings.Contains(javascript, forbidden) {
+			t.Errorf("legacy active Resource implementation remains %q", forbidden)
+		}
+	}
+	for _, required := range []string{`root: function ()`, `listFolders: function (parentID)`, `listResources: function (query)`, `replaceResource: function (resourceID, input)`, `getPublication: function (resourceID)`, `publish: function (resourceID)`, `unpublish: function (publicationID)`, `republish: function (publicationID)`, `rotatePublication: function (publicationID)`, `listTags: function ()`, `deleteTag: function (tagID)`} {
+		if !strings.Contains(javascript, required) {
+			t.Errorf("private-library API bridge is missing contract %q", required)
+		}
+	}
+	for _, required := range []string{`recycleMutation(resourceID, "restore")`, `recycleMutation(resourceID, "purge")`, `state: "recycled", limit: "20"`} {
+		if !strings.Contains(javascript, required) {
+			t.Errorf("legacy recycle API bridge is missing contract %q", required)
+		}
+	}
+	if strings.Contains(javascript, `resources.deleteConfirm": "Permanently delete`) || strings.Contains(javascript, `resources.deleteConfirm": "确定要永久删除`) {
+		t.Error("active Resource recycle action is mislabeled as permanent deletion")
+	}
+	for _, required := range []string{`policy: function ()`, `list: function (beforeID)`, `create: function (input)`, `revoke: function (shareID)`, `openFolderShares: function (folder)`, `expectedStatus: 200`, `libraryMutation("/api/v1/shares", "POST", input, 201`} {
+		if !strings.Contains(javascript, required) {
+			t.Errorf("authenticated Share API bridge is missing contract %q", required)
+		}
+	}
+	for _, required := range []string{`stats: function ()`, `listGroups: function (beforeID)`, `createGroup: function (input)`, `replaceGroup: function (groupID, input)`, `deleteGroup: function (groupID)`, `listUsers: function (beforeID)`, `createUser: function (input)`, `setUserStatus: function (userID, status)`, `setUserGroup: function (userID, groupID)`, `getOverride: function (userID)`, `replaceOverride: function (userID, input)`, `clearOverride: function (userID)`} {
+		if !strings.Contains(javascript, required) {
+			t.Errorf("administrator API bridge is missing contract %q", required)
+		}
+	}
+	for _, forbidden := range []string{"function renderShares", "function loadShares", "shareCollection", "normalizeShare", "oneTimeURL", "openShareDialog"} {
+		if strings.Contains(javascript, forbidden) {
+			t.Errorf("legacy authenticated Share implementation remains %q", forbidden)
+		}
+	}
+	initialize := regexp.MustCompile(`(?s)async function initialize\(\) \{(.*?)\n  \}`).FindStringSubmatch(javascript)
+	if len(initialize) != 2 {
+		t.Fatal("initialize function was not found")
+	}
+	shareBranch := strings.Index(initialize[1], `^\/s\/gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`)
+	sessionBranch := strings.Index(initialize[1], `api("/setup/status")`)
+	if shareBranch < 0 || sessionBranch < 0 || shareBranch > sessionBranch {
+		t.Error("Vue Share capability routing does not run before setup and Session APIs")
+	}
+	for _, forbidden := range []string{`api("/resources/" + encodeURIComponent(resource.id) + "/shares`, `api("/shares/"`} {
+		if strings.Contains(javascript, forbidden) {
+			t.Errorf("JavaScript still calls removed legacy Share API %q", forbidden)
+		}
+	}
+	if !strings.Contains(html, `id="auth-app"`) || !regexp.MustCompile(`id: "setup-token",\s+type: "password"`).MatchString(vueJavaScript) || !strings.Contains(javascript, `gfs:auth-ready`) {
+		t.Fatal("Vue authentication mount, readiness or password token input is missing")
 	}
 	if regexp.MustCompile(`(?i)\b(?:href|action)="[^"]*(?:setup-token|bootstrap_secret)`).MatchString(html) {
 		t.Error("HTML places setup token material in a URL")
@@ -215,16 +331,17 @@ func TestAssetsAreSelfContainedAndAvoidInlineCode(t *testing.T) {
 func TestLocalizationAssetsAreCompleteAndChineseByDefault(t *testing.T) {
 	html := string(indexHTML)
 	javascript := string(appJS)
+	vueJavaScript := string(vueJS)
 	if !strings.Contains(html, `<html lang="zh-CN">`) || !strings.Contains(html, `<title>GFS 文件中转台</title>`) {
 		t.Fatal("HTML is not Simplified Chinese by default")
 	}
 	for _, required := range []string{
 		`id="language-switcher"`, `data-locale="zh-CN"`, `data-locale="en"`,
-		`class="language-switcher language-switcher-inline"`, `data-language-switcher`,
-		`data-i18n="login.button"`, `data-i18n="upload.button"`, `data-i18n="share.createButton"`,
+		`language-switcher language-switcher-inline`, `data-language-switcher`,
+		`login.button`, `id="upload-app"`, `id="share-app"`,
 		`data-i18n-aria-label="language.label"`, `applyLocale("zh-CN")`,
 	} {
-		if !strings.Contains(html+javascript, required) {
+		if !strings.Contains(html+javascript+vueJavaScript, required) {
 			t.Errorf("localization assets are missing %q", required)
 		}
 	}
@@ -271,7 +388,7 @@ func TestLocalizationAssetsAreCompleteAndChineseByDefault(t *testing.T) {
 	}
 	for _, required := range []string{
 		"login.sessionEnded", "upload.completeWithID", "resources.deleteConfirm", "listener.enableRisk",
-		"share.revokeConfirm", "error.login_failed", "error.origin_rejected", "error.csrf_rejected", "error.commit_unknownWithID",
+		"error.login_failed", "error.origin_rejected", "error.csrf_rejected", "error.commit_unknownWithID",
 	} {
 		if !zhKeys[required] || !enKeys[required] {
 			t.Errorf("runtime localization key %q is not present in both tables", required)
@@ -296,18 +413,11 @@ func TestLocalizationAssetsAreCompleteAndChineseByDefault(t *testing.T) {
 	if strings.Contains(css, ".system-note span {") || !strings.Contains(css, `.system-note > span[aria-hidden="true"]`) {
 		t.Error("system-note indicator styling is not limited to the decorative span")
 	}
-	dialogStart := strings.Index(html, `<dialog id="share-dialog"`)
-	dialogEnd := strings.Index(html[dialogStart:], `</dialog>`)
-	if dialogStart < 0 || dialogEnd < 0 || !strings.Contains(html[dialogStart:dialogStart+dialogEnd], `data-language-switcher`) {
-		t.Error("modal Share controls do not contain an operable language switcher")
+	if !strings.Contains(vueJavaScript, "share-manager-dialog") || !strings.Contains(vueJavaScript, "gfs:locale-request") {
+		t.Error("Vue Share controls do not contain an operable language switcher")
 	}
 	if strings.Contains(css, "flex-direction: column-reverse") {
 		t.Error("mobile visual order disagrees with DOM focus order")
-	}
-	for _, required := range []string{`copyButtonState: "idle"`, `state.copyButtonState = "copying"`, `state.copyButtonState = "copied"`, `"share.copyingButton"`} {
-		if !strings.Contains(javascript, required) {
-			t.Errorf("copy localization state is missing %q", required)
-		}
 	}
 }
 
@@ -324,7 +434,7 @@ func TestHTTPListenerUIIsHTTPSAdminGatedAndDoesNotPersistSecrets(t *testing.T) {
 			t.Errorf("listener UI is missing security contract %q", required)
 		}
 	}
-	if count := strings.Count(javascript, `api("/admin/listeners/http"`); count != 2 {
+	if count := strings.Count(javascript, `authenticatedAPIRequest("/admin/listeners/http"`); count != 2 {
 		t.Errorf("listener API call sites = %d, want one GET and one PUT", count)
 	}
 	for _, forbidden := range []string{

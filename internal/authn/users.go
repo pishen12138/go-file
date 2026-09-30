@@ -13,25 +13,37 @@ import (
 // CreateUser creates an active ordinary user. Role changes are separate
 // audited transitions so account creation cannot directly mint an administrator.
 func (m *Manager) CreateUser(ctx context.Context, actor Actor, request CreateUserRequest) (User, error) {
+	user, _, err := m.createUser(ctx, actor, request, false)
+	return user, err
+}
+
+// CreateUserInGroup is the strict P1 account creation contract. GroupID is
+// required even though CreateUser retains a zero-value legacy UI default.
+func (m *Manager) CreateUserInGroup(ctx context.Context, actor Actor, request CreateUserRequest) (UserSummary, error) {
+	_, summary, err := m.createUser(ctx, actor, request, true)
+	return summary, err
+}
+
+func (m *Manager) createUser(ctx context.Context, actor Actor, request CreateUserRequest, strict bool) (User, UserSummary, error) {
 	if err := validateContext(ctx); err != nil {
-		return User{}, err
+		return User{}, UserSummary{}, err
 	}
 	if err := validateUsername(request.Username); err != nil {
-		return User{}, err
+		return User{}, UserSummary{}, err
 	}
 	if err := validatePasswordInput(request.Password); err != nil {
-		return User{}, err
+		return User{}, UserSummary{}, err
 	}
 	metadata, err := m.normalizeAuditMetadata(ctx, request.Audit)
 	if err != nil {
-		return User{}, err
+		return User{}, UserSummary{}, err
 	}
 	encoded, err := m.password.Hash(ctx, request.Password)
 	if err != nil {
 		if ctx.Err() != nil {
-			return User{}, ctx.Err()
+			return User{}, UserSummary{}, ctx.Err()
 		}
-		return User{}, ErrInvalidInput
+		return User{}, UserSummary{}, ErrInvalidInput
 	}
 	m.mutationMu.Lock()
 	defer m.mutationMu.Unlock()
@@ -40,36 +52,112 @@ func (m *Manager) CreateUser(ctx context.Context, actor Actor, request CreateUse
 	now := m.now()
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
-		return User{}, ErrInternal
+		return User{}, UserSummary{}, ErrInternal
 	}
 	defer rollback(tx)
 	validated, err := m.validateActorTx(ctx, tx, actor, actorRequirements{admin: true, sessionOnly: true})
 	if err != nil {
-		return User{}, finishActorValidation(tx, err, ErrUnauthenticated)
+		return User{}, UserSummary{}, finishActorValidation(tx, err, ErrUnauthenticated)
+	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return User{}, UserSummary{}, err
+	}
+	if strict && !p1Active {
+		return User{}, UserSummary{}, ErrPermissionDenied
+	}
+	contentActive, err := contentSchemaCleanTx(ctx, tx)
+	if err != nil {
+		return User{}, UserSummary{}, err
+	}
+	groupID := request.GroupID
+	if p1Active && groupID == 0 && !strict {
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM m3_groups WHERE system_key = 'default_user'`).Scan(&groupID); err != nil {
+			return User{}, UserSummary{}, ErrAuditIntegrity
+		}
+	}
+	if p1Active && groupID <= 0 {
+		return User{}, UserSummary{}, ErrInvalidInput
+	}
+	var group groupProjection
+	if p1Active {
+		group, err = readGroupProjection(ctx, tx, groupID)
+		if err != nil {
+			return User{}, UserSummary{}, err
+		}
+	} else if groupID != 0 {
+		return User{}, UserSummary{}, ErrInvalidInput
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO m1_users (username, password_hash, reset_required, role, status, auth_version, created_at, updated_at) VALUES (?, ?, '0', 'user', 'active', 1, ?, ?)`, request.Username, []byte(encoded), now.UnixMicro(), now.UnixMicro())
 	if err != nil {
 		if ctx.Err() != nil {
-			return User{}, ctx.Err()
+			return User{}, UserSummary{}, ctx.Err()
 		}
 		if mysqlDuplicateKeyError(err, "m1_users_username_uq") || m.dialect != "mysql" && usernameExists(ctx, tx, request.Username) {
-			return User{}, ErrNoChange
+			return User{}, UserSummary{}, ErrNoChange
 		}
-		return User{}, ErrInternal
+		return User{}, UserSummary{}, ErrInternal
 	}
 	userID, err := result.LastInsertId()
 	if err != nil || userID <= 0 {
-		return User{}, ErrInternal
+		return User{}, UserSummary{}, ErrInternal
 	}
 	user := User{ID: userID, Username: request.Username, Role: RoleUser, Status: UserStatusActive, AuthVersion: 1, CreatedAt: now, UpdatedAt: now}
+	summary := UserSummary{ID: userID, Username: request.Username, Role: RoleUser, Status: UserStatusActive, CreatedAt: now, UpdatedAt: now}
+	if p1Active {
+		summary.Group = groupReference(group.Group)
+	}
 	projection := userAuthorityProjection{ID: userID, Username: request.Username, PasswordHash: []byte(encoded), Role: RoleUser, Status: UserStatusActive, AuthVersion: 1, CreatedAt: now.UnixMicro(), UpdatedAt: now.UnixMicro()}
 	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(userID), Action: "user.create", Result: "success", Reason: "ordinary_user_created", After: m.userAuthorityAuditState(projection)}}); err != nil {
-		return User{}, err
+		return User{}, UserSummary{}, err
+	}
+	if p1Active {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO m3_user_group_memberships (user_id, group_id, created_at, updated_at) VALUES (?, ?, ?, ?)`, userID, groupID, now.UnixMicro(), now.UnixMicro()); err != nil {
+			return User{}, UserSummary{}, ErrInternal
+		}
+		membership, err := readMembershipProjection(ctx, tx, userID)
+		if err != nil {
+			return User{}, UserSummary{}, err
+		}
+		if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{
+			TargetType: "membership", TargetID: fmt.Sprint(userID), Action: "membership.assign", Result: "success", Reason: "membership_assigned", After: m.membershipAuditState(membership),
+		}}); err != nil {
+			return User{}, UserSummary{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO m3_user_policy_overrides (user_id, policy_version, created_at, updated_at) VALUES (?, 1, ?, ?)`, userID, now.UnixMicro(), now.UnixMicro()); err != nil {
+			return User{}, UserSummary{}, ErrInternal
+		}
+		if err := m.ensureStorageQuotaAccountTx(ctx, tx, userID, now.UnixMicro()); err != nil {
+			return User{}, UserSummary{}, err
+		}
+		override, err := readOverrideProjection(ctx, tx, userID)
+		if err != nil {
+			return User{}, UserSummary{}, err
+		}
+		if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{
+			TargetType: "policy_override", TargetID: fmt.Sprint(userID), Action: "policy_override.initialize", Result: "success", Reason: "policy_override_initialized", After: m.overrideAuditState(override),
+		}}); err != nil {
+			return User{}, UserSummary{}, err
+		}
+	}
+	if contentActive {
+		rootID, err := m.createContentAuthorityRootTx(ctx, tx, userID, now.UnixMicro())
+		if err != nil {
+			return User{}, UserSummary{}, err
+		}
+		if err := m.appendContentAuthorityRootAuditTx(ctx, tx, now, rootID, userID, auditRecord{
+			ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata,
+		}); err != nil {
+			return User{}, UserSummary{}, err
+		}
+		if err := m.verifyContentAuthorityRowsTx(ctx, tx, false); err != nil {
+			return User{}, UserSummary{}, err
+		}
 	}
 	if err := commit(tx); err != nil {
-		return User{}, err
+		return User{}, UserSummary{}, err
 	}
-	return user, nil
+	return user, summary, nil
 }
 
 func mysqlDuplicateKeyError(err error, indexes ...string) bool {
@@ -160,7 +248,7 @@ func (m *Manager) ChangePassword(ctx context.Context, actor Actor, request Chang
 	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
 		return SessionCredentials{}, ErrUnauthenticated
 	}
-	if err := m.revokeCredentialsTx(ctx, tx, now.UnixMicro(), validated.UserID); err != nil {
+	if err := m.revokeCredentialsTx(ctx, tx, now.UnixMicro(), validated.UserID, validated, metadata); err != nil {
 		return SessionCredentials{}, err
 	}
 	afterUser, err := readUserAuthorityProjection(ctx, tx, validated.UserID)
@@ -245,7 +333,7 @@ func (m *Manager) ResetPassword(ctx context.Context, actor Actor, request ResetU
 	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
 		return ErrInternal
 	}
-	if err := m.revokeCredentialsTx(ctx, tx, now.UnixMicro(), request.UserID); err != nil {
+	if err := m.revokeCredentialsTx(ctx, tx, now.UnixMicro(), request.UserID, validated, metadata); err != nil {
 		return err
 	}
 	after, err := readUserAuthorityProjection(ctx, tx, request.UserID)
@@ -389,22 +477,49 @@ func (m *Manager) mutateUserCredentials(ctx context.Context, actor Actor, reques
 		return SessionCredentials{}, ErrInternal
 	}
 	if adminOnly {
+		p1Active, err := p1SchemaActiveTx(ctx, tx)
+		if err != nil {
+			return SessionCredentials{}, err
+		}
 		administrators, err := m.countLoginAdministratorsTx(ctx, tx)
+		if p1Active {
+			administrators, err = m.countP1LoginAdministratorsTx(ctx, tx)
+		}
 		if err != nil {
 			return SessionCredentials{}, err
 		}
 		if administrators < 1 {
-			return SessionCredentials{}, ErrPermissionDenied
+			if !p1Active && request.UserID == validated.UserID {
+				return SessionCredentials{}, ErrPermissionDenied
+			}
+			return SessionCredentials{}, ErrConflict
 		}
 	}
-	if err := m.revokeCredentialsTx(ctx, tx, now.UnixMicro(), request.UserID); err != nil {
+	if err := m.revokeCredentialsTx(ctx, tx, now.UnixMicro(), request.UserID, validated, metadata); err != nil {
 		return SessionCredentials{}, err
+	}
+	if field == "status" && value == UserStatusDisabled {
+		if err := m.revokeUserSharesTx(ctx, tx, now, request.UserID, validated, metadata); err != nil {
+			return SessionCredentials{}, err
+		}
+		if err := m.revokeUserPublicationsTx(ctx, tx, now, request.UserID, validated, metadata); err != nil {
+			return SessionCredentials{}, err
+		}
+		if err := m.revokeUserSharesV2Tx(ctx, tx, now, request.UserID, validated, metadata); err != nil {
+			return SessionCredentials{}, err
+		}
 	}
 	after, err := readUserAuthorityProjection(ctx, tx, request.UserID)
 	if err != nil {
 		return SessionCredentials{}, err
 	}
 	if err := m.appendAuditTx(ctx, tx, now, auditRecord{ActorUserID: &validated.UserID, AuthMethod: validated.Method, Metadata: metadata, Event: auditEvent{TargetType: "user", TargetID: fmt.Sprint(request.UserID), Action: action, Result: "success", Reason: reason, Before: m.userAuthorityAuditState(before), After: m.userAuthorityAuditState(after)}}); err != nil {
+		return SessionCredentials{}, err
+	}
+	if err := m.verifyPublicationAuthorityTx(ctx, tx); err != nil {
+		return SessionCredentials{}, err
+	}
+	if err := m.verifyShareV2AuthorityOptionalTx(ctx, tx); err != nil {
 		return SessionCredentials{}, err
 	}
 	var replacement SessionCredentials
@@ -484,12 +599,59 @@ func (m *Manager) countLoginAdministratorsTx(ctx context.Context, tx *sql.Tx) (i
 	return administrators, nil
 }
 
-func (m *Manager) revokeCredentialsTx(ctx context.Context, tx *sql.Tx, now, userID int64) error {
+func (m *Manager) revokeCredentialsTx(ctx context.Context, tx *sql.Tx, now, userID int64, actor validatedActor, metadata AuditMetadata) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE m1_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, now, userID); err != nil {
 		return ErrInternal
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE m1_api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, now, userID); err != nil {
 		return ErrInternal
+	}
+	p1Active, err := p1SchemaActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !p1Active {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM m3_api_tokens WHERE user_id = ? AND revoked_at IS NULL ORDER BY id`, userID)
+	if err != nil {
+		return ErrInternal
+	}
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil || id <= 0 {
+			_ = rows.Close()
+			return ErrInternal
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return ErrInternal
+	}
+	if err := rows.Close(); err != nil {
+		return ErrInternal
+	}
+	for _, id := range ids {
+		before, err := m.readTokenV2Projection(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE m3_api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, now, id); err != nil {
+			return ErrInternal
+		}
+		after, err := m.readTokenV2Projection(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		actorID := actor.UserID
+		if err := m.appendAuditTx(ctx, tx, fromMicros(now), auditRecord{ActorUserID: &actorID, AuthMethod: actor.Method, Metadata: metadata, Event: auditEvent{
+			TargetType: "credential_v2", TargetID: fmt.Sprint(id), Action: "credential_v2.revoke", Result: "success", Reason: "user_credentials_revoked",
+			Before: m.tokenV2AuditState(before), After: m.tokenV2AuditState(after),
+		}}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

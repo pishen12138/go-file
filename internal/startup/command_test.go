@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go-file/internal/authn"
 )
 
 func TestParseCommandTreeAndFixedConfigPosition(t *testing.T) {
@@ -33,6 +35,10 @@ func TestParseCommandTreeAndFixedConfigPosition(t *testing.T) {
 		{[]string{"operator", "legacy-seal", "admin", "--password-file", passwordPath, "--config", path}, commandLegacySeal},
 		{[]string{"operator", "resource-authority-inspect", "--config", path}, commandResourceInspect},
 		{[]string{"operator", "resource-authority-transition", strings.Repeat("a", 64), "--config", path}, commandResourceTransition},
+		{[]string{"operator", "legacy-token-authority-inspect", "--config", path}, commandLegacyTokenInspect},
+		{[]string{"operator", "legacy-token-authority-transition", strings.Repeat("b", 64), "--config", path}, commandLegacyTokenTransition},
+		{[]string{"operator", "share-authority-inspect", "--config", path}, commandShareAuthorityInspect},
+		{[]string{"operator", "share-authority-transition", strings.Repeat("c", 64), "--config", path}, commandShareAuthorityTransition},
 	}
 	for _, test := range tests {
 		parsed, err := parseCommand(test.args)
@@ -71,6 +77,14 @@ func TestParseCommandRejectsUnknownDuplicateAndSecretArguments(t *testing.T) {
 		{"operator", "legacy-seal", "--config", path, "admin"},
 		{"operator", "legacy-seal", "admin", "--password-file", "relative"},
 		{"operator", "legacy-seal", "admin", "--config", path, "--password-file", passwordPath},
+		{"operator", "legacy-token-authority-inspect", "extra"},
+		{"operator", "legacy-token-authority-transition"},
+		{"operator", "legacy-token-authority-transition", "--config", path},
+		{"operator", "legacy-token-authority-transition", strings.Repeat("a", 64), "extra"},
+		{"operator", "share-authority-inspect", "extra"},
+		{"operator", "share-authority-transition"},
+		{"operator", "share-authority-transition", "--config", path},
+		{"operator", "share-authority-transition", strings.Repeat("c", 64), "extra"},
 	}
 	for _, args := range tests {
 		if _, err := parseCommand(args); !errors.Is(err, ErrInvalidStartupConfig) {
@@ -89,6 +103,10 @@ func TestRunHelpIsCompleteAndDoesNotLoadConfiguration(t *testing.T) {
 		"gfp help", "gfp version", "gfp serve [--config ABS]", "gfp config init --config ABS",
 		"gfp config validate --config ABS", "gfp doctor --config ABS", "gfp install [--config ABS]",
 		"gfp operator restore-rebind [--config ABS]",
+		"gfp operator legacy-token-authority-inspect [--config ABS]",
+		"gfp operator legacy-token-authority-transition DIGEST [--config ABS]",
+		"gfp operator share-authority-inspect [--config ABS]",
+		"gfp operator share-authority-transition DIGEST [--config ABS]",
 	} {
 		if !strings.Contains(output.String(), command) {
 			t.Errorf("help does not contain %q", command)
@@ -96,6 +114,46 @@ func TestRunHelpIsCompleteAndDoesNotLoadConfiguration(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "no arguments") || !strings.Contains(output.String(), "never accepted on the command line") {
 		t.Fatalf("help omits compatibility or password safety notice:\n%s", output.String())
+	}
+}
+
+func TestRunDispatchesLegacyTokenAuthorityCommands(t *testing.T) {
+	environ := validDirectEnvironment(t)
+	dependencies := testDependencies()
+	tests := []struct {
+		args  []string
+		stage string
+		cause error
+	}{
+		{args: []string{"operator", "legacy-token-authority-inspect"}, stage: "validate dependencies"},
+		{args: []string{"operator", "legacy-token-authority-transition", strings.Repeat("A", 64)}, stage: "validate legacy token authority confirmation", cause: authn.ErrInvalidInput},
+	}
+	for _, test := range tests {
+		err := run(context.Background(), test.args, environ, dependencies, "linux")
+		var startupErr *StartupError
+		if !errors.As(err, &startupErr) || startupErr.Stage != test.stage || test.cause != nil && !errors.Is(err, test.cause) {
+			t.Errorf("run(%q) error = %v, stage = %v; want stage %q and cause %v", test.args, err, startupErr, test.stage, test.cause)
+		}
+	}
+}
+
+func TestRunDispatchesShareAuthorityCommands(t *testing.T) {
+	environ := validDirectEnvironment(t)
+	dependencies := testDependencies()
+	tests := []struct {
+		args  []string
+		stage string
+		cause error
+	}{
+		{args: []string{"operator", "share-authority-inspect"}, stage: "validate dependencies"},
+		{args: []string{"operator", "share-authority-transition", strings.Repeat("A", 64)}, stage: "validate share authority confirmation", cause: authn.ErrInvalidInput},
+	}
+	for _, test := range tests {
+		err := run(context.Background(), test.args, environ, dependencies, "linux")
+		var startupErr *StartupError
+		if !errors.As(err, &startupErr) || startupErr.Stage != test.stage || test.cause != nil && !errors.Is(err, test.cause) {
+			t.Errorf("run(%q) error = %v, stage = %v; want stage %q and cause %v", test.args, err, startupErr, test.stage, test.cause)
+		}
 	}
 }
 
