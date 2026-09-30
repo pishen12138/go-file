@@ -333,6 +333,8 @@ Resource JSON 精确固定返回：`id`、`folder_id`、`name`、`title`、`desc
 - `tag_id` 只匹配绑定该 Tag 的 Resource。
 - `type` 可为 `file`、`text` 或 `image`；file 仍包含所有文件（包括图片），image 是按已有可信 detected MIME/受限历史 PNG 证明筛选的文件子集，筛选在 keyset 分页前执行且绑定 cursor。Resource JSON 的 type 仍为 file|text；省略表示全部。
 - `state` 只能是 `active` 或 `recycled`；省略固定等于 `active`。P6 上线后，`recycled` 仅表示仍可恢复的回收站对象，不包含正在清理或已物理清理的历史墓碑。
+- `created_from` 与 `created_to` 分别是 UTC 创建日期的含首日与含末日界限，严格 `YYYY-MM-DD`（1970–9998 年）；结束日期不得早于开始日期。按 `[开始日 UTC 00:00, 结束日次日 UTC 00:00)` 筛选，不改变按更新时间排序。
+- `publication=public|private` 仅用于 `active` Resource；public 是当前 Publication head 状态为 active，private 包括尚未发布、已取消公开或被管理员隐藏的 Resource。`state=recycled` 与 publication 组合返回 400。
 - 多个过滤器使用 AND。Folder 或 Tag filter 语法正确但不存在或不属于当前用户时返回 `404`，不返回伪装的空页。
 
 列表固定按 `updated_at DESC, id DESC` 排序，并使用不透明 cursor：
@@ -757,7 +759,7 @@ internal_error
 
 `POST /api/v1/uploads/images` 仅接受具有 `upload:image` 且当前 `can_upload_api=true` 的 `gfp_v2_` Bearer Token；精确 `publish=true` 还要求同一 Token 具有 `publish:public` 且当前 `can_publish_public=true`。它复用 P2 的单个 multipart `file` part 和 metadata Header，不修改 `POST /api/v1/uploads/files`。`X-File-Size` 可省略；提供时必须与实际 part 大小一致。扩展名、具体 part media type 和完整解码所得 JPEG/PNG/GIF/静态 WebP 类型必须一致，`application/octet-stream` 可作为未知类型提示；当前图片缓冲上限为 32 MiB、处理时限为 10 秒，并继续受有效单文件上限约束。无 query 时成功返回私有 active `resource`，`public_id`/`url` 为 `null`；`publish=true` 在同一 intake SQL 事务中创建 Resource、Publication、head、counter 和审计，成功返回可信请求 authority 构造的公开 `url`。其他 query（包括 `publish=false`）均拒绝。缩略图生成是原始提交后的 best-effort。commit outcome 不确定时返回 `503 commit_unknown`，并仅在可靠时携带 `resource_id`。
 
-网页入口 `POST /api/v1/uploads/images/session` 使用当前浏览器 Session、同源 Origin 和 CSRF Cookie/Header，不接受 Bearer 或混合凭据；它使用相同的真实字节校验、metadata Header、响应合同和 `publish=true` 语义。网页上传始终使用该入口，普通文件仍使用 `/api/v1/uploads/files`。Session 图片成功后网页显示原图 URL，并支持复制 URL、Markdown、HTML 和 BBCode；二维码暂不属于本切片。
+网页入口 `POST /api/v1/uploads/images/session` 使用当前浏览器 Session、同源 Origin 和 CSRF Cookie/Header，不接受 Bearer 或混合凭据；它使用相同的真实字节校验、metadata Header、响应合同和 `publish=true` 语义。网页上传始终使用该入口，普通文件仍使用 `/api/v1/uploads/files`。Session 图片成功后网页显示原图 URL，并支持复制 URL、Markdown、HTML 和 BBCode，及原图链接二维码。
 
 ## P8 安全文本资源创建
 

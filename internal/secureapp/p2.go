@@ -579,11 +579,23 @@ func p2Query(r *http.Request, allowed map[string]bool) (map[string]string, error
 }
 
 func p2ResourceQuery(r *http.Request) (authn.ResourceV2Query, error) {
-	values, err := p2Query(r, map[string]bool{"cursor": true, "limit": true, "folder_id": true, "q": true, "tag_id": true, "type": true, "state": true})
+	values, err := p2Query(r, map[string]bool{"cursor": true, "limit": true, "folder_id": true, "q": true, "tag_id": true, "type": true, "state": true, "created_from": true, "created_to": true, "publication": true})
 	if err != nil {
 		return authn.ResourceV2Query{}, err
 	}
-	query := authn.ResourceV2Query{Cursor: values["cursor"], Kind: values["type"], State: values["state"], Query: values["q"]}
+	query := authn.ResourceV2Query{Cursor: values["cursor"], Kind: values["type"], State: values["state"], Query: values["q"], CreatedFrom: values["created_from"], CreatedTo: values["created_to"], Publication: values["publication"]}
+	for _, date := range []string{query.CreatedFrom, query.CreatedTo} {
+		if date == "" {
+			continue
+		}
+		parsed, parseErr := time.Parse("2006-01-02", date)
+		if parseErr != nil || parsed.Format("2006-01-02") != date || parsed.Year() < 1970 || parsed.Year() > 9998 {
+			return authn.ResourceV2Query{}, errInvalidRequest
+		}
+	}
+	if query.CreatedFrom != "" && query.CreatedTo != "" && query.CreatedFrom > query.CreatedTo || query.Publication != "" && query.Publication != "public" && query.Publication != "private" || query.State == "recycled" && query.Publication != "" {
+		return authn.ResourceV2Query{}, errInvalidRequest
+	}
 	if query.Cursor != "" && (len(query.Cursor) > 4096 || !utf8.ValidString(query.Cursor)) {
 		return authn.ResourceV2Query{}, errInvalidRequest
 	}

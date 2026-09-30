@@ -12,6 +12,7 @@
     "test:browser": "npm run build && node browser-smoke.mjs"
   },
   "dependencies": {
+    "qrcode-generator": "2.0.4",
     "vue": "3.5.43"
   },
   "devDependencies": {

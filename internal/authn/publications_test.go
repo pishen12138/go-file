@@ -37,6 +37,66 @@ func newPublicationTestFixture(t *testing.T, filename string) publicationTestFix
 	}
 }
 
+func TestResourceListCreationDatesAndPublicationCursor(t *testing.T) {
+	fixture := newPublicationTestFixture(t, "listed.txt")
+	ctx := context.Background()
+	m := fixture.environment.manager
+	actor := fixture.ownerSession.Session.Actor
+	service := newIntakeService(t, fixture.environment)
+	second := uploadAuditedResource(t, fixture.environment, service, actor, "other.txt")
+	third := uploadAuditedResource(t, fixture.environment, service, actor, "third.txt")
+	for _, id := range []int64{fixture.resource.ID, second.ID} {
+		if _, err := m.PublishResource(ctx, actor, PublishResourceRequest{ResourceID: id, Audit: requestAudit(SourceWeb)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	date := fixture.resource.CreatedAt.UTC().Format("2006-01-02")
+	query := ResourceV2Query{Publication: "public", CreatedFrom: date, CreatedTo: date, Limit: 1}
+	first, err := m.ListResourcesV2(ctx, actor, query)
+	if err != nil || len(first.Resources) != 1 || !first.HasMore {
+		t.Fatalf("public first page = %+v, %v", first, err)
+	}
+	query.Cursor = first.NextCursor
+	secondPage, err := m.ListResourcesV2(ctx, actor, query)
+	if err != nil || len(secondPage.Resources) != 1 || secondPage.HasMore || secondPage.Resources[0].ID == first.Resources[0].ID {
+		t.Fatalf("public next page = %+v, %v", secondPage, err)
+	}
+	for _, changed := range []ResourceV2Query{
+		{Publication: "private", CreatedFrom: date, CreatedTo: date, Cursor: query.Cursor, Limit: 1},
+		{Publication: "public", CreatedFrom: date, Cursor: query.Cursor, Limit: 1},
+		{Publication: "public", CreatedFrom: date, CreatedTo: "9998-12-31", Cursor: query.Cursor, Limit: 1},
+	} {
+		if _, err := m.ListResourcesV2(ctx, actor, changed); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("cursor filter mismatch = %v", err)
+		}
+	}
+	private, err := m.ListResourcesV2(ctx, actor, ResourceV2Query{Publication: "private", CreatedFrom: date, CreatedTo: date})
+	if err != nil || len(private.Resources) != 1 || private.Resources[0].ID != third.ID {
+		t.Fatalf("private page = %+v, %v", private, err)
+	}
+	state, err := m.GetResourcePublication(ctx, actor, fixture.resource.ID)
+	if err != nil || state.Publication == nil {
+		t.Fatalf("publication state = %+v, %v", state, err)
+	}
+	if _, err := m.AdminHidePublication(ctx, fixture.adminSession.Session.Actor, AdminHidePublicationRequest{PublicationID: state.Publication.ID, Audit: requestAudit(SourceWeb)}); err != nil {
+		t.Fatal(err)
+	}
+	private, err = m.ListResourcesV2(ctx, actor, ResourceV2Query{Publication: "private", CreatedFrom: date, CreatedTo: date})
+	if err != nil || len(private.Resources) != 2 {
+		t.Fatalf("hidden belongs to private page = %+v, %v", private, err)
+	}
+	previous := fixture.resource.CreatedAt.UTC().AddDate(0, 0, -1).Format("2006-01-02")
+	before, err := m.ListResourcesV2(ctx, actor, ResourceV2Query{CreatedTo: previous})
+	if err != nil || len(before.Resources) != 0 {
+		t.Fatalf("before creation date = %+v, %v", before, err)
+	}
+	for _, invalid := range []ResourceV2Query{{CreatedFrom: "2026-02-30"}, {CreatedFrom: "9999-01-01"}, {CreatedFrom: date, CreatedTo: previous}, {Publication: "hidden"}, {State: "recycled", Publication: "public"}} {
+		if _, err := m.ListResourcesV2(ctx, actor, invalid); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("invalid filters %+v = %v", invalid, err)
+		}
+	}
+}
+
 func TestPublicationAccessRequiresCleanV9BeforeEventLookup(t *testing.T) {
 	for _, test := range []struct {
 		name    string

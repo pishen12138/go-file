@@ -162,6 +162,39 @@ func verifyMySQL84ImagePublish(t *testing.T, ctx context.Context, db *sql.DB) {
 		}
 	}
 	t.Log("P8_PUBLIC_IMAGE_FILTER_PASS")
+	unpublished, err := service.Upload(ctx, intake.Request{Principal: bound, OriginalFilename: "private-filter.txt", DeclaredMIME: "text/plain", ExpectedSize: &size, Payload: bytes.NewReader(source.Bytes())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := clock.Now().Format("2006-01-02")
+	filtered := authn.ResourceV2Query{CreatedFrom: created, CreatedTo: created, Publication: "public", Limit: 1}
+	publicFirst, err := manager.ListResourcesV2(ctx, session.Session.Actor, filtered)
+	if err != nil || len(publicFirst.Resources) != 1 || !publicFirst.HasMore {
+		t.Fatalf("MySQL public Resource filter first page: %+v %v", publicFirst, err)
+	}
+	filtered.Cursor = publicFirst.NextCursor
+	publicNext, err := manager.ListResourcesV2(ctx, session.Session.Actor, filtered)
+	if err != nil || len(publicNext.Resources) != 1 || publicNext.HasMore || publicNext.Resources[0].ID == publicFirst.Resources[0].ID {
+		t.Fatalf("MySQL public Resource filter next page: %+v %v", publicNext, err)
+	}
+	for _, mismatch := range []authn.ResourceV2Query{
+		{CreatedFrom: created, CreatedTo: created, Publication: "private", Cursor: filtered.Cursor},
+		{CreatedFrom: created, Publication: "public", Cursor: filtered.Cursor},
+	} {
+		if _, err := manager.ListResourcesV2(ctx, session.Session.Actor, mismatch); !errors.Is(err, authn.ErrInvalidInput) {
+			t.Fatalf("MySQL Resource cursor rebound: %v", err)
+		}
+	}
+	private, err := manager.ListResourcesV2(ctx, session.Session.Actor, authn.ResourceV2Query{CreatedFrom: created, CreatedTo: created, Publication: "private"})
+	if err != nil || len(private.Resources) != 1 || private.Resources[0].ID != unpublished.ResourceID {
+		t.Fatalf("MySQL private Resource filter: %+v %v", private, err)
+	}
+	previous := clock.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	older, err := manager.ListResourcesV2(ctx, session.Session.Actor, authn.ResourceV2Query{CreatedTo: previous})
+	if err != nil || len(older.Resources) != 0 {
+		t.Fatalf("MySQL UTC creation bound: %+v %v", older, err)
+	}
+	t.Log("P8_RESOURCE_DATE_PUBLICATION_MYSQL84_PASS")
 	lease, err := manager.RegisterRuntime(ctx)
 	if err != nil {
 		t.Fatal(err)

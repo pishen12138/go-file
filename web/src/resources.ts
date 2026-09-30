@@ -38,6 +38,9 @@ export interface ResourceFilters {
   query?: string;
   tagID?: number;
   type?: Resource["type"] | "image";
+  createdFrom?: string;
+  createdTo?: string;
+  publication?: "public" | "private";
   cursor?: string;
 }
 
@@ -259,6 +262,17 @@ export function resourceQuery(filters: ResourceFilters = {}): string {
   if (filters.type !== undefined) {
     if (filters.type !== "file" && filters.type !== "text" && filters.type !== "image") throw new Error("invalid resource query");
     values.set("type", filters.type);
+  }
+  for (const [key, value] of [["created_from", filters.createdFrom], ["created_to", filters.createdTo]] as const) {
+    if (value === undefined) continue;
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : new Date(NaN);
+    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value || value < "1970-01-01" || value >= "9999-01-01") throw new Error("invalid resource query");
+    values.set(key, value);
+  }
+  if (filters.createdFrom && filters.createdTo && filters.createdFrom > filters.createdTo) throw new Error("invalid resource query");
+  if (filters.publication !== undefined) {
+    if (filters.publication !== "public" && filters.publication !== "private") throw new Error("invalid resource query");
+    values.set("publication", filters.publication);
   }
   if (filters.cursor !== undefined) {
     if (!filters.cursor || filters.cursor.length > 4096) throw new Error("invalid resource query");

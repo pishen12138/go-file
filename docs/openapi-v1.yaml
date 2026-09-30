@@ -1777,6 +1777,9 @@ paths:
         - $ref: '#/components/parameters/ResourceTagIDFilter'
         - $ref: '#/components/parameters/ResourceTypeFilter'
         - $ref: '#/components/parameters/ResourceStateFilter'
+        - $ref: '#/components/parameters/ResourceCreatedFromFilter'
+        - $ref: '#/components/parameters/ResourceCreatedToFilter'
+        - $ref: '#/components/parameters/ResourcePublicationFilter'
       responses:
         '200':
           $ref: '#/components/responses/ResourceListSuccess'
@@ -3162,6 +3165,27 @@ components:
         allOf:
           - $ref: '#/components/schemas/ResourceState'
         default: active
+    ResourceCreatedFromFilter:
+      name: created_from
+      in: query
+      description: Inclusive UTC Resource creation date (1970–9998).
+      schema:
+        type: string
+        pattern: '^(19[7-9][0-9]|[2-8][0-9]{3}|9[0-8][0-9]{2}|99[0-8][0-9]|999[0-8])-[0-9]{2}-[0-9]{2}$'
+    ResourceCreatedToFilter:
+      name: created_to
+      in: query
+      description: Inclusive UTC Resource creation date; must not precede created_from.
+      schema:
+        type: string
+        pattern: '^(19[7-9][0-9]|[2-8][0-9]{3}|9[0-8][0-9]{2}|99[0-8][0-9]|999[0-8])-[0-9]{2}-[0-9]{2}$'
+    ResourcePublicationFilter:
+      name: publication
+      in: query
+      description: Active head only for public; private includes unpublished and hidden. Cannot combine with state=recycled.
+      schema:
+        type: string
+        enum: [public, private]
     FileSizeHeader:
       name: X-File-Size
       in: header

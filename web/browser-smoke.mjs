@@ -204,6 +204,7 @@ let managedShares = [{
 }];
 let nextShareID = 61;
 let viewsOnly = false;
+let filtersOnly = false;
 let batchOnly = false;
 let batchMode = "normal";
 const batchRequests = [];
@@ -305,6 +306,38 @@ const privateGalleryDriver = `
   } catch (error) { document.documentElement.dataset.privateViewsSmoke = "PRIVATE_VIEWS_FAIL: " + stage + ": " + error.message; }
 })();`;
 
+const privateFiltersDriver = `
+(async () => {
+  const wait = async check => { for (let i = 0; i < 800; i++) { if (check()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error("private filters timeout"); };
+  let stage = "initial";
+  try {
+    await wait(() => document.querySelector(".library-panel .library-list > li"));
+    const panel = document.querySelector(".library-panel");
+    const form = panel.querySelector(".library-filters");
+    const fields = form.querySelectorAll('input[type="date"]');
+    stage = "set filters";
+    fields[0].value = "2026-09-23"; fields[1].value = "2026-09-23";
+    for (const field of fields) field.dispatchEvent(new Event("input", { bubbles: true }));
+    const status = [...form.querySelectorAll("select")].at(-1);
+    status.value = "public"; status.dispatchEvent(new Event("change", { bubbles: true })); form.requestSubmit();
+    stage = "public";
+    await wait(() => panel.querySelectorAll(".library-list > li").length === 1 && !form.querySelector('button[type="submit"]').disabled && panel.querySelector(".library-list > li")?.textContent.includes("report.txt"));
+    if (!panel.querySelector(".library-list > li")?.textContent.includes("report.txt")) throw new Error("public status leaked private resource");
+    fields[1].value = "2026-09-22"; fields[1].dispatchEvent(new Event("input", { bubbles: true })); form.requestSubmit();
+    stage = "invalid";
+    await wait(() => panel.textContent.includes("请检查创建日期范围"));
+    fields[1].value = "2026-09-23"; fields[1].dispatchEvent(new Event("input", { bubbles: true }));
+    status.value = "private"; status.dispatchEvent(new Event("change", { bubbles: true })); form.requestSubmit();
+    stage = "private";
+    await wait(() => panel.querySelectorAll(".library-list > li").length === 1 && panel.querySelector(".library-list > li")?.textContent.includes("private-only.txt") && !form.querySelector('button[type="submit"]').disabled);
+    if (panel.textContent.includes("report.txt")) throw new Error("private status leaked public resource");
+    form.querySelector('button[type="button"]').click();
+    stage = "reset";
+    await wait(() => panel.querySelectorAll(".library-list > li").length === 2 && !form.querySelector('button[type="submit"]').disabled);
+    if ([...fields].some(field => field.value) || status.value) throw new Error("reset retained creation/publication filter");
+    document.documentElement.dataset.privateFiltersSmoke = "passed";
+  } catch (error) { document.documentElement.dataset.privateFiltersSmoke = "PRIVATE_FILTER_FAIL: " + stage + ": " + error.message + "; fields=" + [...document.querySelectorAll('.library-filters input[type=date]')].map(x => x.value).join(',') + "; selection=" + document.querySelector('.library-filters select:last-of-type')?.value + "; status=" + document.querySelector('.library-panel .status-line')?.textContent; }
+})();`;
 const browserDriver = `
 const waitFor = async (check, timeout = 20000) => {
   const deadline = Date.now() + timeout;
@@ -775,7 +808,7 @@ async function handleRequest(request, response) {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   const asset = routes.get(url.pathname);
   const managedPage = /^\/r\/[A-Za-z0-9_-]{43}$/.test(url.pathname) && managedPublication?.state === "active" && url.pathname === `/r/${managedPublication.public_id}`;
-  const page = url.pathname === `/r/${publicID}` || url.pathname === `/s/${shareToken}` || managedPage ? routes.get("/") : asset;
+  const page = url.pathname === `/r/${publicID}` || scenario === "image-detail" && url.pathname === `/r/${"I".repeat(43)}` || url.pathname === `/s/${shareToken}` || managedPage ? routes.get("/") : asset;
   if (page) {
     response.writeHead(200, {
       "Content-Type": page[1],
@@ -792,7 +825,7 @@ async function handleRequest(request, response) {
   }
   if (url.pathname === "/assets/browser-smoke-driver.js" && (scenario === "authenticated" || scenario === "auth" || scenario === "public-filters")) {
     response.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" });
-    response.end(scenario === "auth" ? authDriver : scenario === "public-filters" ? publicFilterDriver : batchOnly ? batchDriver : viewsOnly ? privateGalleryDriver : browserDriver);
+    response.end(scenario === "auth" ? authDriver : scenario === "public-filters" ? publicFilterDriver : batchOnly ? batchDriver : viewsOnly ? privateGalleryDriver : filtersOnly ? privateFiltersDriver : browserDriver);
     return;
   }
   if (scenario === "auth" && url.pathname === "/bootstrap") {
@@ -922,6 +955,15 @@ async function handleRequest(request, response) {
     return json(response, { resources: recycled.filter((resource) => resource.id === 34), has_more: false, next_cursor: null });
   }
   if (url.pathname === "/api/v1/resources" && scenario === "authenticated" && request.method === "GET" && url.searchParams.get("state") === "active") {
+    if (filtersOnly) {
+      activeResourceQueries.push(request.url ?? "");
+      const status = url.searchParams.get("publication");
+      if (status) {
+        assert.equal(url.searchParams.get("created_from"), "2026-09-23");
+        assert.equal(url.searchParams.get("created_to"), "2026-09-23");
+      }
+      return json(response, { resources: status === "private" ? [{ ...activeResources.get(41), id: 44, name: "private-only.txt" }] : status === "public" ? [activeResources.get(41)] : [activeResources.get(41), { ...activeResources.get(41), id: 44, name: "private-only.txt" }], has_more: false, next_cursor: null });
+    }
     if (url.searchParams.get("type") === "image") {
       assert.equal(url.searchParams.has("q"), false); assert.equal(url.searchParams.get("folder_id"), "1");
       const id = url.searchParams.has("cursor") ? 43 : 42;
@@ -1302,6 +1344,7 @@ async function handleRequest(request, response) {
     return json(response, { publications: [publication], has_more: false, next_cursor: null });
   }
   if (url.pathname === `/api/v1/publications/${publicID}`) return json(response, { publication });
+  if (scenario === "image-detail" && url.pathname === `/api/v1/publications/${"I".repeat(43)}`) return json(response, { publication: publicImage("I", "Photo one") });
   const managedPublicMatch = /^\/api\/v1\/publications\/([A-Za-z0-9_-]{43})$/.exec(url.pathname);
   if (managedPublicMatch && managedPublication?.state === "active" && managedPublicMatch[1] === managedPublication.public_id) {
     managedPublication = { ...managedPublication, view_count: managedPublication.view_count + 1 };
@@ -1419,6 +1462,8 @@ try {
     assert.equal(result.status, 0, result.stderr);
     const publicFailure = /PUBLIC_FILTER_FAIL:[^"]*/.exec(result.stdout)?.[0];
     const privateFailure = /PRIVATE_VIEWS_FAIL:[^"]*/.exec(result.stdout)?.[0];
+    const filterFailure = /PRIVATE_FILTER_FAIL:[^"]*/.exec(result.stdout)?.[0];
+    if (filterFailure) throw new Error(filterFailure + "; queries=" + activeResourceQueries.join(",") + "; mock=" + (mockFailures[0] ?? "none"));
     const batchFailure = /BATCH_FAIL:[^"]*/.exec(result.stdout)?.[0];
     if (batchFailure) throw new Error(batchFailure + "; requests=" + batchRequests.join(",") + "; mock=" + (mockFailures[0] ?? "none"));
     if (privateFailure) throw new Error(privateFailure + "; images=" + imageRequests.join(",") + "; queries=" + activeResourceQueries.join(",") + "; mock=" + (mockFailures[0] ?? "none"));
@@ -1477,6 +1522,12 @@ try {
   viewsOnly = false;
   assert.ok(imageRequests.some(value => value === "/api/v1/resources/42/preview") && imageRequests.some(value => value === "/api/v1/resources/43/preview"));
   process.stdout.write("P8_THREE_VIEWS_BROWSER_PASS\n");
+  filtersOnly = true; activeResourceQueries.length = 0;
+  for (const windowSize of ["1280,900", "390,844"]) await page("/", [/data-private-filters-smoke="passed"/], [/PRIVATE_FILTER_FAIL:/], 30000, windowSize);
+  filtersOnly = false;
+  assert.equal(activeResourceQueries.filter(value => value.includes("publication=public")).length, 2);
+  assert.equal(activeResourceQueries.filter(value => value.includes("publication=private")).length, 2);
+  process.stdout.write("P8_PRIVATE_FILTER_BROWSER_PASS\n");
   batchOnly = true;
   for (const windowSize of ["1280,900", "390,844"]) {
     batchMode = "normal"; batchRequests.length = 0; resetBatchResources();
@@ -1490,7 +1541,9 @@ try {
   batchOnly = false;
   process.stdout.write("P8_RESOURCE_BATCH_BROWSER_PASS\n");
   scenario = "detail";
-  await page(`/r/${publicID}`, [/class="public-detail"/, /Release notes/, /href="\/u\/A{43}\/release.txt"/]);
+  await page(`/r/${publicID}`, [/class="public-detail"/, /Release notes/, /release.txt/, /public-qr/, /href="\/u\/A{43}\/release.txt"/]);
+  scenario = "image-detail";
+  await page(`/r/${"I".repeat(43)}`, [/class="public-detail"/, /Photo one/, /public-qr/, /image-preview/, /photo.png/]);
   scenario = "share-resource";
   await page(`/s/${shareToken}`, [/class="share-page"/, /photo.png/, /href="http:\/\/127.0.0.1:\d+\/s\/gfs_v2_A{43}\/download"/, /复制直链/], [/id="public-share-view"/]);
   scenario = "share-folder";

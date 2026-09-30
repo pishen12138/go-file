@@ -21,6 +21,21 @@ import (
 	"go-file/internal/intake"
 )
 
+func TestP2ResourceDateAndPublicationQuery(t *testing.T) {
+	request := func(raw string) *http.Request {
+		return httptest.NewRequest(http.MethodGet, "/api/v1/resources"+raw, nil)
+	}
+	got, err := p2ResourceQuery(request("?created_from=2026-09-01&created_to=2026-09-30&publication=private"))
+	if err != nil || got.CreatedFrom != "2026-09-01" || got.CreatedTo != "2026-09-30" || got.Publication != "private" {
+		t.Fatalf("resource query = %+v, %v", got, err)
+	}
+	for _, raw := range []string{"?created_from=2026-02-30", "?created_to=9999-01-01", "?created_from=2026-10-02&created_to=2026-10-01", "?publication=hidden", "?state=recycled&publication=public", "?created_from=2026-09-01&created_from=2026-09-02"} {
+		if _, err := p2ResourceQuery(request(raw)); err == nil {
+			t.Fatalf("accepted invalid query %s", raw)
+		}
+	}
+}
+
 func p2SessionAuth() *fakeAuth {
 	return &fakeAuth{
 		authSession: func(context.Context, string, authn.AuditMetadata) (authn.SessionPrincipal, error) {

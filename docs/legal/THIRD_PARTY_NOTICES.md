@@ -22,8 +22,8 @@ until mechanical evidence closes all obligations or a remaining legal ambiguity 
 - Files: `internal/webui/assets/vue.js`, `internal/webui/assets/vue.css`
 - Source: `https://www.npmjs.com/package/vue/v/3.5.43`
 - Upstream source: `https://github.com/vuejs/core/tree/v3.5.43`
-- JavaScript SHA-256: `8cc98a7548c347976014dddd250fcfe6146ae772023b65af6bf1aea1e1fb8adb`
-- CSS SHA-256: `fc39a1774be011949ad9b85001f9ea964fd4eab424317ec612710bcc1c7f5b37`
+- JavaScript bundle SHA-256: `eb68a209180df2c866bd3cf77cc85b6946a8b3204e98bccf0974c5d74a8df3e0`
+- CSS bundle SHA-256: `4f3bbf172f795da52a64e011f2a0d4296372cd80a3220b00ced7041d77f7e79c`
 - License: MIT
 - Distribution: Vue runtime compiled into the active embedded public, Share, usage, API Token, upload, recycle-bin, private-library, owner-Publication, administrator and authentication-template slices
 - Notice: Copyright (c) 2018-present, Yuxi (Evan) You
@@ -32,6 +32,14 @@ The complete Vue MIT terms are retained in `LICENSE-MIT-VUE.md`. The exact
 frontend dependency graph and package archive integrity values are locked by
 `web/package-lock.json`; release-candidate source archives, build-host identity,
 frontend SBOM and clean-cache reproduction remain open.
+
+### qrcode-generator 2.0.4
+
+- Source: `https://www.npmjs.com/package/qrcode-generator/v/2.0.4`
+- Bundle: `internal/webui/assets/vue.js` (SHA-256 above)
+- Distribution: compiled into `internal/webui/assets/vue.js` for public detail QR codes
+- License: MIT; copyright (c) 2009 Kazuhiko Arase
+- Complete license: `LICENSE-MIT-QRCODE-GENERATOR.md`
 
 ### Marked 4.0.17
 

@@ -62,6 +62,9 @@ type resourceV2Cursor struct {
 	Kind            string `json:"k"`
 	State           string `json:"s"`
 	Query           string `json:"q"`
+	CreatedFrom     string `json:"cf,omitempty"`
+	CreatedTo       string `json:"ct,omitempty"`
+	Publication     string `json:"p,omitempty"`
 }
 
 // GetRootFolder returns the caller's immutable root Folder.
@@ -372,6 +375,23 @@ func (m *Manager) ListResourcesV2(ctx context.Context, actor Actor, query Resour
 		where = append(where, `(INSTR(r.name, ?) > 0 OR INSTR(r.title, ?) > 0 OR INSTR(r.description, ?) > 0)`)
 		arguments = append(arguments, normalized.Query, normalized.Query, normalized.Query)
 	}
+	if normalized.CreatedFrom != "" {
+		from, _ := time.Parse("2006-01-02", normalized.CreatedFrom)
+		where = append(where, "r.created_at >= ?")
+		arguments = append(arguments, from.UnixMicro())
+	}
+	if normalized.CreatedTo != "" {
+		to, _ := time.Parse("2006-01-02", normalized.CreatedTo)
+		where = append(where, "r.created_at < ?")
+		arguments = append(arguments, to.AddDate(0, 0, 1).UnixMicro())
+	}
+	if normalized.Publication != "" {
+		predicate := `EXISTS (SELECT 1 FROM m5_publication_heads h JOIN m5_publications p ON p.id = h.publication_id AND p.resource_id = h.resource_id WHERE h.resource_id = r.id AND p.owner_user_id = r.owner_user_id AND p.state = 'active')`
+		if normalized.Publication == "private" {
+			predicate = "NOT " + predicate
+		}
+		where = append(where, predicate)
+	}
 	if beforeID > 0 {
 		where = append(where, "(r.updated_at < ? OR (r.updated_at = ? AND r.id < ?))")
 		arguments = append(arguments, beforeUpdatedAt, beforeUpdatedAt, beforeID)
@@ -424,7 +444,7 @@ func (m *Manager) ListResourcesV2(ctx context.Context, actor Actor, query Resour
 	}
 	if hasMore {
 		last := positions[len(positions)-1]
-		page.NextCursor, err = m.encodeResourceV2Cursor(resourceV2Cursor{OwnerID: validated.UserID, BeforeUpdatedAt: last.updatedAt, BeforeID: last.id, ExpiresAt: m.now().Add(resourceV2CursorTTL).UnixMicro(), FolderID: normalized.FolderID, TagID: normalized.TagID, Kind: normalized.Kind, State: normalized.State, Query: normalized.Query})
+		page.NextCursor, err = m.encodeResourceV2Cursor(resourceV2Cursor{OwnerID: validated.UserID, BeforeUpdatedAt: last.updatedAt, BeforeID: last.id, ExpiresAt: m.now().Add(resourceV2CursorTTL).UnixMicro(), FolderID: normalized.FolderID, TagID: normalized.TagID, Kind: normalized.Kind, State: normalized.State, Query: normalized.Query, CreatedFrom: normalized.CreatedFrom, CreatedTo: normalized.CreatedTo, Publication: normalized.Publication})
 		if err != nil {
 			return ResourceV2Page{}, err
 		}
@@ -1018,6 +1038,21 @@ func normalizeResourceV2Query(query ResourceV2Query) (ResourceV2Query, error) {
 	if query.Query != "" && validateContentInputText(query.Query, 1, 255, true) != nil {
 		return ResourceV2Query{}, ErrInvalidInput
 	}
+	if query.Publication != "" && query.Publication != "public" && query.Publication != "private" || query.State == "recycled" && query.Publication != "" {
+		return ResourceV2Query{}, ErrInvalidInput
+	}
+	for _, date := range []string{query.CreatedFrom, query.CreatedTo} {
+		if date == "" {
+			continue
+		}
+		parsed, err := time.Parse("2006-01-02", date)
+		if err != nil || parsed.Format("2006-01-02") != date || parsed.Year() < 1970 || parsed.Year() > 9998 {
+			return ResourceV2Query{}, ErrInvalidInput
+		}
+	}
+	if query.CreatedFrom != "" && query.CreatedTo != "" && query.CreatedFrom > query.CreatedTo {
+		return ResourceV2Query{}, ErrInvalidInput
+	}
 	if len(query.Cursor) > 4096 || !utf8.ValidString(query.Cursor) {
 		return ResourceV2Query{}, ErrInvalidInput
 	}
@@ -1068,7 +1103,7 @@ func (m *Manager) decodeResourceV2Cursor(value string, ownerID int64, query Reso
 	now := m.now().UnixMicro()
 	if err := decoder.Decode(&struct{}{}); err != io.EOF || cursor.OwnerID != ownerID || cursor.BeforeUpdatedAt <= 0 || cursor.BeforeID <= 0 ||
 		cursor.ExpiresAt <= now || now <= 0 ||
-		cursor.FolderID != query.FolderID || cursor.TagID != query.TagID || cursor.Kind != query.Kind || cursor.State != query.State || cursor.Query != query.Query {
+		cursor.FolderID != query.FolderID || cursor.TagID != query.TagID || cursor.Kind != query.Kind || cursor.State != query.State || cursor.Query != query.Query || cursor.CreatedFrom != query.CreatedFrom || cursor.CreatedTo != query.CreatedTo || cursor.Publication != query.Publication {
 		return resourceV2Cursor{}, ErrInvalidInput
 	}
 	return cursor, nil

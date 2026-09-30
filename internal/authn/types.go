@@ -518,13 +518,16 @@ type ResourceV2 struct {
 // ResourceV2Query is normalized and cryptographically bound into NextCursor.
 // Empty State means active resources.
 type ResourceV2Query struct {
-	Cursor   string
-	Limit    int
-	FolderID int64
-	TagID    int64
-	Kind     string
-	State    string
-	Query    string
+	Cursor      string
+	Limit       int
+	FolderID    int64
+	TagID       int64
+	Kind        string
+	State       string
+	Query       string
+	CreatedFrom string
+	CreatedTo   string
+	Publication string
 }
 
 type ListResourcesV2Query = ResourceV2Query

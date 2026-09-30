@@ -70,6 +70,11 @@ test("encodes a strict active Resource query", () => {
   assert.equal(resourceQuery({ folderID: 2, query: "a+b value", tagID: 3, type: "file", cursor: "opaque+ value" }), "state=active&limit=20&folder_id=2&q=a%2Bb%20value&tag_id=3&type=file&cursor=opaque%2B%20value");
   assert.throws(() => resourceQuery({ query: " bad" }), /invalid resource query/);
   assert.throws(() => resourceQuery({ cursor: "x".repeat(4097) }), /invalid resource query/);
+  const filtered = new URLSearchParams(resourceQuery({ createdFrom: "2026-09-01", createdTo: "2026-09-30", publication: "private" }));
+  assert.equal(filtered.get("created_from"), "2026-09-01");
+  assert.equal(filtered.get("created_to"), "2026-09-30");
+  assert.equal(filtered.get("publication"), "private");
+  for (const invalid of [{ createdFrom: "2026-02-30" }, { createdFrom: "2026-10-02", createdTo: "2026-10-01" }, { publication: "hidden" }]) assert.throws(() => resourceQuery(invalid), /invalid resource query/);
 });
 
 test("formats image links with an escaped filename", () => {

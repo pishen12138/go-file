@@ -6,7 +6,7 @@
 
 ## 当前基线
 
-最新状态校正（2026-09-30）：当前位于 P8 功能补齐。管理员全站 Resource/Publication 治理、Vue 登录/安装模板壳、公开类型/发布者筛选、公开/私有三视图、私有批量操作、网页 Session 图片验证/发布与链接工具、安全文本资源创建，以及持久索引设置与 robots/sitemap 均有开发验证；认证控制器仍为过渡实现。下一项为筛选/公开展示补齐。历史各阶段 proof 不替代当前正式候选验收。
+最新状态校正（2026-09-30）：当前位于 P8 功能收口。管理员全站 Resource/Publication 治理、Vue 登录/安装模板壳、公开类型/发布者筛选、公开/私有三视图、私有批量操作、网页 Session 图片验证/发布与链接工具、安全文本资源创建、持久索引设置与 robots/sitemap，以及私有资源创建日期/公开状态筛选和公开展示补齐均有开发验证。认证控制器仍为过渡实现；下一项是认证控制器收口和真实服务端产品 E2E。历史各阶段 proof 不替代当前正式候选验收。
 
 已提交的 `c8f658e` 是过渡性安全底座，已具备：
 
@@ -18,7 +18,7 @@
 - 嵌入式中英文原生前端。
 - Docker Compose 和 Linux 构建基础。
 
-当前开发源码包含 P1/v7 用户组和策略、P2/v8 Blob/Resource/Folder/Tag/单文件上传、P3/v9 Publication、P4/v10 Share v2、P5/v11 存储配额、P5/v12 流量与统计、P6/v13 回收与物理清理、P7-A/v14 Derivative、P7-B 图片上传/公开 inline，以及 P8/v15 搜索索引设置。P1–P7 主要后端切片已有 SQLite/MySQL 开发验证，仍须正式候选验收。P8 已建立固定 Node/npm、Vue 3、TypeScript、Vite 源码和锁文件，以固定资产嵌入 Go：账户用量、公开目录/详情、匿名 Share 浏览、API Token、多文件上传、回收站、Folder/Resource/Tag、owner Publication/Share、管理员 User/Group/override、全站 Resource/Publication 治理与统计及索引设置；登录/安装模板壳已迁入 Vue，认证控制器仍为 app.js 过渡实现。公开类型/发布者筛选、公开/私有三视图、安全私有图片预览、批量资源操作、Session 图片及安全文本创建、robots/sitemap 已有开发验证。筛选/公开展示补齐、二维码、认证控制器和完整产品 E2E 尚未完成，详见 P8 剩余清单。不确定写入只做目标绑定复查、不自动重发。Debian 13 有开发证据；Ubuntu 上固定 MySQL proof 仅证明数据库语义，不代表 Ubuntu 24.04 完整候选宿主验收。Debian 12、Ubuntu 24.04 当前完整候选和其他宿主/架构仍未验收；Windows/macOS 不纳入运行兼容性测试。P7 curl 真实客户端验证已通过，PicGo/Typora 按用户决定延期，动画 WebP 不进入 V1 图片路径并继续 fail-closed。P9 部署恢复和 P10 同一候选验收仍待完成；生产、公网和发布继续 `NO-GO`。
+当前开发源码包含 P1/v7 用户组和策略、P2/v8 Blob/Resource/Folder/Tag/单文件上传、P3/v9 Publication、P4/v10 Share v2、P5/v11 存储配额、P5/v12 流量与统计、P6/v13 回收与物理清理、P7-A/v14 Derivative、P7-B 图片上传/公开 inline，以及 P8/v15 搜索索引设置。P1–P7 主要后端切片已有 SQLite/MySQL 开发验证，仍须正式候选验收。P8 已建立固定 Node/npm、Vue 3、TypeScript、Vite 源码和锁文件，以固定资产嵌入 Go：账户用量、公开目录/详情、匿名 Share 浏览、API Token、多文件上传、回收站、Folder/Resource/Tag、owner Publication/Share、管理员 User/Group/override、全站 Resource/Publication 治理与统计及索引设置；登录/安装模板壳已迁入 Vue，认证控制器仍为 app.js 过渡实现。公开类型/发布者筛选、公开/私有三视图、安全私有图片预览、批量资源操作、Session 图片及安全文本创建、robots/sitemap、私有资源创建日期/公开状态筛选、公开文件名和标签展示、图片详情预览与二维码已有开发验证。认证控制器和完整产品 E2E 尚未完成，详见 P8 剩余清单。不确定写入只做目标绑定复查、不自动重发。Debian 13 有开发证据；Ubuntu 上固定 MySQL proof 仅证明数据库语义，不代表 Ubuntu 24.04 完整候选宿主验收。Debian 12、Ubuntu 24.04 当前完整候选和其他宿主/架构仍未验收；Windows/macOS 不纳入运行兼容性测试。P7 curl 真实客户端验证已通过，PicGo/Typora 按用户决定延期，动画 WebP 不进入 V1 图片路径并继续 fail-closed。P9 部署恢复和 P10 同一候选验收仍待完成；生产、公网和发布继续 `NO-GO`。
 
 ## 实施原则
 
@@ -360,7 +360,7 @@ web/
 
 Vue 视觉原型可以在 P1 后开始，正式 API 联调在 P2/P3 合同稳定后开始。
 
-当前完成状态：账户用量、匿名公开目录/详情、匿名 Share 详情/文件夹浏览、API Token、网页多文件上传、Resource 回收站、私有资源库、所有者 Publication 管理、owner Share 管理和 Folder Share 创建，以及管理员 User/Group、全站 Resource/Publication 治理、统计与索引设置页面已迁移到 Vue。登录/安装模板壳已迁移，认证控制器仍为 app.js 过渡实现。私有资源库、Publication、Share 和管理员管理复用既有认证壳、Session epoch、mutation 锁和严格薄 bridge；管理员页面使用 Group/override policy version 处理并发冲突；Folder 候选只包括已浏览/发现目录；Share UI 默认有效期为7天并受有效策略上限约束。管理员资源分页读取、单对象 GET 复查与 Publication 治理 UI、公开筛选、公开/私有三视图、私有批量移动/回收/添加和移除标签，以及索引设置和 robots/sitemap 均已完成开发验证。筛选/公开展示补齐和真实服务端完整产品 E2E 等仍未完成，完整余项见下方清单，不能据此宣称 P8 整体完成。
+当前完成状态：账户用量、匿名公开目录/详情、匿名 Share 详情/文件夹浏览、API Token、网页多文件上传、Resource 回收站、私有资源库、所有者 Publication 管理、owner Share 管理和 Folder Share 创建，以及管理员 User/Group、全站 Resource/Publication 治理、统计与索引设置页面已迁移到 Vue。登录/安装模板壳已迁移，认证控制器仍为 app.js 过渡实现。私有资源库、Publication、Share 和管理员管理复用既有认证壳、Session epoch、mutation 锁和严格薄 bridge；管理员页面使用 Group/override policy version 处理并发冲突；Folder 候选只包括已浏览/发现目录；Share UI 默认有效期为7天并受有效策略上限约束。管理员资源分页读取、单对象 GET 复查与 Publication 治理 UI、公开筛选、公开/私有三视图、私有批量移动/回收/添加和移除标签、索引设置和 robots/sitemap，以及私有资源日期/公开状态筛选与公开展示补齐均已完成开发验证。认证控制器和真实服务端完整产品 E2E 等仍未完成，完整余项见下方清单，不能据此宣称 P8 整体完成。
 
 管理员交互收口（2026-09-27）：刷新重建 Group 草稿；全站统计独立失败，不阻断 User/Group 列表；mutation 响应绑定目标、替换内容和策略版本，旧 Session 响应不得回写。结果不确定时仅只读复查，未确认的创建保持写入锁。Node 36 项测试、相关 Go focused 检查及 Debian 普通用户 Chromium mock-API 浏览器交互通过；覆盖独立分页、创建/状态/换组、Group 冲突恢复与删除保护、override 的 null/false/0/clear、截断响应与错误目标响应、创建锁定，并保留 owner 交互回归。此证据不代表真实服务端端到端或 P8 整体验收；下一切片为 Vue 登录/安装壳。
 
@@ -376,8 +376,9 @@ Vue 登录/安装壳（2026-09-27）：登录/安装模板迁入 `AuthShell.vue`
 
 已完成批量切片（2026-09-29）：三视图勾选、全选已加载项、清空及数量，每批最多100个资源；append保留选择，目录/提交筛选/会话切换清空。移动/添加/移除标签使用 owner Session/CSRF PATCH，在既有事务内锁定当前metadata并只合并目标字段，保留其余标签及非目标字段；无变化200且不新增审计，回收复用DELETE撤销Publication/直接Share并明确确认对象/数量。顺序独立事务，部分失败保留成功结果；逐项成功/失败/未执行/不确定，未知仅原ID GET复查、停止剩余项、Session内保留目标写锁，不自动重发。Node41项、build/audit0、Debian13 Go1.26.7/CGO完整当前树test/vet、真实SQLite HTTP局部更新/owner隔离/回收撤销、固定MySQL OFF/ON写入proof与普通用户sandbox mock浏览器开发回归通过。MySQL后的修改仅SQLite测试fixture及前端上限检查/文档，产品数据库逻辑未变；这不代表同一正式候选或完整真实产品E2E。
 
-1. 私有资源时间范围、公开状态筛选；公开列表/卡片文件名和标签展示、图片详情预览、详情/原图链接复制与二维码等产品展示补齐。
-2. 认证控制器过渡状态收口；组件行为、桌面/移动端、键盘和可访问性验证，以及真实服务端产品 E2E（包含管理员治理）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。
+已完成切片（2026-09-30）：私有资源 UTC 创建日期范围、当前公开状态筛选与分页游标绑定；公开列表/卡片文件名和标签展示、图片详情预览、详情/原图链接复制与二维码，以及 Session 公开图片原图二维码均已落地。浏览器回归发现旧 `app.js` 薄 bridge 拒绝新增查询参数，修复后在 Debian 13 使用同源归档通过 Linux/CGO 全仓 test/vet、普通用户 Chromium mock-API 桌面/移动端冒烟，Oracle MySQL 8.4 `partial_revokes=OFF/ON` 均通过含新筛选的 liveproof；Node 44 项、前端构建和 npm audit 0 通过。隔离测试证据仅在仓库外 `_temp/go-file-platform/artifacts/`；这些是开发验证，不是完整真实服务端产品 E2E 或候选发布验收。
+
+1. 认证控制器过渡状态收口；组件行为、桌面/移动端、键盘和可访问性验证，以及真实服务端产品 E2E（包含管理员治理）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。
 
 已完成切片（2026-09-29）：Session 图片上传→同事务发布→匿名原图完成真实 SQLite/HTTP 回归；修复提交后 Session 读取资源与 Publication 被误拒绝造成 `commit_unknown` 的问题。安全文本资源新增 Session-only `POST /api/v1/uploads/text` 和 Vue 创建表单，UTF-8 Blob 经 intake reservation/commit 与审计 replay 绑定到 `kind=text`。真实 SQLite/HTTP 覆盖 CSRF/Bearer/非法字节、公开附件及私密 Share 附件、篡改 kind 拒绝；Oracle MySQL 8.4 OFF/ON 均通过文本 kind/审计回放 proof。Node 44 项、Vite、npm audit、Debian Linux/CGO 全仓 test/vet 和 Chromium mock 浏览器通过；不代表正式同一候选或真实完整产品 E2E。
 
@@ -422,7 +423,7 @@ Vue 登录/安装壳（2026-09-27）：登录/安装模板迁入 `AuthShell.vue`
 - Share 详情和下载工具直链。
 - 严格次数、存储配额、月度流量和带宽。
 - Folder、Tag、回收站和图片。
-- PicGo、Typora、curl。
+- curl 真实客户端；PicGo、Typora 按当前延期决定在正式候选前复核范围与验收时点。
 - 管理员用户组和策略。
 
 ### 平台

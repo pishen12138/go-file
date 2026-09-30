@@ -28,6 +28,9 @@ const hasMore = ref(false);
 const query = ref("");
 const typeFilter = ref<"" | Resource["type"] | "image">("");
 const tagFilter = ref<number | null>(null);
+const createdFrom = ref("");
+const createdTo = ref("");
+const publicationFilter = ref<"" | "public" | "private">("");
 const statusKind = ref<"" | "error" | "success" | "uncertain">("");
 const statusMessage = ref("");
 const newFolderName = ref("");
@@ -74,7 +77,7 @@ const text = computed(() => locale.value === "en" ? {
   sequence: "02 / Private library", title: "Folders and resources", description: "Browse folders, edit metadata and tags, or move files to the recycle bin.",
   refresh: "Refresh", root: "Root", folders: "Folders", shareFolder: "Share current folder", resources: "Resources", emptyFolders: "No child folders.", emptyResources: "No matching resources.",
   createFolder: "Create folder", folderName: "Folder name", renameMove: "Rename or move current folder", saveFolder: "Save folder", parent: "Parent folder",
-  search: "Search name, title, or description", type: "Type", allTypes: "All types", file: "File", text: "Text", tag: "Tag", allTags: "All tags", apply: "Apply", clear: "Clear",
+  search: "Search name, title, or description", type: "Type", allTypes: "All types", file: "File", text: "Text", tag: "Tag", allTags: "All tags", from: "Created from (UTC)", to: "Created to (UTC)", publicationFilter: "Publication", allPublications: "Any publication status", publicOnly: "Public", privateOnly: "Private", invalidFilters: "Check the creation dates and publication filter.", apply: "Apply", clear: "Clear",
   loadMore: "Load more", edit: "Edit", save: "Save", cancel: "Cancel", download: "Download", publication: "Publication", shares: "Shares", recycle: "Recycle", confirmRecycle: "Confirm recycle",
   name: "Name", resourceTitle: "Title", resourceDescription: "Description", destination: "Folder", selectedTags: "Tags", size: "Size", updated: "Updated", id: "Resource {id}",
   tagManager: "Tag manager", createTag: "Create tag", rename: "Rename", remove: "Delete", confirmRemove: "Confirm delete", noTags: "No tags.",
@@ -87,7 +90,7 @@ const text = computed(() => locale.value === "en" ? {
   sequence: "02 / 私有资源库", title: "文件夹与资源", description: "浏览文件夹、编辑元数据和标签，或将文件移入回收站。",
   refresh: "刷新", root: "根目录", folders: "文件夹", shareFolder: "分享当前文件夹", resources: "资源", emptyFolders: "当前目录没有子文件夹。", emptyResources: "没有匹配的资源。",
   createFolder: "新建文件夹", folderName: "文件夹名称", renameMove: "重命名或移动当前文件夹", saveFolder: "保存文件夹", parent: "父文件夹",
-  search: "搜索名称、标题或描述", type: "类型", allTypes: "全部类型", file: "文件", text: "文本", tag: "标签", allTags: "全部标签", apply: "应用", clear: "清除",
+  search: "搜索名称、标题或描述", type: "类型", allTypes: "全部类型", file: "文件", text: "文本", tag: "标签", allTags: "全部标签", from: "创建日期起（UTC）", to: "创建日期止（UTC）", publicationFilter: "公开状态", allPublications: "全部公开状态", publicOnly: "公开中", privateOnly: "非公开", invalidFilters: "请检查创建日期范围和公开状态。", apply: "应用", clear: "清除",
   loadMore: "加载更多", edit: "编辑", save: "保存", cancel: "取消", download: "下载", publication: "公开发布", shares: "分享", recycle: "回收", confirmRecycle: "确认回收",
   name: "名称", resourceTitle: "标题", resourceDescription: "描述", destination: "文件夹", selectedTags: "标签", size: "大小", updated: "更新时间", id: "资源 {id}",
   tagManager: "标签管理", createTag: "新建标签", rename: "重命名", remove: "删除", confirmRemove: "确认删除", noTags: "暂无标签。",
@@ -150,12 +153,17 @@ async function loadResources(append = false): Promise<boolean> {
     folderID: current.value.id,
     query: query.value || undefined,
     tagID: tagFilter.value ?? undefined,
-    type: view.value === "gallery" ? "image" as const : typeFilter.value || undefined
+    type: view.value === "gallery" ? "image" as const : typeFilter.value || undefined,
+    createdFrom: createdFrom.value || undefined,
+    createdTo: createdTo.value || undefined,
+    publication: publicationFilter.value || undefined
   };
+  let encoded: string;
+  try { encoded = resourceQuery(filters); } catch { setStatus("error", text.value.invalidFilters); return false; }
   resourceLoading.value = true;
   if (!append) { clearSelection(); if (view.value === "gallery") resources.value = []; cursor.value = null; hasMore.value = false; imagePage.value = false; }
   try {
-    const page = parseResourcePage(await window.gfsLibraryAPI.listResources(resourceQuery(filters)), "active");
+    const page = parseResourcePage(await window.gfsLibraryAPI.listResources(encoded), "active");
     if (!authenticated.value || currentEpoch !== epoch || currentRequest !== requestID) return false;
     if (append) {
       const ids = new Set(resources.value.map((resource) => resource.id));
@@ -190,7 +198,7 @@ function setView(next: typeof view.value) {
 
 function clearFilters() {
   if (busy.value || resourceLoading.value || loading.value) return;
-  query.value = ""; typeFilter.value = ""; tagFilter.value = null;
+  query.value = ""; typeFilter.value = ""; tagFilter.value = null; createdFrom.value = ""; createdTo.value = ""; publicationFilter.value = "";
   if (view.value === "gallery") view.value = "list";
   void loadResources();
 }
@@ -609,6 +617,7 @@ function clear() {
   typeFilter.value = "";
   query.value = "";
   tagFilter.value = null;
+  createdFrom.value = ""; createdTo.value = ""; publicationFilter.value = "";
   setBusy(false);
   root.value = null;
   trail.value = [];
@@ -692,6 +701,9 @@ onBeforeUnmount(() => {
         <label><span>{{ text.search }}</span><input v-model="query" maxlength="255"></label>
         <label><span>{{ text.type }}</span><select v-model="typeFilter" :disabled="view === 'gallery' || resourceLoading"><option value="">{{ text.allTypes }}</option><option value="image">{{ text.image }}</option><option value="file">{{ text.file }}</option><option value="text">{{ text.text }}</option></select></label>
         <label><span>{{ text.tag }}</span><select v-model="tagFilter"><option :value="null">{{ text.allTags }}</option><option v-for="tag in tags" :key="tag.id" :value="tag.id">{{ tag.name }}</option></select></label>
+        <label><span>{{ text.from }}</span><input v-model="createdFrom" type="date" min="1970-01-01" max="9998-12-31"></label>
+        <label><span>{{ text.to }}</span><input v-model="createdTo" type="date" min="1970-01-01" max="9998-12-31"></label>
+        <label><span>{{ text.publicationFilter }}</span><select v-model="publicationFilter"><option value="">{{ text.allPublications }}</option><option value="public">{{ text.publicOnly }}</option><option value="private">{{ text.privateOnly }}</option></select></label>
         <div><button class="button button-secondary" type="submit" :disabled="loading || resourceLoading || busy">{{ text.apply }}</button><button class="button button-quiet" type="button" :disabled="loading || resourceLoading || busy" @click="clearFilters">{{ text.clear }}</button></div>
       </form>
 

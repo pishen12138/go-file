@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { parsePublicationPage, parsePublicationResponse, publicationQuery, type PublicPublication } from "./publications";
 import { formatBytes } from "./stats";
 import ImagePreview from "./ImagePreview.vue";
+import QRCode from "./QRCode.vue";
 import { copyText, imageLinkSet } from "./linkTools";
 
 const locale = ref(document.documentElement.lang === "en" ? "en" : "zh-CN");
@@ -21,19 +22,20 @@ const nextCursor = ref<string | null>(null);
 const detail = ref<PublicPublication | null>(null);
 const detailID = /^\/r\/([A-Za-z0-9_-]{43})$/.exec(location.pathname)?.[1] ?? "";
 const detailCopyState = ref("");
+const detailURL = computed(() => detail.value ? new URL(detail.value.detail_path, location.origin).toString() : "");
 const publicVisible = ref(Boolean(detailID));
 const visible = computed(() => Boolean(detailID) || publicVisible.value);
 let applied: Record<string, string> = { limit: "24", sort: "latest" };
 let requestEpoch = 0;
 
 const text = computed(() => locale.value === "en" ? {
-   view: "View", list: "List", card: "Cards", gallery: "Image gallery", previewFailed: "Image preview unavailable.", galleryHint: "Gallery uses the image filter. Original-image requests count towards downloads and traffic.", copied: "Copied", copyFailed: "Copy failed", url: "URL", markdown: "Markdown", html: "HTML", bbcode: "BBCode",
+   view: "View", list: "List", card: "Cards", gallery: "Image gallery", previewFailed: "Image preview unavailable.", galleryHint: "Gallery uses the image filter. Original-image requests count towards downloads and traffic.", copied: "Copied", copyFailed: "Copy failed", url: "URL", detailUrl: "Copy detail link", rawUrl: "Copy original link", qr: "Detail link QR code", filename: "Filename", tags: "Tags", markdown: "Markdown", html: "HTML", bbcode: "BBCode",
   eyebrow: "Public exchange", title: "Published resources", intro: "Browse files deliberately published for anonymous access.",
   search: "Search name, title, description, tags or publisher", tag: "Filter by tag", filterPublisher: "Exact publisher name", allTypes: "All types", file: "Files", image: "Images", text: "Text", type: "Resource type", reset: "Reset filters", invalid: "Check the filter text and length.", submit: "Search", more: "Load more", latest: "Latest", views: "Most viewed", downloads: "Most downloaded",
   loading: "Loading public resources...", error: "Public resources are unavailable.", empty: "No matching publications.",
   publisher: "Published by", download: "Download", back: "Back to public resources", viewsLabel: "views", downloadsLabel: "downloads"
 } : {
-   view: "视图", list: "列表", card: "卡片", gallery: "图片画廊", previewFailed: "图片预览不可用。", galleryHint: "画廊使用图片筛选；原图请求计入下载和流量。", copied: "已复制", copyFailed: "复制失败", url: "原图 URL", markdown: "Markdown", html: "HTML", bbcode: "BBCode",
+   view: "视图", list: "列表", card: "卡片", gallery: "图片画廊", previewFailed: "图片预览不可用。", galleryHint: "画廊使用图片筛选；原图请求计入下载和流量。", copied: "已复制", copyFailed: "复制失败", url: "原图 URL", detailUrl: "复制详情链接", rawUrl: "复制原图链接", qr: "详情链接二维码", filename: "文件名", tags: "标签", markdown: "Markdown", html: "HTML", bbcode: "BBCode",
   eyebrow: "公开交换", title: "公开资源", intro: "浏览用户明确发布、允许匿名访问的文件。",
   search: "搜索文件名、标题、描述、标签或发布者", tag: "按标签筛选", filterPublisher: "精确发布者名称", allTypes: "全部类型", file: "普通文件", image: "图片", text: "文本", type: "资源类型", reset: "重置筛选", invalid: "请检查筛选文本及长度。", submit: "搜索", more: "加载更多", latest: "最新发布", views: "最多浏览", downloads: "最多下载",
   loading: "正在加载公开资源...", error: "暂时无法读取公开资源。", empty: "没有匹配的公开资源。",
@@ -59,6 +61,10 @@ async function copyDetail(kind: "url" | "markdown" | "html" | "bbcode") {
   if (!detail.value) return;
   const links = imageLinkSet(new URL(detail.value.raw_path, location.origin).toString(), detail.value.name);
   detailCopyState.value = await copyText(links[kind]) ? kind : "failed";
+}
+async function copyPath(kind: "detailUrl" | "rawUrl") {
+  if (!detail.value) return;
+  detailCopyState.value = await copyText(new URL(kind === "detailUrl" ? detail.value.detail_path : detail.value.raw_path, location.origin).toString()) ? kind : "failed";
 }
 
 async function load(reset = true) {
@@ -138,6 +144,7 @@ onBeforeUnmount(() => {
       <div class="public-detail-main">
         <p>{{ text.publisher }} <strong>{{ detail.publisher }}</strong> · {{ date(detail.published_at) }}</p>
         <code>{{ detail.name }}</code>
+        <ImagePreview v-if="detail.type === 'image'" :key="detail.raw_path" :src="detail.raw_path" :name="detail.name" :unavailable="text.previewFailed" />
         <div class="public-tags"><span v-for="tag in detail.tags" :key="tag">{{ tag }}</span></div>
       </div>
       <dl class="public-facts">
@@ -145,8 +152,10 @@ onBeforeUnmount(() => {
         <div><dt>Views</dt><dd>{{ detail.view_count }} {{ text.viewsLabel }}</dd></div>
         <div><dt>Downloads</dt><dd>{{ detail.download_count }} {{ text.downloadsLabel }}</dd></div>
       </dl>
-       <a class="button button-primary public-download" :href="detail.raw_path">{{ text.download }}</a>
-        <div v-if="detail.type === 'image'" class="public-link-tools" :aria-label="text.url"><button v-for="kind in ['url', 'markdown', 'html', 'bbcode']" :key="kind" class="button button-quiet" type="button" @click="copyDetail(kind as 'url' | 'markdown' | 'html' | 'bbcode')">{{ detailCopyState === kind ? text.copied : detailCopyState === 'failed' ? text.copyFailed : text[kind] }}</button></div>
+      <a class="button button-primary public-download" :href="detail.raw_path">{{ text.download }}</a>
+      <div class="public-link-tools"><button v-for="kind in ['detailUrl', 'rawUrl'] as const" :key="kind" class="button button-quiet" type="button" @click="copyPath(kind)">{{ detailCopyState === kind ? text.copied : detailCopyState === 'failed' ? text.copyFailed : text[kind] }}</button></div>
+      <QRCode :url="detailURL" :label="text.qr" />
+      <div v-if="detail.type === 'image'" class="public-link-tools" :aria-label="text.url"><button v-for="kind in ['markdown', 'html', 'bbcode'] as const" :key="kind" class="button button-quiet" type="button" @click="copyDetail(kind)">{{ detailCopyState === kind ? text.copied : detailCopyState === 'failed' ? text.copyFailed : text[kind] }}</button></div>
     </article>
 
     <template v-else>
@@ -179,6 +188,8 @@ onBeforeUnmount(() => {
             <ImagePreview v-if="view === 'gallery' && item.type === 'image'" :key="item.raw_path" :src="item.raw_path" :name="item.name" :unavailable="text.previewFailed" />
             <span class="public-item-type">{{ text[item.type] }}</span>
             <h2>{{ item.title || item.name }}</h2>
+            <p v-if="item.title" class="public-filename">{{ text.filename }}: {{ item.name }}</p>
+            <p v-if="item.tags.length" class="public-item-tags">{{ text.tags }}: {{ item.tags.join(' · ') }}</p>
             <p>{{ item.description }}</p>
             <footer><span>{{ item.publisher }}</span><span>{{ formatBytes(item.size_bytes, locale) }}</span></footer>
           </a>

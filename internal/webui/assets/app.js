@@ -869,9 +869,17 @@ window.addEventListener("gfs:auth-ready", function () {
     const type = values.get("type");
     const cursor = values.get("cursor");
     const queryValue = values.get("q");
-    if (new Set(names).size !== names.length || names.some(function (name) { return !["state", "limit", "folder_id", "q", "tag_id", "type", "cursor"].includes(name); }) ||
+    const from = values.get("created_from"), to = values.get("created_to"), publication = values.get("publication");
+    function validDate(value) {
+      if (value === null) return true;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "1970-01-01" || value >= "9999-01-01") return false;
+      const date = new Date(value + "T00:00:00Z");
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    }
+    if (new Set(names).size !== names.length || names.some(function (name) { return !["state", "limit", "folder_id", "q", "tag_id", "type", "cursor", "created_from", "created_to", "publication"].includes(name); }) ||
         values.get("state") !== "active" || values.get("limit") !== "20" || !validID(folderID) || tag !== null && !validID(Number(tag)) ||
         type !== null && type !== "file" && type !== "text" && type !== "image" || cursor !== null && (!cursor || cursor.length > 4096) ||
+        !validDate(from) || !validDate(to) || from !== null && to !== null && from > to || publication !== null && publication !== "public" && publication !== "private" ||
         queryValue !== null && (!queryValue || queryValue.trim() !== queryValue || [...queryValue].length > 255 || /\p{Cc}/u.test(queryValue))) return false;
     return values.toString().replaceAll("+", "%20") === query;
   }

@@ -135,6 +135,12 @@
 .public-list h2 { margin: 12px 0; }
 .public-gallery h2 { margin-top: 18px; }
 .public-grid h2, .public-grid p, .public-grid footer { overflow-wrap: anywhere; }
+.public-grid .public-filename, .public-grid .public-item-tags { margin: 4px 0; overflow-wrap: anywhere; }
+.public-detail-main .image-preview { margin-top: 20px; }
+.public-qr { margin: 8px 0; width: min(220px, 100%); }
+.public-qr svg { display: block; width: 100%; background: white; }
+.public-qr figcaption { margin-top: 6px; color: #a8b0b4; }
+.public-qr figcaption a { color: #d6ff43; overflow-wrap: anywhere; }
 
 .public-detail {
   display: grid;

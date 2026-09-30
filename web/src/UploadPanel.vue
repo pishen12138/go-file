@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { parseImageUploadResponse, parseUploadResponse, uploadError, type UploadMetadata } from "./uploads";
 import { copyText, imageLinkSet } from "./linkTools";
+import QRCode from "./QRCode.vue";
 import type { Folder, Tag } from "./resources";
 
 type UploadState = "queued" | "uploading" | "processing" | "succeeded" | "failed" | "unknown" | "checking";
@@ -54,7 +55,7 @@ const text = computed(() => locale.value === "en" ? {
   large: "This file exceeds the upload limit.", rate: "Too many uploads are active. Retry later.", storage: "Host storage is unavailable.",
   unavailable: "The upload service is unavailable.", uncertain: "Do not retry. Recheck whether resource {id} was created.",
   uncertainNoID: "Do not retry. Refresh the resource list and reconcile this upload manually.", notFound: "The resource was not found yet. Recheck later.",
-  target: "Upload destination", metadata: "Metadata for newly queued files", resourceTitle: "Title", resourceDescription: "Description", tags: "Tags", loadingFolders: "Loading folders...", publishImages: "Validate and publish images", textName: "Text filename (.txt)", textBody: "Plain text", createText: "Create text resource", copyURL: "Copy URL", copyMarkdown: "Copy Markdown", copyHTML: "Copy HTML", copyBBCode: "Copy BBCode", copied: "Copied", copyFailed: "Copy failed"
+  target: "Upload destination", metadata: "Metadata for newly queued files", resourceTitle: "Title", resourceDescription: "Description", tags: "Tags", loadingFolders: "Loading folders...", publishImages: "Validate and publish images", textName: "Text filename (.txt)", textBody: "Plain text", createText: "Create text resource", copyURL: "Copy URL", copyMarkdown: "Copy Markdown", copyHTML: "Copy HTML", copyBBCode: "Copy BBCode", qr: "Image link QR code", copied: "Copied", copyFailed: "Copy failed"
 } : {
   sequence: "01 / 新建资源", title: "上传文件", description: "选择、拖放或粘贴图片；每个文件独立上传。",
   choose: "选择或拖放多个文件", paste: "也可以直接粘贴剪贴板中的图片。", empty: "暂无待上传文件。",
@@ -65,7 +66,7 @@ const text = computed(() => locale.value === "en" ? {
   large: "文件超过上传大小限制。", rate: "当前上传过多，请稍后重试。", storage: "宿主存储空间不足。",
   unavailable: "上传服务暂时不可用。", uncertain: "请勿重试。请复查资源 {id} 是否已创建。",
   uncertainNoID: "请勿重试。请刷新资源列表并手动核对此上传。", notFound: "尚未找到该资源，请稍后复查。",
-  target: "上传目标", metadata: "新入队文件的元数据", resourceTitle: "标题", resourceDescription: "描述", tags: "标签", loadingFolders: "正在读取文件夹...", publishImages: "验证并公开图片", textName: "文本文件名（.txt）", textBody: "纯文本内容", createText: "新建文本资源", copyURL: "复制原图 URL", copyMarkdown: "复制 Markdown", copyHTML: "复制 HTML", copyBBCode: "复制 BBCode", copied: "已复制", copyFailed: "复制失败"
+  target: "上传目标", metadata: "新入队文件的元数据", resourceTitle: "标题", resourceDescription: "描述", tags: "标签", loadingFolders: "正在读取文件夹...", publishImages: "验证并公开图片", textName: "文本文件名（.txt）", textBody: "纯文本内容", createText: "新建文本资源", copyURL: "复制原图 URL", copyMarkdown: "复制 Markdown", copyHTML: "复制 HTML", copyBBCode: "复制 BBCode", qr: "原图链接二维码", copied: "已复制", copyFailed: "复制失败"
 });
 
 const pending = computed(() => items.value.some((item) => item.state === "queued" || item.state === "uploading" || item.state === "processing"));
@@ -371,6 +372,7 @@ onBeforeUnmount(() => {
              <button v-if="item.state === 'succeeded' || item.state === 'failed' || item.state === 'unknown'" class="button button-quiet" type="button" @click="remove(item)">{{ text.remove }}</button>
            </div>
            <div v-if="item.imageURL" class="image-link-tools"><button v-for="tool in Object.entries(imageLinkSet(item.imageURL, item.file.name))" :key="tool[0]" class="button button-quiet" type="button" @click="copyText(tool[1]).then(ok => item.copyState = ok ? tool[0] : 'failed')">{{ item.copyState === tool[0] ? text.copied : item.copyState === 'failed' ? text.copyFailed : tool[0] === 'url' ? text.copyURL : tool[0] === 'markdown' ? text.copyMarkdown : tool[0] === 'html' ? text.copyHTML : text.copyBBCode }}</button></div>
+           <QRCode v-if="item.imageURL" :url="item.imageURL" :label="text.qr" />
         </li>
       </ul>
     </div>
