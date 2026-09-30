@@ -143,6 +143,23 @@ func openApplicationPayloadFIFOs(ctx context.Context, path string) (backupartifa
 		}
 		opened[name] = &stableFIFOReader{ctx: ctx, file: file, before: stat}
 	}
+	// READY must not be sent until .start has a reader: the producer closes its writer immediately after START.
+	startHow := &unix.OpenHow{
+		Flags:   uint64(unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK),
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_SYMLINKS,
+	}
+	startFD, startErr := unix.Openat2(directoryFD, ".start", startHow)
+	if startErr != nil {
+		closeFiles()
+		return backupartifact.ApplicationPayloadSources{}, func() {}, backupartifact.ErrUnsafePath
+	}
+	start := os.NewFile(uintptr(startFD), filepath.Join(path, ".start"))
+	files = append(files, start)
+	var startStat unix.Stat_t
+	if err := unix.Fstat(startFD, &startStat); err != nil || !safePayloadFIFO(startStat) || hasPOSIXACL(startFD) {
+		closeFiles()
+		return backupartifact.ApplicationPayloadSources{}, func() {}, backupartifact.ErrUnsafePath
+	}
 	readyHow := &unix.OpenHow{
 		Flags:   uint64(unix.O_WRONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK),
 		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_SYMLINKS,
@@ -166,32 +183,14 @@ func openApplicationPayloadFIFOs(ctx context.Context, path string) (backupartifa
 		closeFiles()
 		return backupartifact.ApplicationPayloadSources{}, func() {}, backupartifact.ErrUnsafePath
 	}
-	startHow := &unix.OpenHow{
-		Flags:   uint64(unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK),
-		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_SYMLINKS,
-	}
-	startFD, startErr := unix.Openat2(directoryFD, ".start", startHow)
-	if startErr != nil {
-		closeFiles()
-		return backupartifact.ApplicationPayloadSources{}, func() {}, backupartifact.ErrUnsafePath
-	}
-	start := os.NewFile(uintptr(startFD), filepath.Join(path, ".start"))
-	var startStat unix.Stat_t
-	if err := unix.Fstat(startFD, &startStat); err != nil || !safePayloadFIFO(startStat) || hasPOSIXACL(startFD) {
-		_ = start.Close()
-		closeFiles()
-		return backupartifact.ApplicationPayloadSources{}, func() {}, backupartifact.ErrUnsafePath
-	}
 	startReader := &stableFIFOReader{ctx: ctx, file: start, before: startStat}
 	startSignal := make([]byte, len("START\n"))
 	if _, err := io.ReadFull(startReader, startSignal); err != nil || string(startSignal) != "START\n" {
-		_ = start.Close()
 		closeFiles()
 		return backupartifact.ApplicationPayloadSources{}, func() {}, backupartifact.ErrUnsafePath
 	}
 	var trailing [1]byte
 	if read, err := startReader.Read(trailing[:]); read != 0 || !errors.Is(err, io.EOF) {
-		_ = start.Close()
 		closeFiles()
 		return backupartifact.ApplicationPayloadSources{}, func() {}, backupartifact.ErrUnsafePath
 	}
