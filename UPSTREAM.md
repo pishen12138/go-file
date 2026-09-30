@@ -2,6 +2,8 @@
 
 本项目基于 `go-file` 的 MIT 代码建立独立维护分支。
 
+当前产品方向和范围见 `docs/product-requirements.md`。固定上游 README、旧控制器和旧数据模型仅作为来源与交互参考，不定义 V1 功能或安全边界。
+
 ## Repository Mapping
 
 - `origin`: `https://github.com/pishen12138/go-file`

@@ -43,8 +43,10 @@ assert_result() {
 
 ubuntu=$(fixture ubuntu $'ID=ubuntu\nVERSION_ID="24.04"\n')
 ubuntu_point=$(fixture ubuntu-point $'ID="ubuntu"\nVERSION_ID="24.04.2"\n')
-debian=$(fixture debian $'ID=debian\nVERSION_ID="13"\n')
-debian_point=$(fixture debian-point $'ID=debian\nVERSION_ID="13.1"\n')
+debian=$(fixture debian $'ID=debian\nVERSION_ID="12"\n')
+debian_point=$(fixture debian-point $'ID=debian\nVERSION_ID="12.11"\n')
+old_debian=$(fixture old-debian $'ID=debian\nVERSION_ID="11"\n')
+new_debian=$(fixture new-debian $'ID=debian\nVERSION_ID="13"\n')
 old_ubuntu=$(fixture old-ubuntu $'ID=ubuntu\nVERSION_ID="22.04"\n')
 derivative=$(fixture derivative $'ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_ID="24.04"\n')
 id_like_only=$(fixture id-like-only $'ID_LIKE=ubuntu\nVERSION_ID="24.04"\n')
@@ -62,8 +64,10 @@ printf 'ID=$(touch %s)\nVERSION_ID="24.04"\n' "$marker" > "$malicious"
 
 assert_result 'Ubuntu 24.04' 0 SUPPORTED_HOST require-supported Linux x86_64 "$ubuntu"
 assert_result 'Ubuntu point release' 0 SUPPORTED_HOST require-supported Linux amd64 "$ubuntu_point"
-assert_result 'Debian 13' 0 SUPPORTED_HOST require-supported Linux x86_64 "$debian"
+assert_result 'Debian 12' 0 SUPPORTED_HOST require-supported Linux x86_64 "$debian"
 assert_result 'Debian point release' 0 SUPPORTED_HOST require-supported Linux amd64 "$debian_point"
+assert_result 'Debian 11 required' 1 UNTESTED_HOST require-supported Linux x86_64 "$old_debian"
+assert_result 'Debian 13 required' 1 UNTESTED_HOST require-supported Linux x86_64 "$new_debian"
 assert_result 'other version report' 0 UNTESTED_HOST report Linux x86_64 "$old_ubuntu"
 assert_result 'other version required' 1 UNTESTED_HOST require-supported Linux x86_64 "$old_ubuntu"
 assert_result 'other version explicit development bypass' 0 UNTESTED_HOST dev-bypass Linux x86_64 "$old_ubuntu"

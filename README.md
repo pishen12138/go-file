@@ -1,27 +1,40 @@
 # go-file-platform
 
-本仓库是 `songquanpeng/go-file` 的安全重构开发分支。当前 MVP 的唯一产品范围、安全要求、生产资格和发布验收权威是 [`docs/mvp-requirements.md`](docs/mvp-requirements.md)。[`docs/mvp-development-plan.md`](docs/mvp-development-plan.md) 只是从属执行计划，不能覆盖或放宽需求。旧 M0-M7、Layer A-D、CAS 和 witness 材料仅作历史审计与未来严格治理设计参考，不阻塞当前 MVP，也不授权任何操作。
+本仓库是基于 `songquanpeng/go-file` MIT 代码和产品理念开发的自托管文件分享、图片托管与公开资源展示平台。V1 的唯一产品范围权威是 [`docs/product-requirements.md`](docs/product-requirements.md)，领域、API、安全、支持矩阵和实施计划均从属于该文件。
 
 > [!WARNING]
 > **当前状态：`NO-GO`（不可用于公网、生产数据或发布）。**
-> 固定上游基线存在已确认的严重安全缺陷：固定默认管理员密码、明文密码和 Token、空密码登录绕过、对象级授权缺失（含图片全表删除）、CSRF 与开放重定向、匿名任意上传、`/upload` `/image` `/explorer` `/video` 裸文件路径旁路、无版本迁移，以及供应链与许可证问题。
-> 在同一不可变候选上完成 MVP 发布清单、所选 transport 合同、recipient-encrypted backup、detached authenticity、clean-host restore、unpublished acceptance、rollback、扫描及许可证/凭据闭环前，不要部署本代码或导入生产数据。
-> Critical 和可利用 High 不可由文档、测试摘要或人工豁免静默关闭。具体 immutable off-host backup backend、历史凭据所有者处置和许可证/源码义务仍是显式发布阻断。
+> 固定上游基线存在已确认的严重安全缺陷。当前开发源码已有 P1–P7 主要服务端切片和 P8 的部分 Vue 页面、索引设置及站点地图开发验证；P8 余项、完整真实服务端产品 E2E 和安装矩阵仍未完成。
+> 在同一 V1 候选上完成 [`docs/development-plan.md`](docs/development-plan.md) 和 [`docs/support-matrix.md`](docs/support-matrix.md) 的必需验收前，不要用于公网、生产数据或正式发布。
+> Critical 和可利用 High 不可由文档、测试摘要或人工豁免静默关闭。V1 仍须完成可操作的加密备份与 clean-host 恢复、历史凭据处置以及许可证/源码义务，但此前实验性的 immutable backup artifact 协议不再是基础 V1 的唯一实现路径。
 
-## 当前定位
+## 产品方向
 
-- go-file 仅作为 MIT 许可代码和 UI/UX 的**条件性来源**，不是成熟的多用户安全分享核心。
-- M0-B 决定在本仓库旁建 constructor-injected 安全核心；旧 controller/model/router 不作为新核心安全边界。见 [`docs/decisions/m0b-platform-decision.md`](docs/decisions/m0b-platform-decision.md)。
-- 完整发布物包含非 MIT 组件（如 DOMPurify 2.3.8 的 Apache-2.0 发布选择、Go MySQL driver 的 MPL-2.0，以及 Debian runtime 系统包），**不能**简单声明为“仅 MIT”。上游归属见 [`UPSTREAM.md`](UPSTREAM.md)。
+- 公开主页用于搜索、筛选和下载用户主动发布的资源。
+- 私密 Share 同时提供高熵详情页和无需登录的直接下载链接。
+- 图片托管优先兼容 PicGo、Typora 和 curl。
+- 用户组、单用户覆盖、存储配额、月度流量和三级带宽形成实用的管理边界。
+- SQLite 与 Oracle MySQL 8.4、Docker Compose 与 systemd、HTTP 与 HTTPS 都进入 V1 正式支持目标。
+- 产品保持单机、本地磁盘和单应用实例，不扩展为多存储企业云盘。
 
-## 当前权威与历史审计文档
+当前运行的是旁建的 constructor-injected 安全核心；旧 `controller`、`model`、`router` 不属于当前安全边界，也不会重新作为授权或文件访问 fallback。见 [`docs/decisions/m0b-platform-decision.md`](docs/decisions/m0b-platform-decision.md)。
+
+完整发布物包含非 MIT 组件（如 Go MySQL driver 的 MPL-2.0 和 Debian runtime 系统包），不能简单声明为“仅 MIT”。上游归属见 [`UPSTREAM.md`](UPSTREAM.md)。
+
+## 当前文档
 
 | 文档 | 用途 |
 |---|---|
-| [`docs/mvp-requirements.md`](docs/mvp-requirements.md) | 当前 MVP 唯一产品、安全、生产资格和发布验收权威 |
-| [`docs/mvp-development-plan.md`](docs/mvp-development-plan.md) | 从属于 MVP 需求的执行与证据计划 |
-| [`docs/requirements-v1.md`](docs/requirements-v1.md) | 历史 v1.0 需求与严格治理设计，非当前 MVP 权威 |
-| [`docs/development-plan-v1.md`](docs/development-plan-v1.md) | 历史 M0-M7 计划，非当前 MVP 权威 |
+| [`docs/product-requirements.md`](docs/product-requirements.md) | V1 唯一产品范围和验收权威 |
+| [`docs/domain-model.md`](docs/domain-model.md) | V1 实体、状态机、权限、配额和事务语义 |
+| [`docs/api-v1.md`](docs/api-v1.md) | V1 页面、直链、API 和 Token 合同 |
+| [`docs/security-model.md`](docs/security-model.md) | V1 HTTP、Share、内容和凭据安全边界 |
+| [`docs/support-matrix.md`](docs/support-matrix.md) | V1 OS、数据库、部署和 transport 矩阵 |
+| [`docs/development-plan.md`](docs/development-plan.md) | 从属于 V1 需求的阶段实施计划 |
+| [`docs/mvp-requirements.md`](docs/mvp-requirements.md) | 已实现收缩版安全 MVP 的历史需求基线 |
+| [`docs/mvp-development-plan.md`](docs/mvp-development-plan.md) | 已实现收缩版安全 MVP 的历史执行计划 |
+| [`docs/requirements-v1.md`](docs/requirements-v1.md) | 历史 v1.0 需求与严格治理设计，非当前 V1 权威 |
+| [`docs/development-plan-v1.md`](docs/development-plan-v1.md) | 历史 M0-M7 计划，非当前 V1 权威 |
 | [`docs/governance/README.md`](docs/governance/README.md) | 历史治理材料的效力边界与索引说明 |
 | [`docs/audits/m0-baseline-audit.md`](docs/audits/m0-baseline-audit.md) | 固定源码基线审计报告 |
 | [`docs/governance/finding-closure-ledger.md`](docs/governance/finding-closure-ledger.md) | B-01…B-12 阻断问题闭环台账与 Gate 注册表 |
@@ -56,7 +69,7 @@
 - 仅在本机或用户明确授权的隔离测试环境构建和测试。
 - 不向 `upstream` push；`upstream` push URL 已设为 `DISABLED`。
 - `docs/requirements-v1.md`、`docs/development-plan-v1.md` 和 `docs/governance/` 中的 Layer A-D/CAS/witness 规则属于历史 SOLO_V1 模型。未来若重新采用，必须通过新的显式基线决议，不能静默恢复效力。
-- 当前 MVP promotion 必须由 candidate-bound tests、扫描、加密备份恢复、独立 readback 和明确人工批准共同关闭；构建成功、测试摘要或本地签名本身不授权 push、tag、Release 或生产部署。
+- V1 promotion 必须由候选绑定测试、扫描、备份恢复、支持矩阵和明确人工批准共同关闭；构建成功、测试摘要或本地签名本身不授权 push、tag、Release 或生产部署。
 - 审计证据保存在仓库外受控目录，不提交凭据、测试机地址、完整 Token、生产 DSN 或原始敏感日志。
 
 ## 上游归属

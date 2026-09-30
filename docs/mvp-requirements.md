@@ -1,8 +1,11 @@
-# MVP 需求基线
+# 历史安全 MVP 需求基线
+
+> [!IMPORTANT]
+> 本文件记录 `c8f658e` 前后形成的收缩版安全 MVP 和当时的发布合同，自 V1 产品重置后不再是当前产品权威。当前唯一产品范围权威是 [`product-requirements.md`](product-requirements.md)，当前实施计划是 [`development-plan.md`](development-plan.md)。本文件不得阻止 V1 已明确纳入的公开主页、私密直链、图片预览、计数、SQLite 正式支持或 HTTP 一等支持，也不授权任何发布操作。
 
 ## 文档效力
 
-本文件是当前 MVP 唯一的产品范围、安全要求、生产资格和发布验收权威。`docs/mvp-development-plan.md` 仅是从属于本文的执行计划，不能覆盖、放宽或替代本文。旧的 M0-M7、Layer A-D 及同类复杂治理材料，包括 `docs/requirements-v1.md`、`docs/development-plan-v1.md` 和 `docs/governance/`，仅作历史参考和未来设计输入，对本 MVP 非阻塞，也不授权操作。许可证、第三方通知、凭据保护和本文安全要求仍然有效。
+本文件只对历史安全 MVP 的实现和审计具有说明效力。V1 继续保留其中已经实现且未被新权威替代的安全基础，但范围冲突时以 `docs/product-requirements.md` 及其从属文档为准。许可证、第三方通知和凭据保护要求继续有效。
 
 ## 当前状态
 

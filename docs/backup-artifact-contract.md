@@ -1,11 +1,13 @@
 # Backup Artifact Wire Contract
 
 This document is a subordinate implementation reference for
-`internal/backupartifact` and `cmd/backupartifact`. The product, security,
-production-eligibility, and release authority remains
-`docs/mvp-requirements.md`. Nothing here makes the reference filesystem
-backend production-capable or authorizes backup, restore, publication, or
-rollback operations.
+`internal/backupartifact` and `cmd/backupartifact`. The current V1 product-scope
+authority is `docs/product-requirements.md`; the baseline backup and restore
+work is defined by `docs/security-model.md` and `docs/development-plan.md`.
+This helper is an optional high-assurance profile, not the only acceptable V1
+backup implementation. Nothing here makes the reference filesystem backend
+production-capable or authorizes backup, restore, publication, or rollback
+operations.
 
 ## Status And Scope
 

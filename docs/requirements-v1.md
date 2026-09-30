@@ -1,7 +1,7 @@
 # go-file-platform v1.0 需求基线
 
 > [!IMPORTANT]
-> **历史材料，非当前 MVP 权威。** 当前唯一产品范围、安全要求、生产资格和发布验收权威是 [`mvp-requirements.md`](mvp-requirements.md)。本文件保留用于审计和未来严格治理设计，不阻塞当前 MVP，也不授权任何操作。
+> **历史材料，非当前 V1 权威。** 当前唯一产品范围权威是 [`product-requirements.md`](product-requirements.md)。本文件保留用于审计和未来严格治理设计，不阻塞当前 V1，也不授权任何操作。
 
 - 文档版本：v1.6
 - 生效状态：Draft（拟形成仓库内单一冻结候选；候选先取得 create-only 单调 reservation，Layer A 经可信 UTC 锚定，至少 24 小时后完成 `SOLO_COOLOFF` Layer B inner review 与 detached envelope/completion，并由 non-replay CAS installation 验证后使 inner governance aggregate `GO` 可用；随后独立 `BASELINE_ADOPTION` authorization/claim/internal-CAS transaction 原子写入精确 requirements/plan/ledger/contracts/aggregates/tree 的 authoritative adopted-baseline register并清除claim slot才生效。产品可同时保持 `NO-GO`，采纳不推导 promotion）

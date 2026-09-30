@@ -132,7 +132,7 @@ check_deployment_host() {
     fi
 
     if [[ $CHECK_HOST_ID == ubuntu && $CHECK_HOST_VERSION_ID =~ ^24[.]04([.][0-9]+)*$ ]] ||
-        [[ $CHECK_HOST_ID == debian && $CHECK_HOST_VERSION_ID =~ ^13([.][0-9]+)*$ ]]; then
+        [[ $CHECK_HOST_ID == debian && $CHECK_HOST_VERSION_ID =~ ^12([.][0-9]+)*$ ]]; then
         printf 'SUPPORTED_HOST id=%s version_id=%s arch=%s\n' \
             "$CHECK_HOST_ID" "$CHECK_HOST_VERSION_ID" "$normalized_arch" >&2
         return 0

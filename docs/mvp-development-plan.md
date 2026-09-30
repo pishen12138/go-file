@@ -1,8 +1,11 @@
-# MVP 开发与发布计划
+# 历史安全 MVP 开发与发布计划
+
+> [!IMPORTANT]
+> 本文件记录此前收缩版安全 MVP 的执行与证据计划，自 V1 产品重置后不再是当前计划。当前需求是 [`product-requirements.md`](product-requirements.md)，当前实施计划是 [`development-plan.md`](development-plan.md)。固定 32 条路由、禁止预览和计数、SQLite 仅测试等历史约束不得覆盖 V1 决策。
 
 ## 基线
 
-`docs/mvp-requirements.md` 是 MVP 需求和验收权威。本计划只管理达成该基线所需的代码、部署、测试和运维工作。旧 M0-M7、Layer A-D 及 `docs/requirements-v1.md`、`docs/development-plan-v1.md`、`docs/governance/` 等复杂治理材料仅作历史参考，对本 MVP 非阻塞；不要求修改、签署或补齐。许可证、第三方通知和安全要求不因此豁免。
+`docs/mvp-requirements.md` 是本历史计划对应的需求快照。本文件仅用于解释当前代码如何形成，不再定义后续范围。V1 工作由 `docs/development-plan.md` 管理。
 
 下表“已实现”表示当前工作树中存在相应实现，不等于当前候选已完成发布环境验证。任何历史 Windows、Linux、Oracle MySQL、Compose 或扫描结果只对其明确绑定的候选和环境有效；最终候选必须重新执行适用门禁。
 

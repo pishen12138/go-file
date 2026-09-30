@@ -6,6 +6,13 @@
 > or a release. Production backup and restore are intentionally blocked. Use
 > only an isolated evaluation host and disposable data.
 
+The V1 deployment target is defined by
+[`../docs/support-matrix.md`](../docs/support-matrix.md): SQLite and MySQL 8.4,
+Docker Compose and systemd, Ubuntu 24.04 and Debian 12, with HTTP and HTTPS as
+supported transports. This directory still reflects the transitional security
+MVP implementation. A target appearing in the V1 matrix does not mean the
+corresponding current asset has passed V1 acceptance.
+
 This directory contains two separate deployment topologies:
 
 | Topology | Compose project | Database | Intended use |
@@ -20,7 +27,7 @@ test-only backup plumbing, but no production-safe backup or complete restore.
 ## Host requirements
 
 The deployment controllers accept only Linux `amd64` on Ubuntu 24.04 LTS or
-Debian 13. Other Linux `amd64` distributions are untested and fail closed.
+Debian 12. Other Linux `amd64` distributions are untested and fail closed.
 Non-Linux hosts and non-`amd64` architectures are unsupported.
 
 `GFP_DEV_ALLOW_UNSUPPORTED_HOST=1` enables an explicit, auditable development
@@ -87,12 +94,12 @@ Both topologies select exactly one transport through `GFP_TRANSPORT_MODE`.
 Listener addresses and publication binds must use canonical IP addresses, not
 DNS names.
 
-All four modes may enter the MVP production-publication contract, but none is
-production-approved by configuration alone. The exact immutable candidate,
-mode, endpoints, host policy, runtime evidence, and independent external-edge
-readback must all match the release record. Candidate or endpoint changes
-invalidate earlier evidence. This eligibility does not change the repository's
-current `NO-GO` status.
+The current assets provide four transitional transport profiles. V1 requires
+functional parity for direct HTTP, direct HTTPS, and trusted reverse-proxy
+HTTPS. `direct-dual` remains an optional compatibility profile rather than a
+core V1 matrix dimension. No profile is production-approved by configuration
+alone; it must pass the applicable candidate-bound runtime checks. This does
+not change the repository's current `NO-GO` status.
 
 | Mode | Container listener | Required publication | Readiness and initial setup |
 |---|---|---|---|
@@ -123,17 +130,13 @@ GFP_INSECURE_HTTP_ACKNOWLEDGEMENT=I ACCEPT INSECURE HTTP
 
 TLS file, trusted-proxy, and dual-endpoint variables must be absent. This mode
 sends passwords, sessions, tokens, uploads, and downloads in cleartext. Keep it
-on an isolated loopback or test network unless the deployment has explicitly
-accepted that production risk. `GFP_INSECURE_HTTP_ACKNOWLEDGEMENT` is only a
-configuration guard and never authorizes production publication. Production
-requires a detached Ed25519 signature over a strict
-`CLEARTEXT_TRANSPORT_APPROVAL_V1` record. It binds the immutable candidate,
-mode, `http` scheme, canonical public authority, listener address, publication
-bind/port, unique approval ID, issuance time, expiry, and purpose-specific key
-ID. Production cleartext requires `GFP_HOST_POLICY=allowlist`. A trusted control
-must atomically claim the approval once, durably reject replay, and close the
-endpoint by expiry. The verifier, claim store, and expiry controller are not yet
-implemented, so production `direct-http` remains `NO-GO`.
+on a controlled network and make the risk visible to every administrator and
+user. `GFP_INSECURE_HTTP_ACKNOWLEDGEMENT` is a configuration guard against
+accidental enablement; V1 does not require a detached signature, approval-key
+registry, durable claim, or expiry controller. HTTP still requires the same
+functional, authorization, CSRF, Host-policy, logging, and deployment tests as
+HTTPS. The repository remains `NO-GO` until the complete V1 candidate matrix,
+not a separate cryptographic HTTP approval protocol, passes.
 
 ### Direct HTTPS
 
@@ -190,8 +193,8 @@ and restore force it disabled; ordinary restart or upgrade preserves the
 durable administrator-selected state. Operator readiness and bootstrap use
 HTTPS, and the administrator listener control plane is HTTPS-only. Once enabled,
 the HTTP endpoint exposes the complete ordinary application surface, including
-login, probes, tokens, uploads, and downloads; the approval must cover all of
-that cleartext traffic.
+login, probes, tokens, uploads, and downloads; the warning and acceptance tests
+must cover all of that cleartext traffic.
 
 An authenticated administrator can change the HTTP listener only through the
 HTTPS control plane. The operation requires the current password, CSRF
@@ -207,14 +210,12 @@ The corresponding endpoints are `GET /admin/listeners/http` and
 `PUT /admin/listeners/http`. Disabling HTTP rotates the Session authority; the
 operator must continue through HTTPS.
 
-The environment acknowledgement and the authenticated confirmation phrase are
-operational guards, not production authorization. Enabling the HTTP endpoint in
-production requires the same detached, one-time, candidate/endpoint/expiry-bound
-risk-acceptance record as `direct-http`. The record must bind the HTTP endpoint;
-HTTPS evidence cannot authorize or stand in for the cleartext endpoint.
-Production also requires an exact host allowlist, durable one-time claim, replay
-rejection, and automatic endpoint closure by expiry. Those controls are not yet
-implemented, so production HTTP enablement remains `NO-GO`.
+The environment acknowledgement and authenticated confirmation phrase are
+operational guards against accidental enablement. V1 does not require the
+historical detached, one-time, candidate/endpoint/expiry-bound approval record.
+The HTTP endpoint must instead pass the same V1 functional and security matrix
+as direct HTTP, while preserving its explicit cleartext warning. `direct-dual`
+is optional compatibility scope and does not block the core V1 matrix.
 
 ### Trusted proxy
 
@@ -264,10 +265,10 @@ canonical authorities. `GFP_PROBE_HOST` must be included. In `direct-dual`, add
 both public HTTP and HTTPS authorities if they differ. Default ports must be
 omitted, while non-default ports must be explicit.
 
-`GFP_HOST_POLICY=any` is not eligible for production cleartext publication.
-Production `direct-http` and an enabled production `direct-dual` HTTP endpoint
-must use `allowlist`, and the approval record must bind the corresponding exact
-canonical public authority.
+`GFP_HOST_POLICY=any` is intended for local evaluation. A V1 deployment should
+use `allowlist` whenever its externally reachable authority is known, including
+for `direct-http` and an enabled `direct-dual` HTTP endpoint. No detached
+approval record is required.
 
 Browsers do not send Fetch Metadata from an untrustworthy plain-HTTP origin.
 State-changing HTTP requests therefore still require the exact current
@@ -277,8 +278,8 @@ uses its one-time secret, while login begin only issues origin-bound
 preauthentication credentials. If `Sec-Fetch-Site` is present on HTTP, it must
 be the single exact value `same-origin`. HTTPS always requires the header and
 the same exact value. This compatibility rule does not weaken Host allowlisting,
-scheme-bound cookies, Origin validation, or applicable CSRF validation, and it
-does not make cleartext transport production-eligible.
+scheme-bound cookies, Origin validation, or applicable CSRF validation. HTTP
+remains insecure cleartext transport even after it passes the V1 matrix.
 
 ## SQLite quickstart
 
@@ -615,13 +616,13 @@ transport_trusted_proxy_cidrs
 For `direct-dual`, the manifest records HTTPS as primary, HTTP as secondary,
 HTTPS readiness, and `force-disabled` as the HTTP listener restore policy.
 
-### Production restore is blocked
+### Current production restore is blocked
 
-There is no complete supported restore runbook. `Verify-BackupSet.sh` rejects
-checksum-only sets by default. `Restore-Acceptance.sh` always leaves the app
-stopped because no approved unpublished acceptance transport exists.
-`Restore-Publish.sh` always refuses publication because recipient encryption,
-detached authenticity, and unpublished acceptance are incomplete.
+There is no complete supported restore runbook in the current deployment tree.
+`Verify-BackupSet.sh` rejects checksum-only sets by default.
+`Restore-Acceptance.sh` always leaves the app stopped, and
+`Restore-Publish.sh` always refuses publication under the historical security
+MVP contract.
 
 `Restore-Retry.sh` is not a restore entry point. It must run from a separate,
 trusted control deployment rather than from the restored target. It only
@@ -630,9 +631,13 @@ volumes, and SQL were restored by an external procedure. A passing retry still
 leaves the app stopped, with no published ports and no frontend network members.
 Do not construct a production recovery procedure around it.
 
-Until encryption, detached verification, complete clean-host restore,
-unpublished acceptance, publication, rollback authority, and live restore
-drills all pass, production backup and restore remain `NO-GO`.
+P9 in `docs/development-plan.md` will replace this blocked path with the V1
+baseline: encrypted backup, a versioned SHA-256 manifest, complete clean-host
+restore, sampled file verification, and rollback documentation for SQLite and
+MySQL 8.4 under both deployment methods. The existing high-assurance detached
+artifact protocol may remain experimental, but it is not the only acceptable
+V1 implementation. Until the baseline is implemented and drilled, production
+backup and restore remain `NO-GO`.
 
 ## Required acceptance evidence
 
@@ -640,16 +645,19 @@ Before changing this status, retain Linux `amd64` evidence for at least:
 
 - `bash -n` and `sh -n` over every deployment shell script.
 - PowerShell parser validation for every `.ps1` file.
-- Real `docker compose config` for all four transports in both topologies.
+- Real `docker compose config` for all current Compose assets. Runtime release
+  evidence is required for the V1 core profiles; optional `direct-dual` remains
+  a compatibility smoke test unless selected for a deployment.
 - Quickstart first initialization, idempotent re-entry, partial-key rejection,
   interactive setup, readiness failure closure, and volume-preserving down.
 - Managed MySQL bootstrap, restart, migration, TLS renewal, and readiness.
-- Direct-dual simultaneous publication with HTTPS-only administration,
-  force-disabled HTTP state after install and restore, and durable-state
-  preservation across ordinary restart and upgrade.
+- If `direct-dual` remains in the release, a compatibility smoke test covering
+  HTTPS-only administration and durable HTTP state; it is not a core V1 matrix
+  dimension.
 - Trusted-proxy forwarding-header rejection and loopback-only backend behavior.
-- Clean-host backup and restore drills after production encryption and detached
-  signature verification are implemented.
+- Clean-host encrypted backup and restore drills for the V1 baseline are
+  implemented; the experimental detached artifact profile is tested separately
+  when retained.
 
 Passing source-level or static topology tests does not replace these runtime
 gates. The repository-wide `NO-GO` status remains authoritative.
