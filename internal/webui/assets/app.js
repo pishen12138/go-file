@@ -413,14 +413,10 @@ window.addEventListener("gfs:auth-ready", function () {
       }
       node.textContent = translate(node.dataset.i18nRuntime, values);
     }
+    if (elements.setupButton.disabled && elements.setupRecheck.hidden) elements.setupButton.textContent = translate("setup.creatingButton");
+    if (elements.loginButton.disabled) elements.loginButton.textContent = translate("login.signingInButton");
     if (state.httpListener) {
       localizeHTTPListenerControl(state.httpListener);
-    }
-    if (elements.setupButton.disabled && !setupUncertain) {
-      elements.setupButton.textContent = translate("setup.creatingButton");
-    }
-    if (elements.loginButton.disabled) {
-      elements.loginButton.textContent = translate("login.signingInButton");
     }
     window.dispatchEvent(new CustomEvent("gfs:locale", { detail: { locale: locale } }));
   }
@@ -1055,13 +1051,6 @@ window.addEventListener("gfs:auth-ready", function () {
     clearHTTPListenerFields();
   }
 
-  function clearSetupFields() {
-    elements.setupUsername.value = "";
-    elements.setupPassword.value = "";
-    elements.setupPasswordConfirm.value = "";
-    elements.setupToken.value = "";
-  }
-
   function showSetup() {
     state.sessionEpoch++;
     state.authenticated = false;
@@ -1268,73 +1257,25 @@ window.addEventListener("gfs:auth-ready", function () {
     window.dispatchEvent(new Event("gfs:resource-idle"));
   }
 
-  let setupUncertain = false;
-  async function recheckSetup() {
-    if (elements.setupRecheck.disabled) return;
-    elements.setupRecheck.disabled = true;
-    try {
-      const status = await api("/setup/status", { expectedStatus: 200, jsonResponse: true });
-      if (status && status.installed === true && typeof status.setup_available === "boolean") {
-        clearSetupFields(); elements.setupRecheck.hidden = true;
-        showLogin("", "success", "setup.complete"); elements.username.focus();
-      } else setTranslatedStatus(elements.setupStatus, "setup.uncertain", null, "error");
-    } catch { setTranslatedStatus(elements.setupStatus, "setup.uncertain", null, "error"); }
-    finally { elements.setupRecheck.disabled = false; }
-  }
-  elements.setupRecheck.addEventListener("click", recheckSetup);
-  elements.setupForm.addEventListener("submit", async function (event) {
-    event.preventDefault();
-    if (elements.setupButton.disabled || setupUncertain) return;
-    if (elements.setupPassword.value !== elements.setupPasswordConfirm.value) {
-      setTranslatedStatus(elements.setupStatus, "setup.passwordMismatch", null, "error");
-      elements.setupPasswordConfirm.focus();
-      return;
-    }
-    if (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(elements.setupToken.value)) {
-      setTranslatedStatus(elements.setupStatus, "setup.invalidToken", null, "error");
-      elements.setupToken.focus();
-      return;
-    }
-    elements.setupButton.disabled = true;
-    elements.setupButton.textContent = translate("setup.creatingButton");
-    setTranslatedStatus(elements.setupStatus, "setup.initializing");
-    try {
-      const payload = await api("/bootstrap", {
-        method: "POST",
-        csrf: false,
-        expectedStatus: 201,
-        jsonResponse: true,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: elements.setupUsername.value,
-          password: elements.setupPassword.value,
-          bootstrap_secret: elements.setupToken.value
-        })
-      });
-      extractUser(payload);
-      clearSetupFields();
-      showLogin("", "success", "setup.complete");
-      elements.username.focus();
-    } catch (error) {
-      if (error instanceof APIError && error.status === 409) {
-        clearSetupFields();
-        showLogin("", "error", "setup.alreadyComplete");
-        elements.username.focus();
-      } else {
-        reportError(error, elements.setupStatus);
-        if (!(error instanceof APIError) || error.status >= 500 || error.code === "response_contract_mismatch") {
-          setupUncertain = true;
-          elements.setupRecheck.hidden = false;
-          setTranslatedStatus(elements.setupStatus, "setup.uncertain", null, "error");
-          await recheckSetup();
-        }
-      }
-    } finally {
-      elements.setupPassword.value = "";
-      elements.setupPasswordConfirm.value = "";
-      elements.setupToken.value = "";
-      elements.setupButton.disabled = setupUncertain;
-      elements.setupButton.textContent = translate("setup.createButton");
+  window.gfsAuthAPI = Object.freeze({
+    translate: translate,
+    status: function (target, key, tone) { setTranslatedStatus(target === "setup" ? elements.setupStatus : elements.loginStatus, key, null, tone); },
+    error: function (target, error) { reportError(error, target === "setup" ? elements.setupStatus : elements.loginStatus); },
+    uncertain: function (error) { return !(error instanceof APIError) || error.status >= 500 || error.code === "response_contract_mismatch"; },
+    conflict: function (error) { return error instanceof APIError && error.status === 409; },
+    setupStatus: function () { return api("/setup/status", { expectedStatus: 200, jsonResponse: true }); },
+    bootstrap: async function (username, password, secret) {
+      extractUser(await api("/bootstrap", { method: "POST", csrf: false, expectedStatus: 201, jsonResponse: true,
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: username, password: password, bootstrap_secret: secret }) }));
+    },
+    showLogin: function (key, tone) { showLogin("", tone, key); elements.username.focus(); },
+    login: async function (username, password) {
+      const begin = await api("/auth/login/begin", { method: "POST", csrf: false, expectedStatus: 201, jsonResponse: true });
+      if (!begin || Object.keys(begin).sort().join(",") !== "csrf_token,expires_at" || typeof begin.csrf_token !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(begin.csrf_token) || begin.csrf_token !== cookieValue(csrfCookieName) || typeof begin.expires_at !== "string" || !Number.isFinite(Date.parse(begin.expires_at))) throw new APIError(201, "response_contract_mismatch", "invalid pre-authentication response", null);
+      const payload = await api("/auth/login", { method: "POST", expectedStatus: 200, jsonResponse: true,
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: username, password: password }) });
+      showApp(extractUser(payload));
+      await loadHTTPListenerControl();
     }
   });
 
@@ -1347,37 +1288,6 @@ window.addEventListener("gfs:auth-ready", function () {
   }
   window.addEventListener("gfs:locale-request", function (event) {
     applyLocale(event.detail && event.detail.locale);
-  });
-
-  elements.loginForm.addEventListener("submit", async function (event) {
-    event.preventDefault();
-    if (elements.loginButton.disabled) return;
-    elements.loginButton.disabled = true;
-    elements.loginButton.textContent = translate("login.signingInButton");
-    setTranslatedStatus(elements.loginStatus, "login.starting");
-    try {
-      const begin = await api("/auth/login/begin", { method: "POST", csrf: false, expectedStatus: 201, jsonResponse: true });
-      if (!begin || Object.keys(begin).sort().join(",") !== "csrf_token,expires_at" || typeof begin.csrf_token !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(begin.csrf_token) || begin.csrf_token !== cookieValue(csrfCookieName) || typeof begin.expires_at !== "string" || !Number.isFinite(Date.parse(begin.expires_at))) throw new APIError(201, "response_contract_mismatch", "invalid pre-authentication response", null);
-      const payload = await api("/auth/login", {
-        method: "POST",
-        expectedStatus: 200,
-        jsonResponse: true,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username: elements.username.value,
-          password: elements.password.value
-        })
-      });
-      elements.password.value = "";
-      showApp(extractUser(payload));
-      await loadHTTPListenerControl();
-    } catch (error) {
-      elements.password.value = "";
-      reportError(error, elements.loginStatus);
-    } finally {
-      elements.loginButton.disabled = false;
-      elements.loginButton.textContent = translate("login.button");
-    }
   });
 
   elements.logoutButton.addEventListener("click", async function () {

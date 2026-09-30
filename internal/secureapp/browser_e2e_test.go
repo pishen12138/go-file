@@ -61,7 +61,7 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == driverPath {
 			if r.URL.RawQuery == "advance=1" {
-				offset.Store(int64(time.Minute))
+				offset.Add(int64(time.Minute))
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -112,6 +112,13 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	if !strings.Contains(string(output), `data-real-browser-e2e="passed"`) {
 		t.Fatalf("real browser E2E marker: %q", browserMarker(output))
 	}
+	var memberCount, overrideVersion int
+	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.policy_version), 0) FROM m1_users u JOIN m3_user_group_memberships m ON m.user_id = u.id JOIN m3_groups g ON g.id = m.group_id JOIN m3_user_policy_overrides p ON p.user_id = u.id WHERE u.username = 'real-e2e-user' AND g.name = 'real-e2e-group'`).Scan(&memberCount, &overrideVersion); err != nil || memberCount != 1 || overrideVersion != 2 {
+		t.Fatalf("persisted admin policy: members=%d version=%d err=%v", memberCount, overrideVersion, err)
+	}
+	if _, err := stack.manager.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatalf("real browser audit chain: %v", err)
+	}
 }
 
 func browserMarker(output []byte) string {
@@ -129,6 +136,7 @@ func browserMarker(output []byte) string {
 const realBrowserDriver = `(async () => {
   const wait = async (check) => { for (let i = 0; i < 400; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 50)); } throw Error("browser timeout"); };
   const fill = (id, value) => { const field = document.getElementById(id); field.value = value; field.dispatchEvent(new Event("input", { bubbles: true })); };
+  const fillAdmin = (field, value) => { field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); };
   let stage = "setup";
   try {
     await wait(() => document.getElementById("setup-view")?.hidden === false);
@@ -165,10 +173,29 @@ const realBrowserDriver = `(async () => {
     await wait(() => row.querySelector('[data-govern="unhide"]'));
     stage = "hidden raw";
     const hidden = await fetch(raw, { cache: 'no-store' }); if (hidden.status !== 404 && hidden.status !== 410) throw Error("hidden image remained public: " + hidden.status);
+    stage = "group and user";
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    const forms = document.querySelectorAll('.admin-grid form');
+    fillAdmin(forms[1].querySelector('input'), 'real-e2e-group'); forms[1].requestSubmit();
+    await wait(() => [...document.querySelectorAll('.admin-group-row strong')].some(x => x.textContent === 'real-e2e-group'));
+    const group = [...document.querySelectorAll('.admin-group-row')].find(x => x.textContent.includes('real-e2e-group'));
+    const groupID = group.querySelector('small').textContent.match(/#(\d+)/)?.[1]; if (!groupID) throw Error('missing created group ID');
+    fillAdmin(forms[0].querySelector('input'), 'real-e2e-user'); fillAdmin(forms[0].querySelector('input[type="password"]'), 'real-e2e-password');
+    const groupSelect = forms[0].querySelector('select'); groupSelect.value = groupID; groupSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    forms[0].requestSubmit();
+    await wait(() => [...document.querySelectorAll('.admin-user-row')].some(x => x.textContent.includes('real-e2e-user')));
+    if (forms[0].querySelector('input[type="password"]').value) throw Error('new user password retained');
+    const user = [...document.querySelectorAll('.admin-user-row')].find(x => x.textContent.includes('real-e2e-user'));
+    user.querySelector('.button-secondary').click();
+    await wait(() => document.querySelector('.admin-override'));
+    stage = "policy override";
+    const policy = document.querySelector('.admin-override select'); policy.value = 'false'; policy.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('.admin-override').closest('.admin-card').querySelector('.button-primary').click();
+    await wait(() => document.querySelector('.admin-override')?.closest('.admin-card')?.textContent.includes('v2'));
     stage = "logout";
     document.getElementById("logout-button").click();
     await wait(() => document.getElementById("login-view")?.hidden === false && document.getElementById("app-view")?.hidden === true);
     const session = await fetch("/auth/session"); if (session.status !== 401) throw Error("logged-out session still valid");
     document.documentElement.dataset.realBrowserE2e = "passed";
-  } catch (error) { document.documentElement.dataset.realBrowserE2e = stage + ": " + error.message + ": " + (document.querySelector('.admin-resources')?.textContent || '').slice(0, 80); }
+  } catch (error) { document.documentElement.dataset.realBrowserE2e = stage + ": " + error.message + ": " + (document.querySelector('.admin-panel')?.querySelector('[role="status"]')?.textContent || '').slice(0, 80); }
 })();`

@@ -7,6 +7,17 @@ declare module "*.vue" {
 }
 
 interface Window {
+  gfsAuthAPI: {
+    translate(key: string): string;
+    status(target: "setup" | "login", key: string, tone?: string): void;
+    error(target: "setup" | "login", error: unknown): void;
+    uncertain(error: unknown): boolean;
+    conflict(error: unknown): boolean;
+    setupStatus(): Promise<unknown>;
+    bootstrap(username: string, password: string, secret: string): Promise<void>;
+    showLogin(key: string, tone: string): void;
+    login(username: string, password: string): Promise<void>;
+  };
   gfsLibraryAPI: {
     root(): Promise<unknown>;
     listFolders(parentID: number): Promise<unknown>;

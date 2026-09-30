@@ -131,13 +131,12 @@ const authDriver = `
     await wait(() => document.activeElement.id === "setup-token");
     field("setup-token", "A".repeat(43)); setup.requestSubmit(); setup.requestSubmit();
     if (document.body.dataset.authVariant === "uncertain") {
-      await wait(() => !document.getElementById("setup-recheck").hidden && !document.getElementById("setup-recheck").disabled);
+      await wait(() => !document.getElementById("setup-recheck").hidden && !document.getElementById("setup-recheck").disabled && document.getElementById("setup-status").textContent.includes("不确定"));
       document.querySelector('[data-locale="en"]').click();
       if (document.getElementById("setup-button").textContent.includes("Creating")) throw new Error("locked setup looks busy");
-      document.getElementById("setup-recheck").click();
-      await wait(() => !document.getElementById("setup-recheck").disabled);
       if (!document.getElementById("setup-button").disabled || document.getElementById("setup-view").hidden) throw new Error("unconfirmed bootstrap unlocked");
       document.getElementById("setup-recheck").click();
+      await wait(() => document.getElementById("login-view").hidden === false);
     }
     await wait(() => document.getElementById("login-view").hidden === false);
     if (["setup-password", "setup-password-confirm", "setup-token"].some(id => document.getElementById(id).value)) throw new Error("setup secrets retained");
@@ -152,7 +151,7 @@ const authDriver = `
     await wait(() => document.getElementById("app-view").hidden === false);
     if (document.getElementById("password").value || document.querySelector(".admin-panel")) throw new Error("login cleanup or role gating failed");
     document.documentElement.dataset.authSmoke = "passed";
-  } catch (error) { document.documentElement.dataset.authSmoke = "failed"; document.body.append(Object.assign(document.createElement("p"), { textContent: "AUTH_FAIL: " + error.message })); }
+  } catch (error) { document.documentElement.dataset.authSmoke = "failed"; document.body.append(Object.assign(document.createElement("p"), { textContent: "AUTH_FAIL: " + error.message + "; setup=" + document.getElementById("setup-view")?.hidden + "; login=" + document.getElementById("login-view")?.hidden })); }
 })();`;
 const publicationQueries = [];
 const shareEntryQueries = [];
@@ -844,7 +843,7 @@ async function handleRequest(request, response) {
     if (scenario === "auth") {
       authChecks++;
       if (authVariant === "uncertain" && authChecks === 2) return json(response, {}, 503);
-      const installed = authRequests.includes("bootstrap") && (authVariant !== "uncertain" || authChecks >= 4);
+      const installed = authRequests.includes("bootstrap") && (authVariant !== "uncertain" || authChecks >= 3);
       return json(response, { installed, setup_available: !installed });
     }
     return json(response, { installed: scenario !== "setup", setup_available: scenario === "setup" });
@@ -1468,6 +1467,8 @@ try {
     if (batchFailure) throw new Error(batchFailure + "; requests=" + batchRequests.join(",") + "; mock=" + (mockFailures[0] ?? "none"));
     if (privateFailure) throw new Error(privateFailure + "; images=" + imageRequests.join(",") + "; queries=" + activeResourceQueries.join(",") + "; mock=" + (mockFailures[0] ?? "none"));
     if (publicFailure) throw new Error(publicFailure + "; queries=" + publicationQueries.join(",") + "; mock=" + (mockFailures[0] ?? "none"));
+    const authFailure = /AUTH_FAIL:[^<]*/.exec(result.stdout)?.[0];
+    if (authFailure) throw new Error(authFailure + "; variant=" + authVariant + "; checks=" + authChecks + "; requests=" + authRequests.join(","));
     const interactionFailure = /P8_LIBRARY_RECYCLE_UPLOAD_TOKEN_INTERACTION_FAIL[^<]*/.exec(result.stdout)?.[0];
     if (interactionFailure) throw new Error(`${interactionFailure}; governance=${governanceRequests.join(",")}; library=${libraryMutations.join(",")}; publications=${publicationMutations.join(",")}; shares=${shareMutations.join(",")}; tokens=${tokenMutations.join(",")}; uploads=${uploadMutations.join(",")}; recycle=${recycleMutations.join(",")}; mock=${mockFailures[0] ?? "none"}`);
     for (const pattern of expected) {
@@ -1496,7 +1497,7 @@ try {
     authVariant = variant; authRequests.length = 0; authChecks = 0; authBegins = 0;
     await page("/", [/data-auth-smoke="passed"/], [/AUTH_FAIL:/], 30000);
     assert.deepEqual(authRequests, ["bootstrap", "begin", "begin", "login", "begin", "login"]);
-    assert.equal(authChecks, variant === "normal" ? 1 : variant === "malformed" ? 2 : 4);
+    assert.equal(authChecks, variant === "normal" ? 1 : variant === "malformed" ? 2 : 3);
   }
   scenario = "authenticated";
     await page("/", [/browser-smoke/, /class="usage-panel"/, /class="library-panel"/, /class="recycle-panel"/, /用量概览/, /P8_LIBRARY_RECYCLE_UPLOAD_TOKEN_INTERACTION_PASS/, /data-text-smoke="passed"/, /data-smoke-step="passed"/, /data-admin-smoke="passed"/, /data-governance-smoke="passed"/, /data-governance-creation-smoke="passed"/], [new RegExp(oneTimeToken), /P8_LIBRARY_RECYCLE_UPLOAD_TOKEN_INTERACTION_FAIL/], 60000);

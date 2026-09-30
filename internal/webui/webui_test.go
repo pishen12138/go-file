@@ -302,7 +302,7 @@ func TestAssetsAreSelfContainedAndAvoidInlineCode(t *testing.T) {
 			t.Errorf("JavaScript still calls removed legacy Share API %q", forbidden)
 		}
 	}
-	if !strings.Contains(html, `id="auth-app"`) || !regexp.MustCompile(`id: "setup-token",\s+type: "password"`).MatchString(vueJavaScript) || !strings.Contains(javascript, `gfs:auth-ready`) {
+	if !strings.Contains(html, `id="auth-app"`) || !regexp.MustCompile(`(?s)id: "setup-token",.{0,120}type: "password"`).MatchString(vueJavaScript) || !strings.Contains(javascript, `gfs:auth-ready`) {
 		t.Fatal("Vue authentication mount, readiness or password token input is missing")
 	}
 	if regexp.MustCompile(`(?i)\b(?:href|action)="[^"]*(?:setup-token|bootstrap_secret)`).MatchString(html) {

@@ -947,7 +947,7 @@ function hn(e, t = fn, n) {
 }
 function K(e, n) {
 	if (fn === null) return e;
-	let r = _i(fn), i = e.dirs ||= [];
+	let r = vi(fn), i = e.dirs ||= [];
 	for (let e = 0; e < n.length; e++) {
 		let [a, o, s, c = t] = n[e];
 		a && (h(a) && (a = {
@@ -1030,7 +1030,7 @@ function Dn(e, n, r, a, o = !1) {
 		a.shapeFlag & 512 && a.type.__asyncResolved && a.component.subTree.component && Dn(e, n, r, a.component.subTree);
 		return;
 	}
-	let s = a.shapeFlag & 4 ? _i(a.component) : a.el, l = o ? null : s, { i: f, r: p } = e, m = n && n.r, _ = f.refs === t ? f.refs = {} : f.refs, v = f.setupState, y = /* @__PURE__ */ W(v), b = v === t ? i : (e) => !Tn(_, e) && u(y, e), x = (e, t) => !(t && Tn(_, t));
+	let s = a.shapeFlag & 4 ? vi(a.component) : a.el, l = o ? null : s, { i: f, r: p } = e, m = n && n.r, _ = f.refs === t ? f.refs = {} : f.refs, v = f.setupState, y = /* @__PURE__ */ W(v), b = v === t ? i : (e) => !Tn(_, e) && u(y, e), x = (e, t) => !(t && Tn(_, t));
 	if (m != null && m !== p) {
 		if (On(n), g(m)) _[m] = null, b(m) && (v[m] = null);
 		else if (/* @__PURE__ */ It(m)) {
@@ -1069,18 +1069,18 @@ function On(e) {
 }
 re().requestIdleCallback, re().cancelIdleCallback;
 var kn = (e) => !!e.type.__asyncLoader, An = (e) => e.type.__isKeepAlive;
-function jn(e, t, n = ii, r = !1) {
+function jn(e, t, n = ai, r = !1) {
 	if (n) {
 		let i = n[e] || (n[e] = []), a = t.__weh ||= (...r) => {
 			Ne();
-			let i = si(n), a = Kt(t, n, e, r);
+			let i = ci(n), a = Kt(t, n, e, r);
 			return i(), Pe(), a;
 		};
 		return r ? i.unshift(a) : i.push(a), a;
 	}
 }
-var Mn = (e) => (t, n = ii) => {
-	(!ui || e === "sp") && jn(e, (...e) => t(...e), n);
+var Mn = (e) => (t, n = ai) => {
+	(!di || e === "sp") && jn(e, (...e) => t(...e), n);
 }, Nn = Mn("m"), Pn = Mn("bum"), Fn = /* @__PURE__ */ Symbol.for("v-ndc");
 function q(e, t, n, r) {
 	let i, a = n && n[r], o = d(e);
@@ -1104,7 +1104,7 @@ function q(e, t, n, r) {
 	} else i = [];
 	return n && (n[r] = i), i;
 }
-var In = (e) => e ? li(e) ? _i(e) : In(e.parent) : null, Ln = /* @__PURE__ */ s(/* @__PURE__ */ Object.create(null), {
+var In = (e) => e ? ui(e) ? vi(e) : In(e.parent) : null, Ln = /* @__PURE__ */ s(/* @__PURE__ */ Object.create(null), {
 	$: (e) => e,
 	$el: (e) => e.vnode.el,
 	$data: (e) => e.data,
@@ -1189,7 +1189,7 @@ function Hn(e, t) {
 			_container: null,
 			_context: i,
 			_instance: null,
-			version: bi,
+			version: xi,
 			get config() {
 				return i.config;
 			},
@@ -1209,7 +1209,7 @@ function Hn(e, t) {
 			mount(a, o, s) {
 				if (!c) {
 					let u = l._ceVNode || Gr(n, r);
-					return u.appContext = i, s === !0 ? s = "svg" : s === !1 && (s = void 0), o && t ? t(u, a) : e(u, a, s), c = !0, l._container = a, a.__vue_app__ = l, _i(u.component);
+					return u.appContext = i, s === !0 ? s = "svg" : s === !1 && (s = void 0), o && t ? t(u, a) : e(u, a, s), c = !0, l._container = a, a.__vue_app__ = l, vi(u.component);
 				}
 			},
 			onUnmount(e) {
@@ -1262,10 +1262,10 @@ function Jn(e) {
 	try {
 		if (n.shapeFlag & 4) {
 			let e = i || r, t = e;
-			v = Xr(u.call(t, e, d, f, m, p, h)), y = c;
+			v = Zr(u.call(t, e, d, f, m, p, h)), y = c;
 		} else {
 			let e = t;
-			v = Xr(e.length > 1 ? e(f, {
+			v = Zr(e.length > 1 ? e(f, {
 				attrs: c,
 				slots: s,
 				emit: l
@@ -1386,7 +1386,7 @@ function sr(e, t, n, r, i, a) {
 				let { propsDefaults: a } = i;
 				if (n in a) r = a[n];
 				else {
-					let o = si(i);
+					let o = ci(i);
 					r = a[n] = e.call(null, t), o();
 				}
 			} else r = e;
@@ -1427,7 +1427,7 @@ function cr(e, r, i = !1) {
 function lr(e) {
 	return e[0] !== "$" && !ee(e);
 }
-var ur = (e) => e === "_" || e === "_ctx" || e === "$stable", dr = (e) => d(e) ? e.map(Xr) : [Xr(e)], fr = (e, t, n) => {
+var ur = (e) => e === "_" || e === "_ctx" || e === "$stable", dr = (e) => d(e) ? e.map(Zr) : [Zr(e)], fr = (e, t, n) => {
 	if (t._n) return t;
 	let r = hn((...e) => dr(t(...e)), n);
 	return r._c = !1, r;
@@ -1519,13 +1519,13 @@ function br(e, i) {
 		let d, f, { props: m, shapeFlag: h, transition: g, dirs: _ } = e;
 		if (d = e.el = l(e.type, a, m && m.is, m), h & 8 ? p(d, e.children) : h & 16 && E(e.children, d, null, r, i, xr(e, a), s, u), _ && gn(e, null, r, "created"), te(d, e, e.scopeId, s, r), m) {
 			for (let e in m) e !== "value" && !ee(e) && c(d, e, null, m[e], a, r);
-			"value" in m && c(d, "value", null, m.value, a), (f = m.onVnodeBeforeMount) && ei(f, r, e);
+			"value" in m && c(d, "value", null, m.value, a), (f = m.onVnodeBeforeMount) && ti(f, r, e);
 		}
 		_ && gn(e, null, r, "beforeMount");
 		let v = Cr(i, g);
 		v && g.beforeEnter(d), o(d, t, n), ((f = m && m.onVnodeMounted) || v || _) && vr(() => {
 			try {
-				f && ei(f, r, e), v && g.enter(d), _ && gn(e, null, r, "mounted");
+				f && ti(f, r, e), v && g.enter(d), _ && gn(e, null, r, "mounted");
 			} finally {}
 		}, i);
 	}, te = (e, t, n, r, i) => {
@@ -1539,14 +1539,14 @@ function br(e, i) {
 		}
 	}, E = (e, t, n, r, i, a, o, s, c = 0) => {
 		for (let l = c; l < e.length; l++) {
-			let c = e[l] = s ? Zr(e[l]) : Xr(e[l]);
+			let c = e[l] = s ? Qr(e[l]) : Zr(e[l]);
 			v(null, c, t, n, r, i, a, o, s);
 		}
 	}, ne = (e, n, r, i, a, o, s) => {
 		let l = n.el = e.el, { patchFlag: u, dynamicChildren: d, dirs: f } = n;
 		u |= e.patchFlag & 16;
 		let m = e.props || t, h = n.props || t, g;
-		if (r && Sr(r, !1), (g = h.onVnodeBeforeUpdate) && ei(g, r, n, e), f && gn(n, e, r, "beforeUpdate"), r && Sr(r, !0), d && (!e.dynamicChildren || e.dynamicChildren.length !== d.length) && (u = 0, s = !1, d = null), (m.innerHTML && h.innerHTML == null || m.textContent && h.textContent == null) && p(l, ""), d ? D(e.dynamicChildren, d, l, r, i, xr(n, a), o) : s || F(e, n, l, null, r, i, xr(n, a), o, !1), u > 0) {
+		if (r && Sr(r, !1), (g = h.onVnodeBeforeUpdate) && ti(g, r, n, e), f && gn(n, e, r, "beforeUpdate"), r && Sr(r, !0), d && (!e.dynamicChildren || e.dynamicChildren.length !== d.length) && (u = 0, s = !1, d = null), (m.innerHTML && h.innerHTML == null || m.textContent && h.textContent == null) && p(l, ""), d ? D(e.dynamicChildren, d, l, r, i, xr(n, a), o) : s || F(e, n, l, null, r, i, xr(n, a), o, !1), u > 0) {
 			if (u & 16) O(l, m, h, r, a);
 			else if (u & 2 && m.class !== h.class && c(l, "class", null, h.class, a), u & 4 && c(l, "style", m.style, h.style, a), u & 8) {
 				let e = n.dynamicProps;
@@ -1558,7 +1558,7 @@ function br(e, i) {
 			u & 1 && e.children !== n.children && p(l, n.children);
 		} else !s && d == null && O(l, m, h, r, a);
 		((g = h.onVnodeUpdated) || f) && vr(() => {
-			g && ei(g, r, n, e), f && gn(n, e, r, "updated");
+			g && ti(g, r, n, e), f && gn(n, e, r, "updated");
 		}, i);
 	}, D = (e, t, n, r, i, a, o) => {
 		for (let s = 0; s < t.length; s++) {
@@ -1581,8 +1581,8 @@ function br(e, i) {
 	}, A = (e, t, n, r, i, a, o, s, c) => {
 		t.slotScopeIds = s, e == null ? t.shapeFlag & 512 ? i.ctx.activate(t, n, r, o, c) : M(t, n, r, i, a, o, c) : N(e, t, c);
 	}, M = (e, t, n, r, i, a, o) => {
-		let s = e.component = ri(e, r, i);
-		if (An(e) && (s.ctx.renderer = pe), di(s, !1, o), s.asyncDep) {
+		let s = e.component = ii(e, r, i);
+		if (An(e) && (s.ctx.renderer = pe), fi(s, !1, o), s.asyncDep) {
 			if (i && i.registerDep(s, P, o), !e.el) {
 				let r = s.subTree = Gr(Mr);
 				b(null, r, t, n), e.placeholder = r.el;
@@ -1613,12 +1613,12 @@ function br(e, i) {
 					}
 				}
 				let u = t, d;
-				Sr(e, !1), t ? (t.el = c.el, ie(e, t, o)) : t = c, n && j(n), (d = t.props && t.props.onVnodeBeforeUpdate) && ei(d, s, t, c), Sr(e, !0);
+				Sr(e, !1), t ? (t.el = c.el, ie(e, t, o)) : t = c, n && j(n), (d = t.props && t.props.onVnodeBeforeUpdate) && ti(d, s, t, c), Sr(e, !0);
 				let f = Jn(e), p = e.subTree;
-				e.subTree = f, v(p, f, m(p.el), R(p), e, i, a), t.el = f.el, u === null && er(e, f.el), r && vr(r, i), (d = t.props && t.props.onVnodeUpdated) && vr(() => ei(d, s, t, c), i);
+				e.subTree = f, v(p, f, m(p.el), R(p), e, i, a), t.el = f.el, u === null && er(e, f.el), r && vr(r, i), (d = t.props && t.props.onVnodeUpdated) && vr(() => ti(d, s, t, c), i);
 			} else {
 				let o, { el: s, props: c } = t, { bm: l, m: u, parent: d, root: f, type: p } = e, m = kn(t);
-				if (Sr(e, !1), l && j(l), !m && (o = c && c.onVnodeBeforeMount) && ei(o, d, t), Sr(e, !0), s && he) {
+				if (Sr(e, !1), l && j(l), !m && (o = c && c.onVnodeBeforeMount) && ti(o, d, t), Sr(e, !0), s && he) {
 					let t = () => {
 						e.subTree = Jn(e), he(s, e.subTree, e, i, null);
 					};
@@ -1630,7 +1630,7 @@ function br(e, i) {
 				}
 				if (u && vr(u, i), !m && (o = c && c.onVnodeMounted)) {
 					let e = t;
-					vr(() => ei(o, d, e), i);
+					vr(() => ti(o, d, e), i);
 				}
 				(t.shapeFlag & 256 || d && kn(d.vnode) && d.vnode.shapeFlag & 256) && e.a && vr(e.a, i), e.isMounted = !0, t = n = r = null;
 			}
@@ -1661,20 +1661,20 @@ function br(e, i) {
 		e ||= n, t ||= n;
 		let u = e.length, d = t.length, f = Math.min(u, d), p = 0;
 		for (; p < f; p++) {
-			let n = t[p] = l ? Zr(t[p]) : Xr(t[p]);
+			let n = t[p] = l ? Qr(t[p]) : Zr(t[p]);
 			v(e[p], n, r, null, a, o, s, c, l);
 		}
 		u > d ? ue(e, a, o, !0, !1, f) : E(t, r, i, a, o, s, c, l, f);
 	}, L = (e, t, r, i, a, o, s, c, l) => {
 		let u = 0, d = t.length, f = e.length - 1, p = d - 1;
 		for (; u <= f && u <= p;) {
-			let n = e[u], i = t[u] = l ? Zr(t[u]) : Xr(t[u]);
+			let n = e[u], i = t[u] = l ? Qr(t[u]) : Zr(t[u]);
 			if (Hr(n, i)) v(n, i, r, null, a, o, s, c, l);
 			else break;
 			u++;
 		}
 		for (; u <= f && u <= p;) {
-			let n = e[f], i = t[p] = l ? Zr(t[p]) : Xr(t[p]);
+			let n = e[f], i = t[p] = l ? Qr(t[p]) : Zr(t[p]);
 			if (Hr(n, i)) v(n, i, r, null, a, o, s, c, l);
 			else break;
 			f--, p--;
@@ -1682,13 +1682,13 @@ function br(e, i) {
 		if (u > f) {
 			if (u <= p) {
 				let e = p + 1, n = e < d ? t[e].el : i;
-				for (; u <= p;) v(null, t[u] = l ? Zr(t[u]) : Xr(t[u]), r, n, a, o, s, c, l), u++;
+				for (; u <= p;) v(null, t[u] = l ? Qr(t[u]) : Zr(t[u]), r, n, a, o, s, c, l), u++;
 			}
 		} else if (u > p) for (; u <= f;) oe(e[u], a, o, !0), u++;
 		else {
 			let m = u, h = u, g = /* @__PURE__ */ new Map();
 			for (u = h; u <= p; u++) {
-				let e = t[u] = l ? Zr(t[u]) : Xr(t[u]);
+				let e = t[u] = l ? Qr(t[u]) : Zr(t[u]);
 				e.key != null && g.set(e.key, u);
 			}
 			let _, y = 0, b = p - h + 1, x = !1, S = 0, C = Array(b);
@@ -1758,7 +1758,7 @@ function br(e, i) {
 			return;
 		}
 		let h = u & 1 && f, g = !kn(e), _;
-		if (g && (_ = o && o.onVnodeBeforeUnmount) && ei(_, t, e), u & 6) le(e.component, n, r);
+		if (g && (_ = o && o.onVnodeBeforeUnmount) && ti(_, t, e), u & 6) le(e.component, n, r);
 		else {
 			if (u & 128) {
 				e.suspense.unmount(n, r);
@@ -1768,7 +1768,7 @@ function br(e, i) {
 		}
 		let v = m != null && p == null;
 		(g && (_ = o && o.onVnodeUnmounted) || h || v) && vr(() => {
-			_ && ei(_, t, e), h && gn(e, null, t, "unmounted"), v && (e.el = null);
+			_ && ti(_, t, e), h && gn(e, null, t, "unmounted"), v && (e.el = null);
 		}, n);
 	}, se = (e) => {
 		let { type: t, el: n, anchor: r, transition: i } = e;
@@ -1837,7 +1837,7 @@ function wr(e, t, n = !1) {
 	let r = e.children, i = t.children;
 	if (d(r) && d(i)) for (let e = 0; e < r.length; e++) {
 		let t = r[e], a = i[e];
-		a.shapeFlag & 1 && !a.dynamicChildren && ((a.patchFlag <= 0 || a.patchFlag === 32) && (a = i[e] = Zr(i[e]), a.el = t.el), !n && a.patchFlag !== -2 && wr(t, a)), a.type === jr && (a.patchFlag === -1 && (a = i[e] = Zr(a)), a.el = t.el), a.type === Mr && !a.el && (a.el = t.el);
+		a.shapeFlag & 1 && !a.dynamicChildren && ((a.patchFlag <= 0 || a.patchFlag === 32) && (a = i[e] = Qr(i[e]), a.el = t.el), !n && a.patchFlag !== -2 && wr(t, a)), a.type === jr && (a.patchFlag === -1 && (a = i[e] = Qr(a)), a.el = t.el), a.type === Mr && !a.el && (a.el = t.el);
 	}
 }
 function Tr(e) {
@@ -1934,15 +1934,15 @@ function Z(e, t = null, n = null, r = 0, i = null, a = e === J ? 0 : 1, o = !1, 
 		appContext: null,
 		ctx: fn
 	};
-	return s ? (Qr(c, n), a & 128 && e.normalize(c)) : n && (c.shapeFlag |= g(n) ? 8 : 16), Lr > 0 && !o && Fr && (c.patchFlag > 0 || a & 6) && c.patchFlag !== 32 && Fr.push(c), c;
+	return s ? ($r(c, n), a & 128 && e.normalize(c)) : n && (c.shapeFlag |= g(n) ? 8 : 16), Lr > 0 && !o && Fr && (c.patchFlag > 0 || a & 6) && c.patchFlag !== 32 && Fr.push(c), c;
 }
 var Gr = Kr;
 function Kr(e, t = null, n = null, r = 0, i = null, a = !1) {
 	if ((!e || e === Fn) && (e = Mr), Vr(e)) {
 		let r = Jr(e, t, !0);
-		return n && Qr(r, n), Lr > 0 && !a && Fr && (r.shapeFlag & 6 ? Fr[Fr.indexOf(e)] = r : Fr.push(r)), r.patchFlag = -2, r;
+		return n && $r(r, n), Lr > 0 && !a && Fr && (r.shapeFlag & 6 ? Fr[Fr.indexOf(e)] = r : Fr.push(r)), r.patchFlag = -2, r;
 	}
-	if (vi(e) && (e = e.__vccOpts), t) {
+	if (yi(e) && (e = e.__vccOpts), t) {
 		t = qr(t);
 		let { class: e, style: n } = t;
 		e && !g(e) && (t.class = oe(e)), v(n) && (/* @__PURE__ */ Mt(n) && !d(n) && (n = s({}, n)), t.style = ie(n));
@@ -1954,7 +1954,7 @@ function qr(e) {
 	return e ? /* @__PURE__ */ Mt(e) || rr(e) ? s({}, e) : e : null;
 }
 function Jr(e, t, n = !1, r = !1) {
-	let { props: i, ref: a, patchFlag: o, children: s, transition: c } = e, l = t ? $r(i || {}, t) : i, u = {
+	let { props: i, ref: a, patchFlag: o, children: s, transition: c } = e, l = t ? ei(i || {}, t) : i, u = {
 		__v_isVNode: !0,
 		__v_skip: !0,
 		type: e.type,
@@ -1991,23 +1991,27 @@ function Jr(e, t, n = !1, r = !1) {
 function Yr(e = " ", t = 0) {
 	return Gr(jr, null, e, t);
 }
+function Xr(e, t) {
+	let n = Gr(Nr, null, e);
+	return n.staticCount = t, n;
+}
 function Q(e = "", t = !1) {
 	return t ? (Y(), Br(Mr, null, e)) : Gr(Mr, null, e);
 }
-function Xr(e) {
-	return e == null || typeof e == "boolean" ? Gr(Mr) : d(e) ? Gr(J, null, e.slice()) : Vr(e) ? Zr(e) : Gr(jr, null, String(e));
-}
 function Zr(e) {
+	return e == null || typeof e == "boolean" ? Gr(Mr) : d(e) ? Gr(J, null, e.slice()) : Vr(e) ? Qr(e) : Gr(jr, null, String(e));
+}
+function Qr(e) {
 	return e.el === null && e.patchFlag !== -1 || e.memo ? e : Jr(e);
 }
-function Qr(e, t) {
+function $r(e, t) {
 	let n = 0, { shapeFlag: r } = e;
 	if (t == null) t = null;
 	else if (d(t)) n = 16;
 	else if (typeof t == "object") {
 		if (r & 65) {
 			let n = t.default;
-			n && (n._c && (n._d = !1), Qr(e, n()), n._c && (n._d = !0));
+			n && (n._c && (n._d = !1), $r(e, n()), n._c && (n._d = !0));
 			return;
 		}
 		{
@@ -2017,7 +2021,7 @@ function Qr(e, t) {
 		}
 	} else if (h(t)) {
 		if (r & 65) {
-			Qr(e, { default: t });
+			$r(e, { default: t });
 			return;
 		}
 		t = {
@@ -2027,7 +2031,7 @@ function Qr(e, t) {
 	} else t = String(t), r & 64 ? (n = 16, t = [Yr(t)]) : n = 8;
 	e.children = t, e.shapeFlag |= n;
 }
-function $r(...e) {
+function ei(...e) {
 	let t = {};
 	for (let n = 0; n < e.length; n++) {
 		let r = e[n];
@@ -2040,13 +2044,13 @@ function $r(...e) {
 	}
 	return t;
 }
-function ei(e, t, n, r = null) {
+function ti(e, t, n, r = null) {
 	Kt(e, t, 7, [n, r]);
 }
-var ti = Bn(), ni = 0;
-function ri(e, n, r) {
-	let i = e.type, a = (n ? n.appContext : e.appContext) || ti, o = {
-		uid: ni++,
+var ni = Bn(), ri = 0;
+function ii(e, n, r) {
+	let i = e.type, a = (n ? n.appContext : e.appContext) || ni, o = {
+		uid: ri++,
 		vnode: e,
 		type: i,
 		parent: n,
@@ -2111,7 +2115,7 @@ function ri(e, n, r) {
 	};
 	return o.ctx = { _: o }, o.root = n ? n.root : o, o.emit = Gn.bind(null, o), e.ce && e.ce(o), o;
 }
-var ii = null, ai, oi;
+var ai = null, oi, si;
 {
 	let e = re(), t = (t, n) => {
 		let r;
@@ -2119,62 +2123,62 @@ var ii = null, ai, oi;
 			r.length > 1 ? r.forEach((t) => t(e)) : r[0](e);
 		};
 	};
-	ai = t("__VUE_INSTANCE_SETTERS__", (e) => ii = e), oi = t("__VUE_SSR_SETTERS__", (e) => ui = e);
+	oi = t("__VUE_INSTANCE_SETTERS__", (e) => ai = e), si = t("__VUE_SSR_SETTERS__", (e) => di = e);
 }
-var si = (e) => {
-	let t = ii;
-	return ai(e), e.scope.on(), () => {
-		e.scope.off(), ai(t);
+var ci = (e) => {
+	let t = ai;
+	return oi(e), e.scope.on(), () => {
+		e.scope.off(), oi(t);
 	};
-}, ci = () => {
-	ii && ii.scope.off(), ai(null);
+}, li = () => {
+	ai && ai.scope.off(), oi(null);
 };
-function li(e) {
+function ui(e) {
 	return e.vnode.shapeFlag & 4;
 }
-var ui = !1;
-function di(e, t = !1, n = !1) {
-	t && oi(t);
-	let { props: r, children: i } = e.vnode, a = li(e);
+var di = !1;
+function fi(e, t = !1, n = !1) {
+	t && si(t);
+	let { props: r, children: i } = e.vnode, a = ui(e);
 	ir(e, r, a, t), gr(e, i, n || t);
-	let o = a ? fi(e, t) : void 0;
-	return t && oi(!1), o;
+	let o = a ? pi(e, t) : void 0;
+	return t && si(!1), o;
 }
-function fi(e, t) {
+function pi(e, t) {
 	let n = e.type;
 	e.accessCache = /* @__PURE__ */ Object.create(null), e.proxy = new Proxy(e.ctx, zn);
 	let { setup: r } = n;
 	if (r) {
 		Ne();
-		let n = e.setupContext = r.length > 1 ? gi(e) : null, i = si(e), a = Gt(r, e, 0, [e.props, n]), o = y(a);
+		let n = e.setupContext = r.length > 1 ? _i(e) : null, i = ci(e), a = Gt(r, e, 0, [e.props, n]), o = y(a);
 		if (Pe(), i(), (o || e.sp) && !kn(e) && wn(e), o) {
-			if (a.then(ci, ci), t) return a.then((n) => {
-				oi(!0);
+			if (a.then(li, li), t) return a.then((n) => {
+				si(!0);
 				try {
-					pi(e, n, t);
+					mi(e, n, t);
 				} finally {
-					oi(!1);
+					si(!1);
 				}
 			}).catch((t) => {
 				qt(t, e, 0);
 			});
 			e.asyncDep = a;
-		} else pi(e, a, t);
-	} else mi(e, t);
-}
-function pi(e, t, n) {
-	h(t) ? e.type.__ssrInlineRender ? e.ssrRender = t : e.render = t : v(t) && (e.setupState = Vt(t)), mi(e, n);
+		} else mi(e, a, t);
+	} else hi(e, t);
 }
 function mi(e, t, n) {
+	h(t) ? e.type.__ssrInlineRender ? e.ssrRender = t : e.render = t : v(t) && (e.setupState = Vt(t)), hi(e, n);
+}
+function hi(e, t, n) {
 	let i = e.type;
 	e.render ||= i.render || r;
 }
-var hi = { get(e, t) {
+var gi = { get(e, t) {
 	return We(e, "get", ""), e[t];
 } };
-function gi(e) {
+function _i(e) {
 	return {
-		attrs: new Proxy(e.attrs, hi),
+		attrs: new Proxy(e.attrs, gi),
 		slots: e.slots,
 		emit: e.emit,
 		expose: (t) => {
@@ -2182,7 +2186,7 @@ function gi(e) {
 		}
 	};
 }
-function _i(e) {
+function vi(e) {
 	return e.exposed ? e.exposeProxy ||= new Proxy(Vt(Nt(e.exposed)), {
 		get(t, n) {
 			if (n in t) return t[n];
@@ -2193,14 +2197,14 @@ function _i(e) {
 		}
 	}) : e.proxy;
 }
-function vi(e) {
+function yi(e) {
 	return h(e) && "__vccOpts" in e;
 }
-var yi = (e, t) => /* @__PURE__ */ Ut(e, t, ui), bi = "3.5.43", xi = void 0, Si = typeof window < "u" && window.trustedTypes;
-if (Si) try {
-	xi = /* @__PURE__ */ Si.createPolicy("vue", { createHTML: (e) => e });
+var bi = (e, t) => /* @__PURE__ */ Ut(e, t, di), xi = "3.5.43", Si = void 0, Ci = typeof window < "u" && window.trustedTypes;
+if (Ci) try {
+	Si = /* @__PURE__ */ Ci.createPolicy("vue", { createHTML: (e) => e });
 } catch {}
-var Ci = xi ? (e) => xi.createHTML(e) : (e) => e, wi = "http://www.w3.org/2000/svg", Ti = "http://www.w3.org/1998/Math/MathML", Ei = typeof document < "u" ? document : null, Di = Ei && /* @__PURE__ */ Ei.createElement("template"), Oi = {
+var wi = Si ? (e) => Si.createHTML(e) : (e) => e, Ti = "http://www.w3.org/2000/svg", Ei = "http://www.w3.org/1998/Math/MathML", Di = typeof document < "u" ? document : null, Oi = Di && /* @__PURE__ */ Di.createElement("template"), ki = {
 	insert: (e, t, n) => {
 		t.insertBefore(e, n || null);
 	},
@@ -2209,11 +2213,11 @@ var Ci = xi ? (e) => xi.createHTML(e) : (e) => e, wi = "http://www.w3.org/2000/s
 		t && t.removeChild(e);
 	},
 	createElement: (e, t, n, r) => {
-		let i = t === "svg" ? Ei.createElementNS(wi, e) : t === "mathml" ? Ei.createElementNS(Ti, e) : n ? Ei.createElement(e, { is: n }) : Ei.createElement(e);
+		let i = t === "svg" ? Di.createElementNS(Ti, e) : t === "mathml" ? Di.createElementNS(Ei, e) : n ? Di.createElement(e, { is: n }) : Di.createElement(e);
 		return e === "select" && r && r.multiple != null && i.setAttribute("multiple", r.multiple), i;
 	},
-	createText: (e) => Ei.createTextNode(e),
-	createComment: (e) => Ei.createComment(e),
+	createText: (e) => Di.createTextNode(e),
+	createComment: (e) => Di.createComment(e),
 	setText: (e, t) => {
 		e.nodeValue = t;
 	},
@@ -2222,7 +2226,7 @@ var Ci = xi ? (e) => xi.createHTML(e) : (e) => e, wi = "http://www.w3.org/2000/s
 	},
 	parentNode: (e) => e.parentNode,
 	nextSibling: (e) => e.nextSibling,
-	querySelector: (e) => Ei.querySelector(e),
+	querySelector: (e) => Di.querySelector(e),
 	setScopeId(e, t) {
 		e.setAttribute(t, "");
 	},
@@ -2230,8 +2234,8 @@ var Ci = xi ? (e) => xi.createHTML(e) : (e) => e, wi = "http://www.w3.org/2000/s
 		let o = n ? n.previousSibling : t.lastChild;
 		if (i && (i === a || i.nextSibling)) for (; t.insertBefore(i.cloneNode(!0), n), i !== a && (i = i.nextSibling););
 		else {
-			Di.innerHTML = Ci(r === "svg" ? `<svg>${e}</svg>` : r === "mathml" ? `<math>${e}</math>` : e);
-			let i = Di.content;
+			Oi.innerHTML = wi(r === "svg" ? `<svg>${e}</svg>` : r === "mathml" ? `<math>${e}</math>` : e);
+			let i = Oi.content;
 			if (r === "svg" || r === "mathml") {
 				let e = i.firstChild;
 				for (; e.firstChild;) i.appendChild(e.firstChild);
@@ -2241,71 +2245,71 @@ var Ci = xi ? (e) => xi.createHTML(e) : (e) => e, wi = "http://www.w3.org/2000/s
 		}
 		return [o ? o.nextSibling : t.firstChild, n ? n.previousSibling : t.lastChild];
 	}
-}, ki = /* @__PURE__ */ Symbol("_vtc");
-function Ai(e, t, n) {
-	let r = e[ki];
+}, Ai = /* @__PURE__ */ Symbol("_vtc");
+function ji(e, t, n) {
+	let r = e[Ai];
 	r && (t = (t ? [t, ...r] : [...r]).join(" ")), t == null ? e.removeAttribute("class") : n ? e.setAttribute("class", t) : e.className = t;
 }
-var ji = /* @__PURE__ */ Symbol("_vod"), Mi = /* @__PURE__ */ Symbol("_vsh"), Ni = /* @__PURE__ */ Symbol(""), Pi = /(?:^|;)\s*display\s*:/;
-function Fi(e, t, n) {
+var Mi = /* @__PURE__ */ Symbol("_vod"), Ni = /* @__PURE__ */ Symbol("_vsh"), Pi = /* @__PURE__ */ Symbol(""), Fi = /(?:^|;)\s*display\s*:/;
+function Ii(e, t, n) {
 	let r = e.style, i = g(n), a = !1;
 	if (n && !i) {
 		if (t) {
 			if (g(t)) for (let e of t.split(";")) {
 				let t = e.slice(0, e.indexOf(":")).trim();
-				n[t] ?? Li(r, t, "");
+				n[t] ?? Ri(r, t, "");
 			}
-			else for (let e in t) n[e] ?? Li(r, e, "");
+			else for (let e in t) n[e] ?? Ri(r, e, "");
 		}
 		for (let i in n) {
 			i === "display" && (a = !0);
 			let o = n[i];
-			o == null ? Li(r, i, "") : Vi(e, i, !g(t) && t ? t[i] : void 0, o) || Li(r, i, o);
+			o == null ? Ri(r, i, "") : Hi(e, i, !g(t) && t ? t[i] : void 0, o) || Ri(r, i, o);
 		}
 	} else if (i) {
 		if (t !== n) {
-			let e = r[Ni];
-			e && (n += ";" + e), r.cssText = n, a = Pi.test(n);
+			let e = r[Pi];
+			e && (n += ";" + e), r.cssText = n, a = Fi.test(n);
 		}
 	} else t && e.removeAttribute("style");
-	ji in e && (e[ji] = a ? r.display : "", e[Mi] && (r.display = "none"));
+	Mi in e && (e[Mi] = a ? r.display : "", e[Ni] && (r.display = "none"));
 }
-var Ii = /\s*!important$/;
-function Li(e, t, n) {
-	if (d(n)) n.forEach((n) => Li(e, t, n));
-	else if (n ??= "", t.startsWith("--")) Ii.test(n) ? e.setProperty(t, n.replace(Ii, ""), "important") : e.setProperty(t, n);
+var Li = /\s*!important$/;
+function Ri(e, t, n) {
+	if (d(n)) n.forEach((n) => Ri(e, t, n));
+	else if (n ??= "", t.startsWith("--")) Li.test(n) ? e.setProperty(t, n.replace(Li, ""), "important") : e.setProperty(t, n);
 	else {
-		let r = Bi(e, t);
-		Ii.test(n) ? e.setProperty(D(r), n.replace(Ii, ""), "important") : e[r] = n;
+		let r = Vi(e, t);
+		Li.test(n) ? e.setProperty(D(r), n.replace(Li, ""), "important") : e[r] = n;
 	}
 }
-var Ri = [
+var zi = [
 	"Webkit",
 	"Moz",
 	"ms"
-], zi = {};
-function Bi(e, t) {
-	let n = zi[t];
+], Bi = {};
+function Vi(e, t) {
+	let n = Bi[t];
 	if (n) return n;
 	let r = E(t);
-	if (r !== "filter" && r in e) return zi[t] = r;
+	if (r !== "filter" && r in e) return Bi[t] = r;
 	r = O(r);
-	for (let n = 0; n < Ri.length; n++) {
-		let i = Ri[n] + r;
-		if (i in e) return zi[t] = i;
+	for (let n = 0; n < zi.length; n++) {
+		let i = zi[n] + r;
+		if (i in e) return Bi[t] = i;
 	}
 	return t;
 }
-function Vi(e, t, n, r) {
+function Hi(e, t, n, r) {
 	return e.tagName === "TEXTAREA" && (t === "width" || t === "height") && g(r) && n === r;
 }
-var Hi = "http://www.w3.org/1999/xlink";
-function Ui(e, t, n, r, i, a = ce(t)) {
-	r && t.startsWith("xlink:") ? n == null ? e.removeAttributeNS(Hi, t.slice(6, t.length)) : e.setAttributeNS(Hi, t, n) : n == null || a && !le(n) ? e.removeAttribute(t) : e.setAttribute(t, a ? "" : _(n) ? String(n) : n);
+var Ui = "http://www.w3.org/1999/xlink";
+function Wi(e, t, n, r, i, a = ce(t)) {
+	r && t.startsWith("xlink:") ? n == null ? e.removeAttributeNS(Ui, t.slice(6, t.length)) : e.setAttributeNS(Ui, t, n) : n == null || a && !le(n) ? e.removeAttribute(t) : e.setAttribute(t, a ? "" : _(n) ? String(n) : n);
 }
-function Wi(e, t, n, r, i) {
+function Gi(e, t, n, r, i) {
 	if (t === "innerHTML" || t === "textContent") {
-		n != null && (e[t] = t === "innerHTML" ? Ci(n) : n);
+		n != null && (e[t] = t === "innerHTML" ? wi(n) : n);
 		return;
 	}
 	let a = e.tagName;
@@ -2324,29 +2328,29 @@ function Wi(e, t, n, r, i) {
 	} catch {}
 	o && e.removeAttribute(i || t);
 }
-function Gi(e, t, n, r) {
+function Ki(e, t, n, r) {
 	e.addEventListener(t, n, r);
 }
-function Ki(e, t, n, r) {
+function qi(e, t, n, r) {
 	e.removeEventListener(t, n, r);
 }
-var qi = /* @__PURE__ */ Symbol("_vei");
-function Ji(e, t, n, r, i = null) {
-	let a = e[qi] || (e[qi] = {}), o = a[t];
+var Ji = /* @__PURE__ */ Symbol("_vei");
+function Yi(e, t, n, r, i = null) {
+	let a = e[Ji] || (e[Ji] = {}), o = a[t];
 	if (r && o) o.value = r;
 	else {
-		let [n, s] = Zi(t);
-		r ? Gi(e, n, a[t] = ta(r, i), s) : o && (Ki(e, n, o, s), a[t] = void 0);
+		let [n, s] = Qi(t);
+		r ? Ki(e, n, a[t] = na(r, i), s) : o && (qi(e, n, o, s), a[t] = void 0);
 	}
 }
-var Yi = /(Once|Passive|Capture)$/, Xi = /^on:?(?:Once|Passive|Capture)$/;
-function Zi(e) {
+var Xi = /(Once|Passive|Capture)$/, Zi = /^on:?(?:Once|Passive|Capture)$/;
+function Qi(e) {
 	let t, n;
-	for (; (n = e.match(Yi)) && !Xi.test(e);) t ||= {}, e = e.slice(0, e.length - n[1].length), t[n[1].toLowerCase()] = !0;
+	for (; (n = e.match(Xi)) && !Zi.test(e);) t ||= {}, e = e.slice(0, e.length - n[1].length), t[n[1].toLowerCase()] = !0;
 	return [e[2] === ":" ? e.slice(3) : D(e.slice(2)), t];
 }
-var Qi = 0, $i = /* @__PURE__ */ Promise.resolve(), ea = () => Qi ||= ($i.then(() => Qi = 0), Date.now());
-function ta(e, t) {
+var $i = 0, ea = /* @__PURE__ */ Promise.resolve(), ta = () => $i ||= (ea.then(() => $i = 0), Date.now());
+function na(e, t) {
 	let n = (e) => {
 		if (!e._vts) e._vts = Date.now();
 		else if (e._vts <= n.attached) return;
@@ -2363,68 +2367,68 @@ function ta(e, t) {
 			}
 		} else Kt(r, t, 5, [e]);
 	};
-	return n.value = e, n.attached = ea(), n;
+	return n.value = e, n.attached = ta(), n;
 }
-var na = (e) => e.charCodeAt(0) === 111 && e.charCodeAt(1) === 110 && e.charCodeAt(2) > 96 && e.charCodeAt(2) < 123, ra = (e, t, n, r, i, s) => {
+var ra = (e) => e.charCodeAt(0) === 111 && e.charCodeAt(1) === 110 && e.charCodeAt(2) > 96 && e.charCodeAt(2) < 123, ia = (e, t, n, r, i, s) => {
 	let c = i === "svg";
-	t === "class" ? Ai(e, r, c) : t === "style" ? Fi(e, n, r) : a(t) ? o(t) || Ji(e, t, n, r, s) : (t[0] === "." ? (t = t.slice(1), 1) : t[0] === "^" ? (t = t.slice(1), 0) : ia(e, t, r, c)) ? (Wi(e, t, r), !e.tagName.includes("-") && (t === "value" || t === "checked" || t === "selected") && Ui(e, t, r, c, s, t !== "value")) : e._isVueCE && (aa(e, t) || e._def.__asyncLoader && (/[A-Z]/.test(t) || !g(r))) ? Wi(e, E(t), r, s, t) : (t === "true-value" ? e._trueValue = r : t === "false-value" && (e._falseValue = r), Ui(e, t, r, c));
+	t === "class" ? ji(e, r, c) : t === "style" ? Ii(e, n, r) : a(t) ? o(t) || Yi(e, t, n, r, s) : (t[0] === "." ? (t = t.slice(1), 1) : t[0] === "^" ? (t = t.slice(1), 0) : aa(e, t, r, c)) ? (Gi(e, t, r), !e.tagName.includes("-") && (t === "value" || t === "checked" || t === "selected") && Wi(e, t, r, c, s, t !== "value")) : e._isVueCE && (oa(e, t) || e._def.__asyncLoader && (/[A-Z]/.test(t) || !g(r))) ? Gi(e, E(t), r, s, t) : (t === "true-value" ? e._trueValue = r : t === "false-value" && (e._falseValue = r), Wi(e, t, r, c));
 };
-function ia(e, t, n, r) {
-	if (r) return !!(t === "innerHTML" || t === "textContent" || t in e && na(t) && h(n));
+function aa(e, t, n, r) {
+	if (r) return !!(t === "innerHTML" || t === "textContent" || t in e && ra(t) && h(n));
 	if (t === "spellcheck" || t === "draggable" || t === "translate" || t === "autocorrect" || t === "sandbox" && e.tagName === "IFRAME" || t === "form" || t === "list" && e.tagName === "INPUT" || t === "type" && e.tagName === "TEXTAREA") return !1;
 	if (t === "width" || t === "height") {
 		let t = e.tagName;
 		if (t === "IMG" || t === "VIDEO" || t === "CANVAS" || t === "SOURCE") return !1;
 	}
-	return na(t) && g(n) ? !1 : t in e;
+	return ra(t) && g(n) ? !1 : t in e;
 }
-function aa(e, t) {
+function oa(e, t) {
 	let n = e._def.props;
 	if (!n) return !1;
 	let r = E(t);
 	return Array.isArray(n) ? n.some((e) => E(e) === r) : Object.keys(n).some((e) => E(e) === r);
 }
-var oa = (e) => {
+var sa = (e) => {
 	let t = e.props["onUpdate:modelValue"] || !1;
 	return d(t) ? (e) => j(t, e) : t;
 };
-function sa(e) {
+function ca(e) {
 	e.target.composing = !0;
 }
-function ca(e) {
+function la(e) {
 	let t = e.target;
 	t.composing && (t.composing = !1, t.dispatchEvent(new Event("input")));
 }
-var la = /* @__PURE__ */ Symbol("_assign"), ua = /* @__PURE__ */ Symbol("_initialValue");
-function da(e, t, n) {
+var ua = /* @__PURE__ */ Symbol("_assign"), da = /* @__PURE__ */ Symbol("_initialValue");
+function fa(e, t, n) {
 	return t && (e = e.trim()), n && (e = N(e)), e;
 }
 var $ = {
 	created(e, { modifiers: { lazy: t, trim: n, number: r } }, i) {
-		e.parentNode && (e.type === "text" ? e[ua] = e.defaultValue.replace(/[\r\n]/g, "") : e.type === "textarea" && (e[ua] = e.defaultValue.replace(/\r\n?/g, "\n"))), e[la] = oa(i);
+		e.parentNode && (e.type === "text" ? e[da] = e.defaultValue.replace(/[\r\n]/g, "") : e.type === "textarea" && (e[da] = e.defaultValue.replace(/\r\n?/g, "\n"))), e[ua] = sa(i);
 		let a = r || i.props && i.props.type === "number";
-		Gi(e, t ? "change" : "input", (t) => {
-			t.target.composing || e[la](da(e.value, n, a));
-		}), (n || a) && Gi(e, "change", () => {
-			e.value = da(e.value, n, a);
-		}), t || (Gi(e, "compositionstart", sa), Gi(e, "compositionend", ca), Gi(e, "change", ca));
+		Ki(e, t ? "change" : "input", (t) => {
+			t.target.composing || e[ua](fa(e.value, n, a));
+		}), (n || a) && Ki(e, "change", () => {
+			e.value = fa(e.value, n, a);
+		}), t || (Ki(e, "compositionstart", ca), Ki(e, "compositionend", la), Ki(e, "change", la));
 	},
 	mounted(e, { value: t, modifiers: { trim: n, number: r } }) {
-		let i = t ?? "", a = e[ua];
-		delete e[ua], a !== void 0 && (e.type === "text" || e.type === "textarea") && e.value !== a ? e[la](da(e.value, n, r)) : e.value = i;
+		let i = t ?? "", a = e[da];
+		delete e[da], a !== void 0 && (e.type === "text" || e.type === "textarea") && e.value !== a ? e[ua](fa(e.value, n, r)) : e.value = i;
 	},
 	beforeUpdate(e, { value: t, oldValue: n, modifiers: { lazy: r, trim: i, number: a } }, o) {
-		if (e[la] = oa(o), e.composing) return;
+		if (e[ua] = sa(o), e.composing) return;
 		let s = (a || e.type === "number") && !/^0\d/.test(e.value) ? N(e.value) : e.value, c = t ?? "";
 		if (s === c) return;
 		let l = e.getRootNode();
 		(l instanceof Document || l instanceof ShadowRoot) && l.activeElement === e && e.type !== "range" && (r && t === n || i && e.value.trim() === c) || (e.value = c);
 	}
-}, fa = {
+}, pa = {
 	deep: !0,
 	created(e, t, n) {
-		e[la] = oa(n), Gi(e, "change", () => {
-			let t = e._modelValue, n = _a(e), r = e.checked, i = e[la];
+		e[ua] = sa(n), Ki(e, "change", () => {
+			let t = e._modelValue, n = va(e), r = e.checked, i = e[ua];
 			if (d(t)) {
 				let e = me(t, n), a = e !== -1;
 				if (r && !a) i(t.concat(n));
@@ -2435,51 +2439,51 @@ var $ = {
 			} else if (p(t)) {
 				let e = new Set(t);
 				r ? e.add(n) : e.delete(n), i(e);
-			} else i(va(e, r));
+			} else i(ya(e, r));
 		});
 	},
-	mounted: pa,
+	mounted: ma,
 	beforeUpdate(e, t, n) {
-		e[la] = oa(n), pa(e, t, n);
+		e[ua] = sa(n), ma(e, t, n);
 	}
 };
-function pa(e, { value: t, oldValue: n }, r) {
+function ma(e, { value: t, oldValue: n }, r) {
 	e._modelValue = t;
 	let i;
 	if (d(t)) i = me(t, r.props.value) > -1;
 	else if (p(t)) i = t.has(r.props.value);
 	else {
 		if (t === n) return;
-		i = pe(t, va(e, !0));
+		i = pe(t, ya(e, !0));
 	}
 	e.checked !== i && (e.checked = i);
 }
-var ma = {
+var ha = {
 	deep: !0,
 	created(e, { value: t, modifiers: { number: n } }, r) {
-		e._modelValue = t, Gi(e, "change", () => {
-			let t = Array.prototype.filter.call(e.options, (e) => e.selected).map((e) => n ? N(_a(e)) : _a(e)), r = e.multiple, i = r ? p(e._modelValue) ? new Set(t) : t : t[0], a = e._pendingValue = [r, r ? d(i) ? t.slice() : t : i];
+		e._modelValue = t, Ki(e, "change", () => {
+			let t = Array.prototype.filter.call(e.options, (e) => e.selected).map((e) => n ? N(va(e)) : va(e)), r = e.multiple, i = r ? p(e._modelValue) ? new Set(t) : t : t[0], a = e._pendingValue = [r, r ? d(i) ? t.slice() : t : i];
 			try {
-				e[la](i);
+				e[ua](i);
 			} finally {
 				nn(() => {
 					e._pendingValue === a && (e._pendingValue = void 0);
 				});
 			}
-		}), e[la] = oa(r);
+		}), e[ua] = sa(r);
 	},
 	mounted(e, { value: t }) {
-		ga(e, t);
+		_a(e, t);
 	},
 	beforeUpdate(e, { value: t }, n) {
-		e._modelValue = t, e[la] = oa(n);
+		e._modelValue = t, e[ua] = sa(n);
 	},
 	updated(e, { value: t }) {
 		let n = e._pendingValue;
-		e._pendingValue = void 0, (!n || n[0] !== e.multiple || !ha(t, n[1], n[0])) && ga(e, t);
+		e._pendingValue = void 0, (!n || n[0] !== e.multiple || !ga(t, n[1], n[0])) && _a(e, t);
 	}
 };
-function ha(e, t, n) {
+function ga(e, t, n) {
 	if (!n || d(e)) return pe(e, t);
 	if (p(e)) {
 		if (e.size !== t.length) return !1;
@@ -2488,17 +2492,17 @@ function ha(e, t, n) {
 	}
 	return !1;
 }
-function ga(e, t) {
+function _a(e, t) {
 	let n = e.multiple, r = d(t);
 	if (!n || r || p(t)) {
 		for (let i = 0, a = e.options.length; i < a; i++) {
-			let a = e.options[i], o = _a(a);
+			let a = e.options[i], o = va(a);
 			if (n) {
 				if (r) {
 					let e = typeof o;
 					a.selected = e === "string" || e === "number" ? t.some((e) => String(e) === String(o)) : me(t, o) > -1;
 				} else a.selected = t.has(o);
-			} else if (pe(_a(a), t)) {
+			} else if (pe(va(a), t)) {
 				e.selectedIndex !== i && (e.selectedIndex = i);
 				return;
 			}
@@ -2506,19 +2510,19 @@ function ga(e, t) {
 		!n && e.selectedIndex !== -1 && (e.selectedIndex = -1);
 	}
 }
-function _a(e) {
+function va(e) {
 	return "_value" in e ? e._value : e.value;
 }
-function va(e, t) {
+function ya(e, t) {
 	let n = t ? "_trueValue" : "_falseValue";
 	return n in e ? e[n] : t;
 }
-var ya = [
+var ba = [
 	"ctrl",
 	"shift",
 	"alt",
 	"meta"
-], ba = {
+], xa = {
 	stop: (e) => e.stopPropagation(),
 	prevent: (e) => e.preventDefault(),
 	self: (e) => e.target !== e.currentTarget,
@@ -2529,311 +2533,325 @@ var ya = [
 	left: (e) => "button" in e && e.button !== 0,
 	middle: (e) => "button" in e && e.button !== 1,
 	right: (e) => "button" in e && e.button !== 2,
-	exact: (e, t) => ya.some((n) => e[`${n}Key`] && !t.includes(n))
-}, xa = (e, t) => {
+	exact: (e, t) => ba.some((n) => e[`${n}Key`] && !t.includes(n))
+}, Sa = (e, t) => {
 	if (!e) return e;
 	let n = e._withMods ||= {}, r = t.join(".");
 	return n[r] || (n[r] = ((n, ...r) => {
 		for (let e = 0; e < t.length; e++) {
-			let r = ba[t[e]];
+			let r = xa[t[e]];
 			if (r && r(n, t)) return;
 		}
 		return e(n, ...r);
 	}));
-}, Sa = /* @__PURE__ */ s({ patchProp: ra }, Oi), Ca;
-function wa() {
-	return Ca ||= yr(Sa);
+}, Ca = /* @__PURE__ */ s({ patchProp: ia }, ki), wa;
+function Ta() {
+	return wa ||= yr(Ca);
 }
-var Ta = ((...e) => {
-	let t = wa().createApp(...e), { mount: n } = t;
+var Ea = ((...e) => {
+	let t = Ta().createApp(...e), { mount: n } = t;
 	return t.mount = (e) => {
-		let r = Da(e);
+		let r = Oa(e);
 		if (!r) return;
 		let i = t._component;
 		!h(i) && !i.render && !i.template && (i.template = r.innerHTML), r.nodeType === 1 && (r.textContent = "");
-		let a = n(r, !1, Ea(r));
+		let a = n(r, !1, Da(r));
 		return r instanceof Element && (r.removeAttribute("v-cloak"), r.setAttribute("data-v-app", "")), a;
 	}, t;
 });
-function Ea(e) {
+function Da(e) {
 	if (e instanceof SVGElement) return "svg";
 	if (typeof MathMLElement == "function" && e instanceof MathMLElement) return "mathml";
 }
-function Da(e) {
+function Oa(e) {
 	return g(e) ? document.querySelector(e) : e;
 }
 //#endregion
-//#region \0plugin-vue:export-helper
-var Oa = (e, t) => {
-	let n = e.__vccOpts || e;
-	for (let [e, r] of t) n[e] = r;
-	return n;
-}, ka = {};
-function Aa(e, t) {
-	return Y(), X(J, null, [t[0] ||= Z("main", {
-		id: "setup-view",
-		class: "setup-shell",
-		hidden: ""
-	}, [Z("section", {
-		class: "setup-aside",
-		"aria-labelledby": "setup-title"
-	}, [
-		Z("div", { class: "brand-lockup" }, [Z("span", {
-			class: "brand-mark",
-			"aria-hidden": "true"
-		}, "GFS"), Z("span", {
-			class: "brand-name",
-			"data-i18n": "brand.name"
-		}, "文件中转台")]),
-		Z("div", { class: "setup-statement" }, [
-			Z("p", {
-				class: "eyebrow",
-				"data-i18n": "setup.eyebrow"
-			}, "一次性初始化"),
-			Z("h1", { id: "setup-title" }, [
-				Z("span", { "data-i18n": "setup.titleLine1" }, "创建首个"),
-				Z("br"),
-				Z("span", { "data-i18n": "setup.titleLine2" }, "管理空间")
-			]),
-			Z("p", { "data-i18n": "setup.description" }, "创建初始管理员账户。数据库、监听器、TLS、代理和密钥设置仍由运维人员控制。")
-		]),
-		Z("ol", {
-			class: "setup-steps",
-			"aria-label": "初始化进度",
-			"data-i18n-aria-label": "setup.progressLabel"
-		}, [Z("li", { class: "active" }, [
-			Z("span", null, "01"),
-			Yr(),
-			Z("span", { "data-i18n": "setup.progressAdmin" }, "管理员")
-		]), Z("li", null, [
-			Z("span", null, "02"),
-			Yr(),
-			Z("span", { "data-i18n": "setup.progressLogin" }, "登录")
-		])])
-	]), Z("section", {
-		class: "setup-card",
-		"aria-labelledby": "setup-form-title"
-	}, [
-		Z("div", null, [
-			Z("p", {
-				class: "sequence",
-				"data-i18n": "setup.sequence"
-			}, "01 / 管理员"),
-			Z("h2", {
-				id: "setup-form-title",
-				"data-i18n": "setup.formTitle"
-			}, "初始化访问权限"),
-			Z("p", {
-				class: "muted",
-				"data-i18n": "setup.help"
-			}, "使用运行中进程直接提供的一次性初始化令牌。")
-		]),
-		Z("form", {
-			id: "setup-form",
-			class: "stacked-form"
-		}, [
-			Z("label", {
-				for: "setup-username",
-				"data-i18n": "setup.username"
-			}, "管理员用户名"),
-			Z("input", {
-				id: "setup-username",
-				type: "text",
-				autocomplete: "username",
-				autocapitalize: "none",
-				spellcheck: "false",
-				required: ""
-			}),
-			Z("label", {
-				for: "setup-password",
-				"data-i18n": "common.password"
-			}, "密码"),
-			Z("input", {
-				id: "setup-password",
-				type: "password",
-				autocomplete: "new-password",
-				required: ""
-			}),
-			Z("label", {
-				for: "setup-password-confirm",
-				"data-i18n": "setup.confirmPassword"
-			}, "确认密码"),
-			Z("input", {
-				id: "setup-password-confirm",
-				type: "password",
-				autocomplete: "new-password",
-				required: ""
-			}),
-			Z("label", {
-				for: "setup-token",
-				"data-i18n": "setup.token"
-			}, "初始化令牌"),
-			Z("input", {
-				id: "setup-token",
-				type: "password",
-				autocomplete: "off",
-				autocapitalize: "none",
-				spellcheck: "false",
-				inputmode: "text",
-				required: ""
-			}),
-			Z("p", {
-				class: "field-hint",
-				"data-i18n": "setup.tokenHint"
-			}, "43 个字符，使用规范的无填充 base64url 格式。"),
+//#region src/AuthShell.vue?vue&type=script&setup=true&lang.ts
+var ka = {
+	id: "setup-view",
+	class: "setup-shell",
+	hidden: ""
+}, Aa = {
+	class: "setup-card",
+	"aria-labelledby": "setup-form-title"
+}, ja = ["disabled"], Ma = ["hidden", "disabled"], Na = {
+	id: "login-view",
+	class: "login-shell",
+	hidden: ""
+}, Pa = {
+	class: "login-card",
+	"aria-labelledby": "sign-in-title"
+}, Fa = ["disabled"], Ia = /* @__PURE__ */ Cn({
+	__name: "AuthShell",
+	setup(e) {
+		let t = /* @__PURE__ */ G(!1), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G(!1), a = /* @__PURE__ */ G(null), o = /* @__PURE__ */ G(null), s = /* @__PURE__ */ G(null), c = /* @__PURE__ */ G(null), l = /* @__PURE__ */ G(null), u = /* @__PURE__ */ G(null), d = /* @__PURE__ */ G(null), f = /* @__PURE__ */ G(null);
+		function p() {
+			for (let e of [
+				s,
+				c,
+				l,
+				u
+			]) e.value && (e.value.value = "");
+		}
+		async function m() {
+			if (!r.value) {
+				r.value = !0;
+				try {
+					let e = await window.gfsAuthAPI.setupStatus();
+					e?.installed === !0 && typeof e.setup_available == "boolean" ? (p(), window.gfsAuthAPI.showLogin("setup.complete", "success")) : window.gfsAuthAPI.status("setup", "setup.uncertain", "error");
+				} catch {
+					window.gfsAuthAPI.status("setup", "setup.uncertain", "error");
+				} finally {
+					r.value = !1;
+				}
+			}
+		}
+		async function h() {
+			if (!(t.value || n.value)) {
+				if (c.value.value !== l.value.value) {
+					window.gfsAuthAPI.status("setup", "setup.passwordMismatch", "error"), l.value?.focus();
+					return;
+				}
+				if (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(u.value.value)) {
+					window.gfsAuthAPI.status("setup", "setup.invalidToken", "error"), u.value?.focus();
+					return;
+				}
+				t.value = !0, await nn(), a.value && (a.value.textContent = window.gfsAuthAPI.translate("setup.creatingButton")), window.gfsAuthAPI.status("setup", "setup.initializing");
+				try {
+					await window.gfsAuthAPI.bootstrap(s.value.value, c.value.value, u.value.value), p(), window.gfsAuthAPI.showLogin("setup.complete", "success");
+				} catch (e) {
+					window.gfsAuthAPI.conflict(e) ? (p(), window.gfsAuthAPI.showLogin("setup.alreadyComplete", "error")) : (window.gfsAuthAPI.error("setup", e), window.gfsAuthAPI.uncertain(e) && (n.value = !0, window.gfsAuthAPI.status("setup", "setup.uncertain", "error"), await nn(), await m()));
+				} finally {
+					for (let e of [
+						c,
+						l,
+						u
+					]) e.value && (e.value.value = "");
+					t.value = !1, await nn(), a.value && (a.value.textContent = window.gfsAuthAPI.translate("setup.createButton"));
+				}
+			}
+		}
+		async function g() {
+			if (!i.value) {
+				i.value = !0, await nn(), o.value && (o.value.textContent = window.gfsAuthAPI.translate("login.signingInButton")), window.gfsAuthAPI.status("login", "login.starting");
+				try {
+					await window.gfsAuthAPI.login(d.value.value, f.value.value);
+				} catch (e) {
+					window.gfsAuthAPI.error("login", e);
+				} finally {
+					f.value && (f.value.value = ""), i.value = !1, await nn(), o.value && (o.value.textContent = window.gfsAuthAPI.translate("login.button"));
+				}
+			}
+		}
+		return (e, p) => (Y(), X(J, null, [Z("main", ka, [p[7] ||= Xr("<section class=\"setup-aside\" aria-labelledby=\"setup-title\"><div class=\"brand-lockup\"><span class=\"brand-mark\" aria-hidden=\"true\">GFS</span><span class=\"brand-name\" data-i18n=\"brand.name\">文件中转台</span></div><div class=\"setup-statement\"><p class=\"eyebrow\" data-i18n=\"setup.eyebrow\">一次性初始化</p><h1 id=\"setup-title\"><span data-i18n=\"setup.titleLine1\">创建首个</span><br><span data-i18n=\"setup.titleLine2\">管理空间</span></h1><p data-i18n=\"setup.description\">创建初始管理员账户。数据库、监听器、TLS、代理和密钥设置仍由运维人员控制。</p></div><ol class=\"setup-steps\" aria-label=\"初始化进度\" data-i18n-aria-label=\"setup.progressLabel\"><li class=\"active\"><span>01</span> <span data-i18n=\"setup.progressAdmin\">管理员</span></li><li><span>02</span> <span data-i18n=\"setup.progressLogin\">登录</span></li></ol></section>", 1), Z("section", Aa, [
+			p[5] ||= Z("div", null, [
+				Z("p", {
+					class: "sequence",
+					"data-i18n": "setup.sequence"
+				}, "01 / 管理员"),
+				Z("h2", {
+					id: "setup-form-title",
+					"data-i18n": "setup.formTitle"
+				}, "初始化访问权限"),
+				Z("p", {
+					class: "muted",
+					"data-i18n": "setup.help"
+				}, "使用运行中进程直接提供的一次性初始化令牌。")
+			], -1),
+			Z("form", {
+				id: "setup-form",
+				class: "stacked-form",
+				onSubmit: Sa(h, ["prevent"])
+			}, [
+				p[0] ||= Z("label", {
+					for: "setup-username",
+					"data-i18n": "setup.username"
+				}, "管理员用户名", -1),
+				Z("input", {
+					id: "setup-username",
+					ref_key: "setupUsername",
+					ref: s,
+					type: "text",
+					autocomplete: "username",
+					autocapitalize: "none",
+					spellcheck: "false",
+					required: ""
+				}, null, 512),
+				p[1] ||= Z("label", {
+					for: "setup-password",
+					"data-i18n": "common.password"
+				}, "密码", -1),
+				Z("input", {
+					id: "setup-password",
+					ref_key: "setupPassword",
+					ref: c,
+					type: "password",
+					autocomplete: "new-password",
+					required: ""
+				}, null, 512),
+				p[2] ||= Z("label", {
+					for: "setup-password-confirm",
+					"data-i18n": "setup.confirmPassword"
+				}, "确认密码", -1),
+				Z("input", {
+					id: "setup-password-confirm",
+					ref_key: "setupConfirm",
+					ref: l,
+					type: "password",
+					autocomplete: "new-password",
+					required: ""
+				}, null, 512),
+				p[3] ||= Z("label", {
+					for: "setup-token",
+					"data-i18n": "setup.token"
+				}, "初始化令牌", -1),
+				Z("input", {
+					id: "setup-token",
+					ref_key: "setupToken",
+					ref: u,
+					type: "password",
+					autocomplete: "off",
+					autocapitalize: "none",
+					spellcheck: "false",
+					inputmode: "text",
+					required: ""
+				}, null, 512),
+				p[4] ||= Z("p", {
+					class: "field-hint",
+					"data-i18n": "setup.tokenHint"
+				}, "43 个字符，使用规范的无填充 base64url 格式。", -1),
+				Z("button", {
+					id: "setup-button",
+					ref_key: "setupButton",
+					ref: a,
+					class: "button button-primary button-wide",
+					type: "submit",
+					disabled: t.value || n.value,
+					"data-i18n": "setup.createButton"
+				}, "创建管理员", 8, ja)
+			], 32),
+			p[6] ||= Z("p", {
+				id: "setup-status",
+				class: "status-line",
+				role: "status",
+				"aria-live": "polite"
+			}, null, -1),
 			Z("button", {
-				id: "setup-button",
-				class: "button button-primary button-wide",
-				type: "submit",
-				"data-i18n": "setup.createButton"
-			}, "创建管理员")
-		]),
-		Z("p", {
-			id: "setup-status",
-			class: "status-line",
-			role: "status",
-			"aria-live": "polite"
-		}),
-		Z("button", {
-			id: "setup-recheck",
-			class: "button button-secondary",
-			type: "button",
-			hidden: "",
-			"data-i18n": "setup.recheck"
-		}, "复查安装状态")
-	])], -1), t[1] ||= Z("main", {
-		id: "login-view",
-		class: "login-shell",
-		hidden: ""
-	}, [Z("section", {
-		class: "login-intro",
-		"aria-labelledby": "login-title"
-	}, [
-		Z("div", { class: "brand-lockup" }, [Z("span", {
-			class: "brand-mark",
-			"aria-hidden": "true"
-		}, "GFS"), Z("span", {
-			class: "brand-name",
-			"data-i18n": "brand.name"
-		}, "文件中转台")]),
-		Z("div", { class: "login-statement" }, [
-			Z("p", {
-				class: "eyebrow",
-				"data-i18n": "login.eyebrow"
-			}, "私有文件交换"),
-			Z("h1", { id: "login-title" }, [
-				Z("span", { "data-i18n": "login.titleLine1" }, "文件流转"),
-				Z("br"),
-				Z("span", { "data-i18n": "login.titleLine2" }, "控制始终在手")
-			]),
-			Z("p", { "data-i18n": "login.description" }, "上传任意格式的文件，管理全部资源，并按需创建或撤销分享链接。")
-		]),
-		Z("p", { class: "system-note" }, [
-			Z("span", { "aria-hidden": "true" }),
-			Yr(),
-			Z("span", { "data-i18n": "login.sessionNote" }, "同源浏览器会话")
-		])
-	]), Z("section", {
-		class: "login-card",
-		"aria-labelledby": "sign-in-title"
-	}, [
-		Z("div", null, [
-			Z("p", {
-				class: "sequence",
-				"data-i18n": "login.sequence"
-			}, "01 / 身份验证"),
-			Z("h2", {
-				id: "sign-in-title",
-				"data-i18n": "login.formTitle"
-			}, "进入文件中转台"),
-			Z("p", {
-				class: "muted",
-				"data-i18n": "login.help"
-			}, "使用账户凭据继续。")
-		]),
-		Z("form", {
-			id: "login-form",
-			class: "stacked-form"
-		}, [
-			Z("label", {
-				for: "username",
-				"data-i18n": "common.username"
-			}, "用户名"),
-			Z("input", {
-				id: "username",
-				name: "username",
-				type: "text",
-				autocomplete: "username",
-				autocapitalize: "none",
-				spellcheck: "false",
-				required: ""
-			}),
-			Z("label", {
-				for: "password",
-				"data-i18n": "common.password"
-			}, "密码"),
-			Z("input", {
-				id: "password",
-				name: "password",
-				type: "password",
-				autocomplete: "current-password",
-				required: ""
-			}),
-			Z("button", {
-				id: "login-button",
-				class: "button button-primary button-wide",
-				type: "submit",
-				"data-i18n": "login.button"
-			}, "登录")
-		]),
-		Z("p", {
-			id: "login-status",
-			class: "status-line",
-			role: "status",
-			"aria-live": "polite",
-			"data-i18n-runtime": "login.checking",
-			"data-i18n-values": "{}"
-		}, "正在检查会话...")
-	])], -1)], 64);
-}
-var ja = /*#__PURE__*/ Oa(ka, [["render", Aa]]);
+				id: "setup-recheck",
+				class: "button button-secondary",
+				type: "button",
+				hidden: !n.value,
+				disabled: r.value,
+				"data-i18n": "setup.recheck",
+				onClick: m
+			}, "复查安装状态", 8, Ma)
+		])]), Z("main", Na, [p[12] ||= Xr("<section class=\"login-intro\" aria-labelledby=\"login-title\"><div class=\"brand-lockup\"><span class=\"brand-mark\" aria-hidden=\"true\">GFS</span><span class=\"brand-name\" data-i18n=\"brand.name\">文件中转台</span></div><div class=\"login-statement\"><p class=\"eyebrow\" data-i18n=\"login.eyebrow\">私有文件交换</p><h1 id=\"login-title\"><span data-i18n=\"login.titleLine1\">文件流转</span><br><span data-i18n=\"login.titleLine2\">控制始终在手</span></h1><p data-i18n=\"login.description\">上传任意格式的文件，管理全部资源，并按需创建或撤销分享链接。</p></div><p class=\"system-note\"><span aria-hidden=\"true\"></span> <span data-i18n=\"login.sessionNote\">同源浏览器会话</span></p></section>", 1), Z("section", Pa, [
+			p[10] ||= Z("div", null, [
+				Z("p", {
+					class: "sequence",
+					"data-i18n": "login.sequence"
+				}, "01 / 身份验证"),
+				Z("h2", {
+					id: "sign-in-title",
+					"data-i18n": "login.formTitle"
+				}, "进入文件中转台"),
+				Z("p", {
+					class: "muted",
+					"data-i18n": "login.help"
+				}, "使用账户凭据继续。")
+			], -1),
+			Z("form", {
+				id: "login-form",
+				class: "stacked-form",
+				onSubmit: Sa(g, ["prevent"])
+			}, [
+				p[8] ||= Z("label", {
+					for: "username",
+					"data-i18n": "common.username"
+				}, "用户名", -1),
+				Z("input", {
+					id: "username",
+					ref_key: "username",
+					ref: d,
+					name: "username",
+					type: "text",
+					autocomplete: "username",
+					autocapitalize: "none",
+					spellcheck: "false",
+					required: ""
+				}, null, 512),
+				p[9] ||= Z("label", {
+					for: "password",
+					"data-i18n": "common.password"
+				}, "密码", -1),
+				Z("input", {
+					id: "password",
+					ref_key: "password",
+					ref: f,
+					name: "password",
+					type: "password",
+					autocomplete: "current-password",
+					required: ""
+				}, null, 512),
+				Z("button", {
+					id: "login-button",
+					ref_key: "loginButton",
+					ref: o,
+					class: "button button-primary button-wide",
+					type: "submit",
+					disabled: i.value,
+					"data-i18n": "login.button"
+				}, "登录", 8, Fa)
+			], 32),
+			p[11] ||= Z("p", {
+				id: "login-status",
+				class: "status-line",
+				role: "status",
+				"aria-live": "polite",
+				"data-i18n-runtime": "login.checking",
+				"data-i18n-values": "{}"
+			}, "正在检查会话...", -1)
+		])])], 64));
+	}
+});
 //#endregion
 //#region src/publications.ts
-function Ma(e) {
+function La(e) {
 	return typeof e == "object" && e && !Array.isArray(e) ? e : null;
 }
-function Na(e, t) {
+function Ra(e, t) {
 	let n = Object.keys(e).sort(), r = [...t].sort();
 	return n.length === r.length && n.every((e, t) => e === r[t]);
 }
-function Pa(e) {
+function za(e) {
 	return Number.isSafeInteger(e) && Number(e) > 0;
 }
-function Fa(e) {
+function Ba(e) {
 	return Number.isSafeInteger(e) && Number(e) >= 0;
 }
-function Ia(e) {
+function Va(e) {
 	if (typeof e != "string") return !1;
 	let t = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(e), n = new Date(e);
 	return !!t && !Number.isNaN(n.getTime()) && n.getUTCFullYear() === Number(t?.[1]) && n.getUTCMonth() + 1 === Number(t?.[2]) && n.getUTCDate() === Number(t?.[3]) && n.getUTCHours() === Number(t?.[4]) && n.getUTCMinutes() === Number(t?.[5]) && n.getUTCSeconds() === Number(t?.[6]);
 }
-function La(e, t) {
+function Ha(e, t) {
 	return typeof e == "string" && e.length > 0 && [...e].length <= t && e.trim() === e && !/\p{Cc}/u.test(e);
 }
-function Ra(e, t) {
+function Ua(e, t) {
 	return typeof e == "string" && [...e].length <= t && !/\p{Cc}/u.test(e);
 }
-function za(e) {
-	return Ra(e, 1024) && e.length > 0 && e.trim() === e && !/[\\/]/.test(e) && new TextEncoder().encode(e).length <= 1024;
+function Wa(e) {
+	return Ua(e, 1024) && e.length > 0 && e.trim() === e && !/[\\/]/.test(e) && new TextEncoder().encode(e).length <= 1024;
 }
-function Ba(e, t) {
+function Ga(e, t) {
 	let n = new TextEncoder().encode(e), r = new TextEncoder().encode(t);
 	for (let e = 0; e < Math.min(n.length, r.length); e++) if (n[e] !== r[e]) return n[e] - r[e];
 	return n.length - r.length;
 }
-function Va(e) {
-	let t = Ma(e), n = t?.tags;
-	return !!(t && Na(t, [
+function Ka(e) {
+	let t = La(e), n = t?.tags;
+	return !!(t && Ra(t, [
 		"public_id",
 		"name",
 		"title",
@@ -2847,35 +2865,35 @@ function Va(e) {
 		"published_at",
 		"detail_path",
 		"raw_path"
-	]) && typeof t.public_id == "string" && /^[A-Za-z0-9_-]{43}$/.test(t.public_id) && za(t.name) && Ra(t.title, 255) && Ra(t.description, 4096) && Array.isArray(n) && n.length <= 100 && n.every((e, t) => La(e, 255) && (t === 0 || Ba(String(n[t - 1]), e) < 0)) && (t.type === "file" || t.type === "text" || t.type === "image") && La(t.publisher, 191) && Fa(t.size_bytes) && Fa(t.view_count) && Fa(t.download_count) && Ia(t.published_at) && t.detail_path === `/r/${t.public_id}` && typeof t.raw_path == "string" && RegExp(`^/u/${t.public_id}/[^/?#]+$`).test(t.raw_path));
+	]) && typeof t.public_id == "string" && /^[A-Za-z0-9_-]{43}$/.test(t.public_id) && Wa(t.name) && Ua(t.title, 255) && Ua(t.description, 4096) && Array.isArray(n) && n.length <= 100 && n.every((e, t) => Ha(e, 255) && (t === 0 || Ga(String(n[t - 1]), e) < 0)) && (t.type === "file" || t.type === "text" || t.type === "image") && Ha(t.publisher, 191) && Ba(t.size_bytes) && Ba(t.view_count) && Ba(t.download_count) && Va(t.published_at) && t.detail_path === `/r/${t.public_id}` && typeof t.raw_path == "string" && RegExp(`^/u/${t.public_id}/[^/?#]+$`).test(t.raw_path));
 }
-function Ha(e) {
-	if (!Va(e)) throw Error("invalid publication response");
+function qa(e) {
+	if (!Ka(e)) throw Error("invalid publication response");
 	return e;
 }
-function Ua(e) {
-	let t = Ma(e);
-	if (!t || !Na(t, ["publication"])) throw Error("invalid publication response");
-	return Ha(t.publication);
+function Ja(e) {
+	let t = La(e);
+	if (!t || !Ra(t, ["publication"])) throw Error("invalid publication response");
+	return qa(t.publication);
 }
-function Wa(e) {
-	let t = Ma(e);
-	if (!t || !Na(t, [
+function Ya(e) {
+	let t = La(e);
+	if (!t || !Ra(t, [
 		"publications",
 		"has_more",
 		"next_cursor"
-	]) || !Array.isArray(t.publications) || !t.publications.every(Va) || typeof t.has_more != "boolean" || !(t.next_cursor === null || typeof t.next_cursor == "string" && t.next_cursor.length > 0 && t.next_cursor.length <= 4096) || t.has_more !== (typeof t.next_cursor == "string")) throw Error("invalid publication page response");
+	]) || !Array.isArray(t.publications) || !t.publications.every(Ka) || typeof t.has_more != "boolean" || !(t.next_cursor === null || typeof t.next_cursor == "string" && t.next_cursor.length > 0 && t.next_cursor.length <= 4096) || t.has_more !== (typeof t.next_cursor == "string")) throw Error("invalid publication page response");
 	return t;
 }
-function Ga(e, t) {
-	let n = Ma(e);
-	if (!Pa(t) || !n || !Na(n, [
+function Xa(e, t) {
+	let n = La(e);
+	if (!za(t) || !n || !Ra(n, [
 		"resource_id",
 		"publication",
 		"active_block"
 	]) || n.resource_id !== t) throw Error("invalid publication management response");
-	let r = Ma(n.publication);
-	if (n.publication !== null && (!r || !Na(r, [
+	let r = La(n.publication);
+	if (n.publication !== null && (!r || !Ra(r, [
 		"id",
 		"public_id",
 		"state",
@@ -2883,13 +2901,13 @@ function Ga(e, t) {
 		"view_count",
 		"download_count",
 		"published_at"
-	]) || !Pa(r.id) || typeof r.public_id != "string" || !/^[A-Za-z0-9_-]{43}$/.test(r.public_id) || r.state !== "active" && r.state !== "unpublished" && r.state !== "hidden" || !La(r.publisher, 191) || !Fa(r.view_count) || !Fa(r.download_count) || !Ia(r.published_at))) throw Error("invalid publication management response");
-	let i = Ma(n.active_block);
-	if (n.active_block !== null && (!i || !Na(i, ["reason", "blocked_at"]) || !La(i.reason, 1024) || !Ia(i.blocked_at)) || r && i) throw Error("invalid publication management response");
+	]) || !za(r.id) || typeof r.public_id != "string" || !/^[A-Za-z0-9_-]{43}$/.test(r.public_id) || r.state !== "active" && r.state !== "unpublished" && r.state !== "hidden" || !Ha(r.publisher, 191) || !Ba(r.view_count) || !Ba(r.download_count) || !Va(r.published_at))) throw Error("invalid publication management response");
+	let i = La(n.active_block);
+	if (n.active_block !== null && (!i || !Ra(i, ["reason", "blocked_at"]) || !Ha(i.reason, 1024) || !Va(i.blocked_at)) || r && i) throw Error("invalid publication management response");
 	return n;
 }
-function Ka(e) {
-	for (let [t, n] of Object.entries(e)) if (!(t === "q" || t === "tag" || t === "publisher" ? La(n, t === "publisher" ? 191 : 255) && n.isWellFormed() : t === "type" ? [
+function Za(e) {
+	for (let [t, n] of Object.entries(e)) if (!(t === "q" || t === "tag" || t === "publisher" ? Ha(n, t === "publisher" ? 191 : 255) && n.isWellFormed() : t === "type" ? [
 		"file",
 		"text",
 		"image"
@@ -2902,22 +2920,22 @@ function Ka(e) {
 }
 //#endregion
 //#region src/stats.ts
-function qa(e) {
+function Qa(e) {
 	return Number.isSafeInteger(e) && Number(e) >= 0;
 }
-function Ja(e) {
+function $a(e) {
 	return typeof e == "object" && e && !Array.isArray(e) ? e : null;
 }
-function Ya(e, t) {
+function eo(e, t) {
 	let n = Object.keys(e).sort(), r = [...t].sort();
 	return n.length === r.length && n.every((e, t) => e === r[t]);
 }
-function Xa(e) {
+function to(e) {
 	if (typeof e != "string") return !1;
 	let t = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(e), n = new Date(e);
 	return !!t && !Number.isNaN(n.getTime()) && n.getUTCFullYear() === Number(t?.[1]) && n.getUTCMonth() + 1 === Number(t?.[2]) && n.getUTCDate() === Number(t?.[3]) && n.getUTCHours() === Number(t?.[4]) && n.getUTCMinutes() === Number(t?.[5]) && n.getUTCSeconds() === Number(t?.[6]);
 }
-function Za(e) {
+function no(e) {
 	let t = e, n = t?.storage, r = t?.monthly_egress, i = [
 		n?.committed_bytes,
 		n?.reserved_bytes,
@@ -2930,28 +2948,28 @@ function Za(e) {
 		r?.reserved_bytes,
 		r?.limit_bytes
 	];
-	if (!n || !r || !i.every(qa) || !a.every(qa) || !qa(t?.effective_download_bandwidth_bps) || typeof r.period_start_utc != "string" || typeof r.period_end_utc != "string") throw Error("invalid usage response");
+	if (!n || !r || !i.every(Qa) || !a.every(Qa) || !Qa(t?.effective_download_bandwidth_bps) || typeof r.period_start_utc != "string" || typeof r.period_end_utc != "string") throw Error("invalid usage response");
 	return t;
 }
-function Qa(e) {
-	let t = Ja(e), n = Ja(t?.storage), r = Ja(t?.monthly_egress);
-	if (!t || !Ya(t, ["storage", "monthly_egress"]) || !n || !Ya(n, [
+function ro(e) {
+	let t = $a(e), n = $a(t?.storage), r = $a(t?.monthly_egress);
+	if (!t || !eo(t, ["storage", "monthly_egress"]) || !n || !eo(n, [
 		"committed_bytes",
 		"reserved_bytes",
 		"committed_count",
 		"reserved_count"
-	]) || !Object.values(n).every(qa) || !r || !Ya(r, [
+	]) || !Object.values(n).every(Qa) || !r || !eo(r, [
 		"period_start_utc",
 		"period_end_utc",
 		"committed_bytes",
 		"reserved_bytes"
-	]) || !qa(r.committed_bytes) || !qa(r.reserved_bytes) || !Xa(r.period_start_utc) || !Xa(r.period_end_utc) || Date.parse(r.period_start_utc) >= Date.parse(r.period_end_utc)) throw Error("invalid admin stats response");
+	]) || !Qa(r.committed_bytes) || !Qa(r.reserved_bytes) || !to(r.period_start_utc) || !to(r.period_end_utc) || Date.parse(r.period_start_utc) >= Date.parse(r.period_end_utc)) throw Error("invalid admin stats response");
 	return t;
 }
-function $a(e, t, n) {
+function io(e, t, n) {
 	return n === 0 ? null : Math.min(100, Math.round((e + t) / n * 100));
 }
-function eo(e, t) {
+function ao(e, t) {
 	if (e < 1024) return `${e} B`;
 	let n = [
 		"KiB",
@@ -2966,10 +2984,10 @@ function eo(e, t) {
 }
 //#endregion
 //#region src/ImagePreview.vue?vue&type=script&setup=true&lang.ts
-var to = { class: "image-preview" }, no = {
+var oo = { class: "image-preview" }, so = {
 	key: 0,
 	role: "status"
-}, ro = ["src", "alt"], io = /* @__PURE__ */ Cn({
+}, co = ["src", "alt"], lo = /* @__PURE__ */ Cn({
 	__name: "ImagePreview",
 	props: {
 		src: {},
@@ -2978,7 +2996,7 @@ var to = { class: "image-preview" }, no = {
 	},
 	setup(e) {
 		let t = /* @__PURE__ */ G(!1);
-		return (n, r) => (Y(), X("div", to, [t.value ? (Y(), X("p", no, z(e.unavailable), 1)) : (Y(), X("img", {
+		return (n, r) => (Y(), X("div", oo, [t.value ? (Y(), X("p", so, z(e.unavailable), 1)) : (Y(), X("img", {
 			key: 1,
 			src: e.src,
 			alt: e.name,
@@ -2988,10 +3006,10 @@ var to = { class: "image-preview" }, no = {
 			decoding: "async",
 			referrerpolicy: "no-referrer",
 			onError: r[0] ||= (e) => t.value = !0
-		}, null, 40, ro))]));
+		}, null, 40, co))]));
 	}
-}), ao = function(e, t) {
-	let n = e, r = so[t], i = null, a = 0, o = null, s = [], c = {}, l = function(e, t) {
+}), uo = function(e, t) {
+	let n = e, r = po[t], i = null, a = 0, o = null, s = [], c = {}, l = function(e, t) {
 		a = n * 4 + 17, i = function(e) {
 			let t = Array(e);
 			for (let n = 0; n < e; n += 1) {
@@ -3006,7 +3024,7 @@ var to = { class: "image-preview" }, no = {
 		let e = 0, t = 0;
 		for (let n = 0; n < 8; n += 1) {
 			l(!0, n);
-			let r = lo.getLostPoint(c);
+			let r = ho.getLostPoint(c);
 			(n == 0 || e > r) && (e = r, t = n);
 		}
 		return t;
@@ -3014,13 +3032,13 @@ var to = { class: "image-preview" }, no = {
 		for (let e = 8; e < a - 8; e += 1) i[e][6] ?? (i[e][6] = e % 2 == 0);
 		for (let e = 8; e < a - 8; e += 1) i[6][e] ?? (i[6][e] = e % 2 == 0);
 	}, p = function() {
-		let e = lo.getPatternPosition(n);
+		let e = ho.getPatternPosition(n);
 		for (let t = 0; t < e.length; t += 1) for (let n = 0; n < e.length; n += 1) {
 			let r = e[t], a = e[n];
 			if (i[r][a] == null) for (let e = -2; e <= 2; e += 1) for (let t = -2; t <= 2; t += 1) e == -2 || e == 2 || t == -2 || t == 2 || e == 0 && t == 0 ? i[r + e][a + t] = !0 : i[r + e][a + t] = !1;
 		}
 	}, m = function(e) {
-		let t = lo.getBCHTypeNumber(n);
+		let t = ho.getBCHTypeNumber(n);
 		for (let n = 0; n < 18; n += 1) {
 			let r = !e && (t >> n & 1) == 1;
 			i[Math.floor(n / 3)][n % 3 + a - 8 - 3] = r;
@@ -3030,7 +3048,7 @@ var to = { class: "image-preview" }, no = {
 			i[n % 3 + a - 8 - 3][Math.floor(n / 3)] = r;
 		}
 	}, h = function(e, t) {
-		let n = r << 3 | t, o = lo.getBCHTypeInfo(n);
+		let n = r << 3 | t, o = ho.getBCHTypeInfo(n);
 		for (let t = 0; t < 15; t += 1) {
 			let n = !e && (o >> t & 1) == 1;
 			t < 6 ? i[t][8] = n : t < 8 ? i[t + 1][8] = n : i[a - 15 + t][8] = n;
@@ -3041,7 +3059,7 @@ var to = { class: "image-preview" }, no = {
 		}
 		i[a - 8][8] = !e;
 	}, g = function(e, t) {
-		let n = -1, r = a - 1, o = 7, s = 0, c = lo.getMaskFunction(t);
+		let n = -1, r = a - 1, o = 7, s = 0, c = ho.getMaskFunction(t);
 		for (let t = a - 1; t > 0; t -= 2) for (t == 6 && --t;;) {
 			for (let n = 0; n < 2; n += 1) if (i[r][t - n] == null) {
 				let a = !1;
@@ -3059,7 +3077,7 @@ var to = { class: "image-preview" }, no = {
 			r = Math.max(r, c), i = Math.max(i, l), a[s] = Array(c);
 			for (let t = 0; t < a[s].length; t += 1) a[s][t] = 255 & e.getBuffer()[t + n];
 			n += c;
-			let u = lo.getErrorCorrectPolynomial(l), d = fo(a[s], u.getLength() - 1).mod(u);
+			let u = ho.getErrorCorrectPolynomial(l), d = _o(a[s], u.getLength() - 1).mod(u);
 			o[s] = Array(u.getLength() - 1);
 			for (let e = 0; e < o[s].length; e += 1) {
 				let t = e + d.getLength() - o[s].length;
@@ -3073,10 +3091,10 @@ var to = { class: "image-preview" }, no = {
 		for (let e = 0; e < i; e += 1) for (let n = 0; n < t.length; n += 1) e < o[n].length && (c[l] = o[n][e], l += 1);
 		return c;
 	}, v = function(e, t, n) {
-		let r = po.getRSBlocks(e, t), i = mo();
+		let r = vo.getRSBlocks(e, t), i = yo();
 		for (let t = 0; t < n.length; t += 1) {
 			let r = n[t];
-			i.put(r.getMode(), 4), i.put(r.getLength(), lo.getLengthInBits(r.getMode(), e)), r.write(i);
+			i.put(r.getMode(), 4), i.put(r.getLength(), ho.getLengthInBits(r.getMode(), e)), r.write(i);
 		}
 		let a = 0;
 		for (let e = 0; e < r.length; e += 1) a += r[e].dataCount;
@@ -3090,16 +3108,16 @@ var to = { class: "image-preview" }, no = {
 		let n = null;
 		switch (t) {
 			case "Numeric":
-				n = ho(e);
+				n = bo(e);
 				break;
 			case "Alphanumeric":
-				n = go(e);
+				n = xo(e);
 				break;
 			case "Byte":
-				n = _o(e);
+				n = So(e);
 				break;
 			case "Kanji":
-				n = vo(e);
+				n = Co(e);
 				break;
 			default: throw "mode:" + t;
 		}
@@ -3113,10 +3131,10 @@ var to = { class: "image-preview" }, no = {
 		if (n < 1) {
 			let e = 1;
 			for (; e < 40; e++) {
-				let t = po.getRSBlocks(e, r), n = mo();
+				let t = vo.getRSBlocks(e, r), n = yo();
 				for (let t = 0; t < s.length; t++) {
 					let r = s[t];
-					n.put(r.getMode(), 4), n.put(r.getLength(), lo.getLengthInBits(r.getMode(), e)), r.write(n);
+					n.put(r.getMode(), 4), n.put(r.getLength(), ho.getLengthInBits(r.getMode(), e)), r.write(n);
 				}
 				let i = 0;
 				for (let e = 0; e < t.length; e++) i += t[e].dataCount;
@@ -3144,7 +3162,7 @@ var to = { class: "image-preview" }, no = {
 	}, c.createDataURL = function(e, t) {
 		e ||= 2, t = t === void 0 ? e * 4 : t;
 		let n = c.getModuleCount() * e + t * 2, r = t, i = n - t;
-		return Co(n, n, function(t, n) {
+		return Oo(n, n, function(t, n) {
 			if (r <= t && t < i && r <= n && n < i) {
 				let i = Math.floor((t - r) / e), a = Math.floor((n - r) / e);
 				return +!c.isDark(a, i);
@@ -3211,16 +3229,16 @@ var to = { class: "image-preview" }, no = {
 		for (let r = 0; r < n; r++) for (let i = 0; i < n; i++) e.fillStyle = c.isDark(r, i) ? "black" : "white", e.fillRect(i * t, r * t, t, t);
 	}, c;
 };
-ao.stringToBytes = function(e) {
+uo.stringToBytes = function(e) {
 	let t = [];
 	for (let n = 0; n < e.length; n += 1) {
 		let r = e.charCodeAt(n);
 		t.push(r & 255);
 	}
 	return t;
-}, ao.createStringToBytes = function(e, t) {
+}, uo.createStringToBytes = function(e, t) {
 	let n = function() {
-		let n = xo(e), r = function() {
+		let n = Eo(e), r = function() {
 			let e = n.read();
 			if (e == -1) throw "eof";
 			return e;
@@ -3247,17 +3265,17 @@ ao.stringToBytes = function(e) {
 		return t;
 	};
 };
-var oo = {
+var fo = {
 	MODE_NUMBER: 1,
 	MODE_ALPHA_NUM: 2,
 	MODE_8BIT_BYTE: 4,
 	MODE_KANJI: 8
-}, so = {
+}, po = {
 	L: 1,
 	M: 0,
 	Q: 3,
 	H: 2
-}, co = {
+}, mo = {
 	PATTERN000: 0,
 	PATTERN001: 1,
 	PATTERN010: 2,
@@ -3266,7 +3284,7 @@ var oo = {
 	PATTERN101: 5,
 	PATTERN110: 6,
 	PATTERN111: 7
-}, lo = function() {
+}, ho = function() {
 	let e = [
 		[],
 		[6, 18],
@@ -3527,56 +3545,56 @@ var oo = {
 		return e[t - 1];
 	}, r.getMaskFunction = function(e) {
 		switch (e) {
-			case co.PATTERN000: return function(e, t) {
+			case mo.PATTERN000: return function(e, t) {
 				return (e + t) % 2 == 0;
 			};
-			case co.PATTERN001: return function(e, t) {
+			case mo.PATTERN001: return function(e, t) {
 				return e % 2 == 0;
 			};
-			case co.PATTERN010: return function(e, t) {
+			case mo.PATTERN010: return function(e, t) {
 				return t % 3 == 0;
 			};
-			case co.PATTERN011: return function(e, t) {
+			case mo.PATTERN011: return function(e, t) {
 				return (e + t) % 3 == 0;
 			};
-			case co.PATTERN100: return function(e, t) {
+			case mo.PATTERN100: return function(e, t) {
 				return (Math.floor(e / 2) + Math.floor(t / 3)) % 2 == 0;
 			};
-			case co.PATTERN101: return function(e, t) {
+			case mo.PATTERN101: return function(e, t) {
 				return e * t % 2 + e * t % 3 == 0;
 			};
-			case co.PATTERN110: return function(e, t) {
+			case mo.PATTERN110: return function(e, t) {
 				return (e * t % 2 + e * t % 3) % 2 == 0;
 			};
-			case co.PATTERN111: return function(e, t) {
+			case mo.PATTERN111: return function(e, t) {
 				return (e * t % 3 + (e + t) % 2) % 2 == 0;
 			};
 			default: throw "bad maskPattern:" + e;
 		}
 	}, r.getErrorCorrectPolynomial = function(e) {
-		let t = fo([1], 0);
-		for (let n = 0; n < e; n += 1) t = t.multiply(fo([1, uo.gexp(n)], 0));
+		let t = _o([1], 0);
+		for (let n = 0; n < e; n += 1) t = t.multiply(_o([1, go.gexp(n)], 0));
 		return t;
 	}, r.getLengthInBits = function(e, t) {
 		if (1 <= t && t < 10) switch (e) {
-			case oo.MODE_NUMBER: return 10;
-			case oo.MODE_ALPHA_NUM: return 9;
-			case oo.MODE_8BIT_BYTE: return 8;
-			case oo.MODE_KANJI: return 8;
+			case fo.MODE_NUMBER: return 10;
+			case fo.MODE_ALPHA_NUM: return 9;
+			case fo.MODE_8BIT_BYTE: return 8;
+			case fo.MODE_KANJI: return 8;
 			default: throw "mode:" + e;
 		}
 		else if (t < 27) switch (e) {
-			case oo.MODE_NUMBER: return 12;
-			case oo.MODE_ALPHA_NUM: return 11;
-			case oo.MODE_8BIT_BYTE: return 16;
-			case oo.MODE_KANJI: return 10;
+			case fo.MODE_NUMBER: return 12;
+			case fo.MODE_ALPHA_NUM: return 11;
+			case fo.MODE_8BIT_BYTE: return 16;
+			case fo.MODE_KANJI: return 10;
 			default: throw "mode:" + e;
 		}
 		else if (t < 41) switch (e) {
-			case oo.MODE_NUMBER: return 14;
-			case oo.MODE_ALPHA_NUM: return 13;
-			case oo.MODE_8BIT_BYTE: return 16;
-			case oo.MODE_KANJI: return 12;
+			case fo.MODE_NUMBER: return 14;
+			case fo.MODE_ALPHA_NUM: return 13;
+			case fo.MODE_8BIT_BYTE: return 16;
+			case fo.MODE_KANJI: return 12;
 			default: throw "mode:" + e;
 		}
 		else throw "type:" + t;
@@ -3598,7 +3616,7 @@ var oo = {
 		let i = Math.abs(100 * r / t / t - 50) / 5;
 		return n += i * 10, n;
 	}, r;
-}(), uo = function() {
+}(), go = function() {
 	let e = Array(256), t = Array(256);
 	for (let t = 0; t < 8; t += 1) e[t] = 1 << t;
 	for (let t = 8; t < 256; t += 1) e[t] = e[t - 4] ^ e[t - 5] ^ e[t - 6] ^ e[t - 8];
@@ -3612,7 +3630,7 @@ var oo = {
 		for (; t >= 256;) t -= 255;
 		return e[t];
 	}, n;
-}(), fo = function(e, t) {
+}(), _o = function(e, t) {
 	if (e.length === void 0) throw e.length + "/" + t;
 	let n = function() {
 		let n = 0;
@@ -3627,16 +3645,16 @@ var oo = {
 		return n.length;
 	}, r.multiply = function(e) {
 		let t = Array(r.getLength() + e.getLength() - 1);
-		for (let n = 0; n < r.getLength(); n += 1) for (let i = 0; i < e.getLength(); i += 1) t[n + i] ^= uo.gexp(uo.glog(r.getAt(n)) + uo.glog(e.getAt(i)));
-		return fo(t, 0);
+		for (let n = 0; n < r.getLength(); n += 1) for (let i = 0; i < e.getLength(); i += 1) t[n + i] ^= go.gexp(go.glog(r.getAt(n)) + go.glog(e.getAt(i)));
+		return _o(t, 0);
 	}, r.mod = function(e) {
 		if (r.getLength() - e.getLength() < 0) return r;
-		let t = uo.glog(r.getAt(0)) - uo.glog(e.getAt(0)), n = Array(r.getLength());
+		let t = go.glog(r.getAt(0)) - go.glog(e.getAt(0)), n = Array(r.getLength());
 		for (let e = 0; e < r.getLength(); e += 1) n[e] = r.getAt(e);
-		for (let r = 0; r < e.getLength(); r += 1) n[r] ^= uo.gexp(uo.glog(e.getAt(r)) + t);
-		return fo(n, 0).mod(e);
+		for (let r = 0; r < e.getLength(); r += 1) n[r] ^= go.gexp(go.glog(e.getAt(r)) + t);
+		return _o(n, 0).mod(e);
 	}, r;
-}, po = function() {
+}, vo = function() {
 	let e = [
 		[
 			1,
@@ -4827,10 +4845,10 @@ var oo = {
 		return n.totalCount = e, n.dataCount = t, n;
 	}, n = {}, r = function(t, n) {
 		switch (n) {
-			case so.L: return e[(t - 1) * 4 + 0];
-			case so.M: return e[(t - 1) * 4 + 1];
-			case so.Q: return e[(t - 1) * 4 + 2];
-			case so.H: return e[(t - 1) * 4 + 3];
+			case po.L: return e[(t - 1) * 4 + 0];
+			case po.M: return e[(t - 1) * 4 + 1];
+			case po.Q: return e[(t - 1) * 4 + 2];
+			case po.H: return e[(t - 1) * 4 + 3];
 			default: return;
 		}
 	};
@@ -4844,7 +4862,7 @@ var oo = {
 		}
 		return o;
 	}, n;
-}(), mo = function() {
+}(), yo = function() {
 	let e = [], t = 0, n = {};
 	return n.getBuffer = function() {
 		return e;
@@ -4859,8 +4877,8 @@ var oo = {
 		let r = Math.floor(t / 8);
 		e.length <= r && e.push(0), n && (e[r] |= 128 >>> t % 8), t += 1;
 	}, n;
-}, ho = function(e) {
-	let t = oo.MODE_NUMBER, n = e, r = {};
+}, bo = function(e) {
+	let t = fo.MODE_NUMBER, n = e, r = {};
 	r.getMode = function() {
 		return t;
 	}, r.getLength = function(e) {
@@ -4879,8 +4897,8 @@ var oo = {
 		throw "illegal char :" + e;
 	};
 	return r;
-}, go = function(e) {
-	let t = oo.MODE_ALPHA_NUM, n = e, r = {};
+}, xo = function(e) {
+	let t = fo.MODE_ALPHA_NUM, n = e, r = {};
 	r.getMode = function() {
 		return t;
 	}, r.getLength = function(e) {
@@ -4907,8 +4925,8 @@ var oo = {
 		}
 	};
 	return r;
-}, _o = function(e) {
-	let t = oo.MODE_8BIT_BYTE, n = ao.stringToBytes(e), r = {};
+}, So = function(e) {
+	let t = fo.MODE_8BIT_BYTE, n = uo.stringToBytes(e), r = {};
 	return r.getMode = function() {
 		return t;
 	}, r.getLength = function(e) {
@@ -4916,8 +4934,8 @@ var oo = {
 	}, r.write = function(e) {
 		for (let t = 0; t < n.length; t += 1) e.put(n[t], 8);
 	}, r;
-}, vo = function(e) {
-	let t = oo.MODE_KANJI, n = ao.stringToBytes;
+}, Co = function(e) {
+	let t = fo.MODE_KANJI, n = uo.stringToBytes;
 	(function(e, t) {
 		let r = n(e);
 		if (r.length != 2 || (r[0] << 8 | r[1]) != t) throw "sjis not supported.";
@@ -4938,7 +4956,7 @@ var oo = {
 		}
 		if (n < t.length) throw "illegal char at " + (n + 1);
 	}, i;
-}, yo = function() {
+}, wo = function() {
 	let e = [], t = {};
 	return t.writeByte = function(t) {
 		e.push(t & 255);
@@ -4957,7 +4975,7 @@ var oo = {
 		for (let n = 0; n < e.length; n += 1) n > 0 && (t += ","), t += e[n];
 		return t += "]", t;
 	}, t;
-}, bo = function() {
+}, To = function() {
 	let e = 0, t = 0, n = 0, r = "", i = {}, a = function(e) {
 		r += String.fromCharCode(o(e & 63));
 	}, o = function(e) {
@@ -4979,7 +4997,7 @@ var oo = {
 	}, i.toString = function() {
 		return r;
 	}, i;
-}, xo = function(e) {
+}, Eo = function(e) {
 	let t = e, n = 0, r = 0, i = 0, a = {};
 	a.read = function() {
 		for (; i < 8;) {
@@ -5003,7 +5021,7 @@ var oo = {
 		throw "c:" + e;
 	};
 	return a;
-}, So = function(e, t) {
+}, Do = function(e, t) {
 	let n = e, r = t, i = Array(e * t), a = {};
 	a.setPixel = function(e, t, r) {
 		i[t * n + e] = r;
@@ -5028,7 +5046,7 @@ var oo = {
 		let t = 1 << e, n = (1 << e) + 1, r = e + 1, a = c();
 		for (let e = 0; e < t; e += 1) a.add(String.fromCharCode(e));
 		a.add(String.fromCharCode(t)), a.add(String.fromCharCode(n));
-		let s = yo(), l = o(s);
+		let s = wo(), l = o(s);
 		l.write(t, r);
 		let u = 0, d = String.fromCharCode(i[u]);
 		for (u += 1; u < i.length;) {
@@ -5050,32 +5068,32 @@ var oo = {
 		}, n;
 	};
 	return a;
-}, Co = function(e, t, n) {
-	let r = So(e, t);
+}, Oo = function(e, t, n) {
+	let r = Do(e, t);
 	for (let i = 0; i < t; i += 1) for (let t = 0; t < e; t += 1) r.setPixel(t, i, n(t, i));
-	let i = yo();
+	let i = wo();
 	r.write(i);
-	let a = bo(), o = i.toByteArray();
+	let a = To(), o = i.toByteArray();
 	for (let e = 0; e < o.length; e += 1) a.writeByte(o[e]);
 	return a.flush(), "data:image/gif;base64," + a;
 };
-ao.stringToBytes;
+uo.stringToBytes;
 //#endregion
 //#region src/QRCode.vue?vue&type=script&setup=true&lang.ts
-var wo = { class: "public-qr" }, To = ["aria-label", "viewBox"], Eo = ["width", "height"], Do = ["d"], Oo = ["href"], ko = /* @__PURE__ */ Cn({
+var ko = { class: "public-qr" }, Ao = ["aria-label", "viewBox"], jo = ["width", "height"], Mo = ["d"], No = ["href"], Po = /* @__PURE__ */ Cn({
 	__name: "QRCode",
 	props: {
 		url: {},
 		label: {}
 	},
 	setup(e) {
-		let t = e, n = yi(() => {
-			let e = ao(0, "M");
+		let t = e, n = bi(() => {
+			let e = uo(0, "M");
 			e.addData(t.url), e.make();
 			let n = e.getModuleCount();
 			return Array.from({ length: n * n }, (t, r) => e.isDark(Math.floor(r / n), r % n));
-		}), r = yi(() => Math.sqrt(n.value.length));
-		return (t, i) => (Y(), X("figure", wo, [(Y(), X("svg", {
+		}), r = bi(() => Math.sqrt(n.value.length));
+		return (t, i) => (Y(), X("figure", ko, [(Y(), X("svg", {
 			"aria-label": e.label,
 			role: "img",
 			viewBox: `-4 -4 ${r.value + 8} ${r.value + 8}`,
@@ -5086,19 +5104,19 @@ var wo = { class: "public-qr" }, To = ["aria-label", "viewBox"], Eo = ["width", 
 			width: r.value + 8,
 			height: r.value + 8,
 			fill: "white"
-		}, null, 8, Eo), Z("path", {
+		}, null, 8, jo), Z("path", {
 			d: n.value.flatMap((e, t) => e ? [`M${t % r.value} ${Math.floor(t / r.value)}h1v1h-1z`] : []).join(""),
 			fill: "black"
-		}, null, 8, Do)], 8, To)), Z("figcaption", null, [
+		}, null, 8, Mo)], 8, Ao)), Z("figcaption", null, [
 			Yr(z(e.label), 1),
 			i[0] ||= Z("br", null, null, -1),
-			Z("a", { href: e.url }, z(e.url), 9, Oo)
+			Z("a", { href: e.url }, z(e.url), 9, No)
 		])]));
 	}
 });
 //#endregion
 //#region src/linkTools.ts
-async function Ao(e) {
+async function Fo(e) {
 	if (navigator.clipboard) try {
 		return await navigator.clipboard.writeText(e), !0;
 	} catch {}
@@ -5112,7 +5130,7 @@ async function Ao(e) {
 		t.remove();
 	}
 }
-function jo(e, t) {
+function Io(e, t) {
 	let n = t.replaceAll("\\", "\\\\").replaceAll("]", "\\]"), r = e.replaceAll("&", "&amp;").replaceAll("\"", "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"), i = t.replaceAll("&", "&amp;").replaceAll("\"", "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 	return {
 		url: e,
@@ -5123,70 +5141,70 @@ function jo(e, t) {
 }
 //#endregion
 //#region src/PublicCatalog.vue?vue&type=script&setup=true&lang.ts
-var Mo = {
+var Lo = {
 	key: 0,
 	class: "public-catalog"
-}, No = { class: "public-catalog-hero" }, Po = { class: "sequence" }, Fo = {
+}, Ro = { class: "public-catalog-hero" }, zo = { class: "sequence" }, Bo = {
 	key: 0,
 	class: "public-login-link",
 	href: "#login-view"
-}, Io = {
+}, Vo = {
 	key: 0,
 	class: "public-detail"
-}, Lo = {
+}, Ho = {
 	class: "public-back",
 	href: "/"
-}, Ro = { class: "public-detail-main" }, zo = { class: "public-tags" }, Bo = { class: "public-facts" }, Vo = ["href"], Ho = { class: "public-link-tools" }, Uo = ["onClick"], Wo = ["aria-label"], Go = ["onClick"], Ko = {
+}, Uo = { class: "public-detail-main" }, Wo = { class: "public-tags" }, Go = { class: "public-facts" }, Ko = ["href"], qo = { class: "public-link-tools" }, Jo = ["onClick"], Yo = ["aria-label"], Xo = ["onClick"], Zo = {
 	class: "sr-only",
 	for: "public-query"
-}, qo = ["placeholder", "disabled"], Jo = {
+}, Qo = ["placeholder", "disabled"], $o = {
 	class: "sr-only",
 	for: "public-tag"
-}, Yo = ["placeholder", "disabled"], Xo = {
+}, es = ["placeholder", "disabled"], ts = {
 	class: "sr-only",
 	for: "public-publisher"
-}, Zo = ["placeholder", "disabled"], Qo = {
+}, ns = ["placeholder", "disabled"], rs = {
 	class: "sr-only",
 	for: "public-type"
-}, $o = ["disabled"], es = { value: "" }, ts = { value: "image" }, ns = { value: "file" }, rs = { value: "text" }, is = ["disabled", "aria-label"], as = { value: "latest" }, os = { value: "views" }, ss = { value: "downloads" }, cs = ["disabled"], ls = ["disabled"], us = ["aria-label"], ds = [
+}, is = ["disabled"], as = { value: "" }, os = { value: "image" }, ss = { value: "file" }, cs = { value: "text" }, ls = ["disabled", "aria-label"], us = { value: "latest" }, ds = { value: "views" }, fs = { value: "downloads" }, ps = ["disabled"], ms = ["disabled"], hs = ["aria-label"], gs = [
 	"aria-pressed",
 	"disabled",
 	"onClick"
-], fs = {
+], _s = {
 	key: 0,
 	class: "status-line"
-}, ps = {
+}, vs = {
 	key: 1,
 	class: "status-line error",
 	role: "alert"
-}, ms = {
+}, ys = {
 	key: 2,
 	class: "status-line",
 	role: "status"
-}, hs = {
+}, bs = {
 	key: 3,
 	class: "status-line error",
 	role: "alert"
-}, gs = {
+}, xs = {
 	key: 4,
 	class: "public-empty"
-}, _s = ["href"], vs = { class: "public-item-type" }, ys = {
+}, Ss = ["href"], Cs = { class: "public-item-type" }, ws = {
 	key: 1,
 	class: "public-filename"
-}, bs = {
+}, Ts = {
 	key: 2,
 	class: "public-item-tags"
-}, xs = ["disabled"], Ss = /* @__PURE__ */ Cn({
+}, Es = ["disabled"], Ds = /* @__PURE__ */ Cn({
 	__name: "PublicCatalog",
 	setup(e) {
 		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(""), r = /* @__PURE__ */ G(""), i = /* @__PURE__ */ G(""), a = /* @__PURE__ */ G(""), o = /* @__PURE__ */ G("latest"), s = /* @__PURE__ */ G("card"), c = [
 			"list",
 			"card",
 			"gallery"
-		], l = /* @__PURE__ */ G(!1), u = /* @__PURE__ */ G(!1), d = /* @__PURE__ */ G(!1), f = /* @__PURE__ */ G([]), p = /* @__PURE__ */ G(null), m = /* @__PURE__ */ G(null), h = /^\/r\/([A-Za-z0-9_-]{43})$/.exec(location.pathname)?.[1] ?? "", g = /* @__PURE__ */ G(""), _ = yi(() => m.value ? new URL(m.value.detail_path, location.origin).toString() : ""), v = /* @__PURE__ */ G(!!h), y = yi(() => !!h || v.value), b = {
+		], l = /* @__PURE__ */ G(!1), u = /* @__PURE__ */ G(!1), d = /* @__PURE__ */ G(!1), f = /* @__PURE__ */ G([]), p = /* @__PURE__ */ G(null), m = /* @__PURE__ */ G(null), h = /^\/r\/([A-Za-z0-9_-]{43})$/.exec(location.pathname)?.[1] ?? "", g = /* @__PURE__ */ G(""), _ = bi(() => m.value ? new URL(m.value.detail_path, location.origin).toString() : ""), v = /* @__PURE__ */ G(!!h), y = bi(() => !!h || v.value), b = {
 			limit: "24",
 			sort: "latest"
-		}, x = 0, S = yi(() => t.value === "en" ? {
+		}, x = 0, S = bi(() => t.value === "en" ? {
 			view: "View",
 			list: "List",
 			card: "Cards",
@@ -5287,11 +5305,11 @@ var Mo = {
 		}
 		async function T(e) {
 			if (!m.value) return;
-			let t = jo(new URL(m.value.raw_path, location.origin).toString(), m.value.name);
-			g.value = await Ao(t[e]) ? e : "failed";
+			let t = Io(new URL(m.value.raw_path, location.origin).toString(), m.value.name);
+			g.value = await Fo(t[e]) ? e : "failed";
 		}
 		async function te(e) {
-			m.value && (g.value = await Ao(new URL(e === "detailUrl" ? m.value.detail_path : m.value.raw_path, location.origin).toString()) ? e : "failed");
+			m.value && (g.value = await Fo(new URL(e === "detailUrl" ? m.value.detail_path : m.value.raw_path, location.origin).toString()) ? e : "failed");
 		}
 		async function E(e = !0) {
 			if (l.value || !e && !p.value) return;
@@ -5311,7 +5329,7 @@ var Mo = {
 			!e && p.value && (t.cursor = p.value);
 			let c = "";
 			try {
-				c = Ka(t);
+				c = Za(t);
 			} catch {
 				d.value = !0;
 				return;
@@ -5326,7 +5344,7 @@ var Mo = {
 						headers: { Accept: "application/json" }
 					});
 					if (e.status !== 200 || e.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") throw Error("detail request failed");
-					let t = Ua(await e.json());
+					let t = Ja(await e.json());
 					if (t.public_id !== h) throw Error("wrong detail target");
 					g === x && (m.value = t);
 					return;
@@ -5336,7 +5354,7 @@ var Mo = {
 					headers: { Accept: "application/json" }
 				});
 				if (t.status !== 200 || t.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") throw Error("list request failed");
-				let n = Wa(await t.json());
+				let n = Ya(await t.json());
 				if (g !== x) return;
 				f.value = e ? n.publications : f.value.concat(n.publications), p.value = n.next_cursor;
 			} catch {
@@ -5356,25 +5374,25 @@ var Mo = {
 			window.addEventListener("gfs:locale", C), window.addEventListener("gfs:session", w), v.value = !!h || document.getElementById("login-view")?.hidden === !1, y.value && E();
 		}), Pn(() => {
 			x++, window.removeEventListener("gfs:locale", C), window.removeEventListener("gfs:session", w);
-		}), (e, h) => y.value ? (Y(), X("main", Mo, [Z("header", No, [h[7] ||= Z("a", {
+		}), (e, h) => y.value ? (Y(), X("main", Lo, [Z("header", Ro, [h[7] ||= Z("a", {
 			class: "public-wordmark",
 			href: "/",
 			"aria-label": "GFS"
 		}, "GFS", -1), Z("div", null, [
-			Z("p", Po, z(S.value.eyebrow), 1),
+			Z("p", zo, z(S.value.eyebrow), 1),
 			Z("h1", null, z(m.value?.title || S.value.title), 1),
 			Z("p", null, z(m.value?.description || S.value.intro), 1),
-			m.value ? Q("", !0) : (Y(), X("a", Fo, z(t.value === "en" ? "Manage files" : "管理文件"), 1))
-		])]), m.value ? (Y(), X("article", Io, [
-			Z("a", Lo, z(S.value.back), 1),
-			Z("div", Ro, [
+			m.value ? Q("", !0) : (Y(), X("a", Bo, z(t.value === "en" ? "Manage files" : "管理文件"), 1))
+		])]), m.value ? (Y(), X("article", Vo, [
+			Z("a", Ho, z(S.value.back), 1),
+			Z("div", Uo, [
 				Z("p", null, [
 					Yr(z(S.value.publisher) + " ", 1),
 					Z("strong", null, z(m.value.publisher), 1),
 					Yr(" · " + z(ee(m.value.published_at)), 1)
 				]),
 				Z("code", null, z(m.value.name), 1),
-				m.value.type === "image" ? (Y(), Br(io, {
+				m.value.type === "image" ? (Y(), Br(lo, {
 					key: m.value.raw_path,
 					src: m.value.raw_path,
 					name: m.value.name,
@@ -5384,24 +5402,24 @@ var Mo = {
 					"name",
 					"unavailable"
 				])) : Q("", !0),
-				Z("div", zo, [(Y(!0), X(J, null, q(m.value.tags, (e) => (Y(), X("span", { key: e }, z(e), 1))), 128))])
+				Z("div", Wo, [(Y(!0), X(J, null, q(m.value.tags, (e) => (Y(), X("span", { key: e }, z(e), 1))), 128))])
 			]),
-			Z("dl", Bo, [
-				Z("div", null, [h[8] ||= Z("dt", null, "Size", -1), Z("dd", null, z(zt(eo)(m.value.size_bytes, t.value)), 1)]),
+			Z("dl", Go, [
+				Z("div", null, [h[8] ||= Z("dt", null, "Size", -1), Z("dd", null, z(zt(ao)(m.value.size_bytes, t.value)), 1)]),
 				Z("div", null, [h[9] ||= Z("dt", null, "Views", -1), Z("dd", null, z(m.value.view_count) + " " + z(S.value.viewsLabel), 1)]),
 				Z("div", null, [h[10] ||= Z("dt", null, "Downloads", -1), Z("dd", null, z(m.value.download_count) + " " + z(S.value.downloadsLabel), 1)])
 			]),
 			Z("a", {
 				class: "button button-primary public-download",
 				href: m.value.raw_path
-			}, z(S.value.download), 9, Vo),
-			Z("div", Ho, [(Y(), X(J, null, q(["detailUrl", "rawUrl"], (e) => Z("button", {
+			}, z(S.value.download), 9, Ko),
+			Z("div", qo, [(Y(), X(J, null, q(["detailUrl", "rawUrl"], (e) => Z("button", {
 				key: e,
 				class: "button button-quiet",
 				type: "button",
 				onClick: (t) => te(e)
-			}, z(g.value === e ? S.value.copied : g.value === "failed" ? S.value.copyFailed : S.value[e]), 9, Uo)), 64))]),
-			Gr(ko, {
+			}, z(g.value === e ? S.value.copied : g.value === "failed" ? S.value.copyFailed : S.value[e]), 9, Jo)), 64))]),
+			Gr(Po, {
 				url: _.value,
 				label: S.value.qr
 			}, null, 8, ["url", "label"]),
@@ -5418,14 +5436,14 @@ var Mo = {
 				class: "button button-quiet",
 				type: "button",
 				onClick: (t) => T(e)
-			}, z(g.value === e ? S.value.copied : g.value === "failed" ? S.value.copyFailed : S.value[e]), 9, Go)), 64))], 8, Wo)) : Q("", !0)
+			}, z(g.value === e ? S.value.copied : g.value === "failed" ? S.value.copyFailed : S.value[e]), 9, Xo)), 64))], 8, Yo)) : Q("", !0)
 		])) : (Y(), X(J, { key: 1 }, [
 			Z("form", {
 				class: "public-search",
 				role: "search",
-				onSubmit: h[5] ||= xa((e) => E(!0), ["prevent"])
+				onSubmit: h[5] ||= Sa((e) => E(!0), ["prevent"])
 			}, [
-				Z("label", Ko, z(S.value.search), 1),
+				Z("label", Zo, z(S.value.search), 1),
 				K(Z("input", {
 					id: "public-query",
 					"onUpdate:modelValue": h[0] ||= (e) => n.value = e,
@@ -5433,8 +5451,8 @@ var Mo = {
 					placeholder: S.value.search,
 					maxlength: "510",
 					disabled: l.value
-				}, null, 8, qo), [[$, n.value]]),
-				Z("label", Jo, z(S.value.tag), 1),
+				}, null, 8, Qo), [[$, n.value]]),
+				Z("label", $o, z(S.value.tag), 1),
 				K(Z("input", {
 					id: "public-tag",
 					"onUpdate:modelValue": h[1] ||= (e) => r.value = e,
@@ -5442,8 +5460,8 @@ var Mo = {
 					placeholder: S.value.tag,
 					maxlength: "510",
 					disabled: l.value
-				}, null, 8, Yo), [[$, r.value]]),
-				Z("label", Xo, z(S.value.filterPublisher), 1),
+				}, null, 8, es), [[$, r.value]]),
+				Z("label", ts, z(S.value.filterPublisher), 1),
 				K(Z("input", {
 					id: "public-publisher",
 					"onUpdate:modelValue": h[2] ||= (e) => a.value = e,
@@ -5451,39 +5469,39 @@ var Mo = {
 					placeholder: S.value.filterPublisher,
 					maxlength: "382",
 					disabled: l.value
-				}, null, 8, Zo), [[$, a.value]]),
-				Z("label", Qo, z(S.value.type), 1),
+				}, null, 8, ns), [[$, a.value]]),
+				Z("label", rs, z(S.value.type), 1),
 				K(Z("select", {
 					id: "public-type",
 					"onUpdate:modelValue": h[3] ||= (e) => i.value = e,
 					disabled: l.value || s.value === "gallery"
 				}, [
-					Z("option", es, z(S.value.allTypes), 1),
-					Z("option", ts, z(S.value.image), 1),
-					Z("option", ns, z(S.value.file), 1),
-					Z("option", rs, z(S.value.text), 1)
-				], 8, $o), [[ma, i.value]]),
+					Z("option", as, z(S.value.allTypes), 1),
+					Z("option", os, z(S.value.image), 1),
+					Z("option", ss, z(S.value.file), 1),
+					Z("option", cs, z(S.value.text), 1)
+				], 8, is), [[ha, i.value]]),
 				K(Z("select", {
 					id: "public-sort",
 					"onUpdate:modelValue": h[4] ||= (e) => o.value = e,
 					disabled: l.value,
 					"aria-label": t.value === "en" ? "Sort publications" : "公开资源排序"
 				}, [
-					Z("option", as, z(S.value.latest), 1),
-					Z("option", os, z(S.value.views), 1),
-					Z("option", ss, z(S.value.downloads), 1)
-				], 8, is), [[ma, o.value]]),
+					Z("option", us, z(S.value.latest), 1),
+					Z("option", ds, z(S.value.views), 1),
+					Z("option", fs, z(S.value.downloads), 1)
+				], 8, ls), [[ha, o.value]]),
 				Z("button", {
 					class: "button button-primary",
 					type: "submit",
 					disabled: l.value
-				}, z(S.value.submit), 9, cs),
+				}, z(S.value.submit), 9, ps),
 				Z("button", {
 					class: "button button-quiet",
 					type: "button",
 					disabled: l.value,
 					onClick: D
-				}, z(S.value.reset), 9, ls)
+				}, z(S.value.reset), 9, ms)
 			], 32),
 			Z("div", {
 				class: "resource-views",
@@ -5496,17 +5514,17 @@ var Mo = {
 				"aria-pressed": s.value === e,
 				disabled: l.value,
 				onClick: (t) => ne(e)
-			}, z(S.value[e]), 9, ds)), 64))], 8, us),
-			s.value === "gallery" ? (Y(), X("p", fs, z(S.value.galleryHint), 1)) : Q("", !0),
-			d.value ? (Y(), X("p", ps, z(S.value.invalid), 1)) : Q("", !0),
-			l.value ? (Y(), X("p", ms, z(S.value.loading), 1)) : u.value ? (Y(), X("p", hs, z(S.value.error), 1)) : Q("", !0),
-			!l.value && !u.value && f.value.length === 0 ? (Y(), X("p", gs, z(S.value.empty), 1)) : Q("", !0),
+			}, z(S.value[e]), 9, gs)), 64))], 8, hs),
+			s.value === "gallery" ? (Y(), X("p", _s, z(S.value.galleryHint), 1)) : Q("", !0),
+			d.value ? (Y(), X("p", vs, z(S.value.invalid), 1)) : Q("", !0),
+			l.value ? (Y(), X("p", ys, z(S.value.loading), 1)) : u.value ? (Y(), X("p", bs, z(S.value.error), 1)) : Q("", !0),
+			!l.value && !u.value && f.value.length === 0 ? (Y(), X("p", xs, z(S.value.empty), 1)) : Q("", !0),
 			f.value.length ? (Y(), X("ul", {
 				key: 5,
 				class: oe(["public-grid", `public-${s.value}`]),
 				"aria-live": "polite"
 			}, [(Y(!0), X(J, null, q(f.value, (e) => (Y(), X("li", { key: e.public_id }, [Z("a", { href: e.detail_path }, [
-				s.value === "gallery" && e.type === "image" ? (Y(), Br(io, {
+				s.value === "gallery" && e.type === "image" ? (Y(), Br(lo, {
 					key: e.raw_path,
 					src: e.raw_path,
 					name: e.name,
@@ -5516,36 +5534,36 @@ var Mo = {
 					"name",
 					"unavailable"
 				])) : Q("", !0),
-				Z("span", vs, z(S.value[e.type]), 1),
+				Z("span", Cs, z(S.value[e.type]), 1),
 				Z("h2", null, z(e.title || e.name), 1),
-				e.title ? (Y(), X("p", ys, z(S.value.filename) + ": " + z(e.name), 1)) : Q("", !0),
-				e.tags.length ? (Y(), X("p", bs, z(S.value.tags) + ": " + z(e.tags.join(" · ")), 1)) : Q("", !0),
+				e.title ? (Y(), X("p", ws, z(S.value.filename) + ": " + z(e.name), 1)) : Q("", !0),
+				e.tags.length ? (Y(), X("p", Ts, z(S.value.tags) + ": " + z(e.tags.join(" · ")), 1)) : Q("", !0),
 				Z("p", null, z(e.description), 1),
-				Z("footer", null, [Z("span", null, z(e.publisher), 1), Z("span", null, z(zt(eo)(e.size_bytes, t.value)), 1)])
-			], 8, _s)]))), 128))], 2)) : Q("", !0),
+				Z("footer", null, [Z("span", null, z(e.publisher), 1), Z("span", null, z(zt(ao)(e.size_bytes, t.value)), 1)])
+			], 8, Ss)]))), 128))], 2)) : Q("", !0),
 			p.value ? (Y(), X("button", {
 				key: 6,
 				class: "button button-secondary public-more",
 				type: "button",
 				disabled: l.value,
 				onClick: h[6] ||= (e) => E(!1)
-			}, z(S.value.more), 9, xs)) : Q("", !0)
+			}, z(S.value.more), 9, Es)) : Q("", !0)
 		], 64))])) : Q("", !0);
 	}
 });
 //#endregion
 //#region src/resources.ts
-function Cs(e, t) {
+function Os(e, t) {
 	return t.action === "recycle" ? e.state === "recycled" : e.state === "active" ? t.action === "move" ? e.folder_id === t.folder_id : t.tag_ids.every((n) => e.tag_ids.includes(n) === (t.action === "add_tags")) : !1;
 }
-async function ws(e, t, n, r, i) {
-	if (!e.length || e.length > 100 || new Set(e.map((e) => e.id)).size !== e.length || e.some((e) => !Ds(e.id))) throw Error("invalid batch targets");
+async function ks(e, t, n, r, i) {
+	if (!e.length || e.length > 100 || new Set(e.map((e) => e.id)).size !== e.length || e.some((e) => !Ms(e.id))) throw Error("invalid batch targets");
 	if (![
 		"move",
 		"recycle",
 		"add_tags",
 		"remove_tags"
-	].includes(t.action) || (t.action === "move" ? !Ds(t.folder_id) : t.action !== "recycle" && (!t.tag_ids.length || t.tag_ids.length > 100 || t.tag_ids.some((e, n) => !Ds(e) || n > 0 && e <= t.tag_ids[n - 1])))) throw Error("invalid batch action");
+	].includes(t.action) || (t.action === "move" ? !Ms(t.folder_id) : t.action !== "recycle" && (!t.tag_ids.length || t.tag_ids.length > 100 || t.tag_ids.some((e, n) => !Ms(e) || n > 0 && e <= t.tag_ids[n - 1])))) throw Error("invalid batch action");
 	let a = e.map(({ id: e, name: t }) => ({
 		id: e,
 		name: t,
@@ -5558,7 +5576,7 @@ async function ws(e, t, n, r, i) {
 			let i = t.action === "recycle" ? await n.recycle(e.id) : await n.patchResource(e.id, t);
 			if (!r()) break;
 			if (t.action !== "recycle") try {
-				if (e.resource = Is(i, e.id, "active"), !Cs(e.resource, t)) throw Error("unapplied patch");
+				if (e.resource = Vs(i, e.id, "active"), !Os(e.resource, t)) throw Error("unapplied patch");
 			} catch {
 				throw {
 					status: 200,
@@ -5568,13 +5586,13 @@ async function ws(e, t, n, r, i) {
 			e.state = "success";
 		} catch (i) {
 			if (!r()) break;
-			let a = Ts(i), o = typeof a?.status == "number" ? a.status : 0;
+			let a = As(i), o = typeof a?.status == "number" ? a.status : 0;
 			if (e.code = typeof a?.code == "string" ? a.code : "", e.code !== "resource_mutation_busy" && (o === 0 || o >= 500 || e.code === "response_contract_mismatch")) {
 				e.state = "uncertain";
 				try {
-					let i = Is(await n.getResource(e.id), e.id);
+					let i = Vs(await n.getResource(e.id), e.id);
 					if (!r()) break;
-					Cs(i, t) && (e.resource = i, e.state = "success", e.code = "");
+					Os(i, t) && (e.resource = i, e.state = "success", e.code = "");
 				} catch {}
 			} else e.state = "failed";
 		}
@@ -5586,37 +5604,37 @@ async function ws(e, t, n, r, i) {
 	}
 	return a;
 }
-function Ts(e) {
+function As(e) {
 	return typeof e == "object" && e && !Array.isArray(e) ? e : null;
 }
-function Es(e, t) {
+function js(e, t) {
 	let n = Object.keys(e).sort(), r = [...t].sort();
 	return n.length === r.length && n.every((e, t) => e === r[t]);
 }
-function Ds(e) {
+function Ms(e) {
 	return Number.isSafeInteger(e) && Number(e) > 0;
 }
-function Os(e) {
+function Ns(e) {
 	if (typeof e != "string") return !1;
 	let t = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(e), n = new Date(e);
 	return !!t && !Number.isNaN(n.getTime()) && n.getUTCFullYear() === Number(t?.[1]) && n.getUTCMonth() + 1 === Number(t?.[2]) && n.getUTCDate() === Number(t?.[3]) && n.getUTCHours() === Number(t?.[4]) && n.getUTCMinutes() === Number(t?.[5]) && n.getUTCSeconds() === Number(t?.[6]);
 }
-function ks(e, t) {
+function Ps(e, t) {
 	return typeof e == "string" && [...e].length <= t && !/\p{Cc}/u.test(e);
 }
-function As(e) {
-	return ks(e, 1024) && e.length > 0 && e.trim() === e && !/[\\/]/.test(e) && new TextEncoder().encode(e).length <= 1024;
+function Fs(e) {
+	return Ps(e, 1024) && e.length > 0 && e.trim() === e && !/[\\/]/.test(e) && new TextEncoder().encode(e).length <= 1024;
 }
-function js(e, t) {
-	return ks(e, 255) && e.length > 0 && e.trim() === e && (t || !/[\\/]/.test(e));
+function Is(e, t) {
+	return Ps(e, 255) && e.length > 0 && e.trim() === e && (t || !/[\\/]/.test(e));
 }
-function Ms(e, t) {
+function Ls(e, t) {
 	let n = new TextEncoder().encode(e), r = new TextEncoder().encode(t);
 	for (let e = 0; e < Math.min(n.length, r.length); e++) if (n[e] !== r[e]) return n[e] - r[e];
 	return n.length - r.length;
 }
-function Ns(e, t) {
-	let n = Ts(e), r = [
+function Rs(e, t) {
+	let n = As(e), r = [
 		"id",
 		"folder_id",
 		"name",
@@ -5629,45 +5647,45 @@ function Ns(e, t) {
 		"created_at",
 		"updated_at"
 	], i = n?.tag_ids;
-	if (!n || !Es(n, r) || !Ds(n.id) || !Ds(n.folder_id) || !As(n.name) || !ks(n.title, 255) || !ks(n.description, 4096) || !Array.isArray(i) || i.length > 100 || i.some((e, t) => !Ds(e) || t > 0 && Number(e) <= Number(i[t - 1])) || n.type !== "file" && n.type !== "text" || n.state !== "active" && n.state !== "recycled" || t !== void 0 && n.state !== t || !Number.isSafeInteger(n.size_bytes) || Number(n.size_bytes) < 0 || !Os(n.created_at) || !Os(n.updated_at)) throw Error("invalid resource response");
+	if (!n || !js(n, r) || !Ms(n.id) || !Ms(n.folder_id) || !Fs(n.name) || !Ps(n.title, 255) || !Ps(n.description, 4096) || !Array.isArray(i) || i.length > 100 || i.some((e, t) => !Ms(e) || t > 0 && Number(e) <= Number(i[t - 1])) || n.type !== "file" && n.type !== "text" || n.state !== "active" && n.state !== "recycled" || t !== void 0 && n.state !== t || !Number.isSafeInteger(n.size_bytes) || Number(n.size_bytes) < 0 || !Ns(n.created_at) || !Ns(n.updated_at)) throw Error("invalid resource response");
 	return n;
 }
-function Ps(e) {
-	let t = Ts(e);
-	if (!t || !Es(t, [
+function zs(e) {
+	let t = As(e);
+	if (!t || !js(t, [
 		"id",
 		"parent_id",
 		"name",
 		"created_at",
 		"updated_at"
-	]) || !Ds(t.id) || !(t.parent_id === null && t.name === null || Ds(t.parent_id) && js(t.name, !1)) || !Os(t.created_at) || !Os(t.updated_at)) throw Error("invalid folder response");
+	]) || !Ms(t.id) || !(t.parent_id === null && t.name === null || Ms(t.parent_id) && Is(t.name, !1)) || !Ns(t.created_at) || !Ns(t.updated_at)) throw Error("invalid folder response");
 	return t;
 }
-function Fs(e) {
-	let t = Ts(e);
-	if (!t || !Es(t, [
+function Bs(e) {
+	let t = As(e);
+	if (!t || !js(t, [
 		"id",
 		"name",
 		"created_at",
 		"updated_at"
-	]) || !Ds(t.id) || !js(t.name, !0) || !Os(t.created_at) || !Os(t.updated_at)) throw Error("invalid tag response");
+	]) || !Ms(t.id) || !Is(t.name, !0) || !Ns(t.created_at) || !Ns(t.updated_at)) throw Error("invalid tag response");
 	return t;
 }
-function Is(e, t, n) {
-	let r = Ts(e);
-	if (!Ds(t) || !r || !Es(r, ["resource"])) throw Error("invalid resource response");
-	let i = Ns(r.resource, n);
+function Vs(e, t, n) {
+	let r = As(e);
+	if (!Ms(t) || !r || !js(r, ["resource"])) throw Error("invalid resource response");
+	let i = Rs(r.resource, n);
 	if (i.id !== t) throw Error("invalid resource response");
 	return i;
 }
-function Ls(e, t) {
-	let n = Ts(e);
-	if (!n || !Es(n, [
+function Hs(e, t) {
+	let n = As(e);
+	if (!n || !js(n, [
 		"resources",
 		"has_more",
 		"next_cursor"
 	]) || !Array.isArray(n.resources) || typeof n.has_more != "boolean" || !(n.next_cursor === null || typeof n.next_cursor == "string" && n.next_cursor.length > 0 && n.next_cursor.length <= 4096) || n.has_more !== (n.next_cursor !== null)) throw Error("invalid resource list response");
-	let r = n.resources.map((e) => Ns(e, t));
+	let r = n.resources.map((e) => Rs(e, t));
 	if (new Set(r.map((e) => e.id)).size !== r.length) throw Error("invalid resource list response");
 	return {
 		resources: r,
@@ -5675,59 +5693,59 @@ function Ls(e, t) {
 		next_cursor: n.next_cursor
 	};
 }
-function Rs(e, t) {
-	let n = Ts(e);
-	if (!n || !Es(n, ["folder"]) || t !== void 0 && !Ds(t)) throw Error("invalid folder response");
-	let r = Ps(n.folder);
+function Us(e, t) {
+	let n = As(e);
+	if (!n || !js(n, ["folder"]) || t !== void 0 && !Ms(t)) throw Error("invalid folder response");
+	let r = zs(n.folder);
 	if (t !== void 0 && r.id !== t) throw Error("invalid folder response");
 	return r;
 }
-function zs(e) {
-	let t = Rs(e);
+function Ws(e) {
+	let t = Us(e);
 	if (t.parent_id !== null || t.name !== null) throw Error("invalid folder response");
 	return t;
 }
-function Bs(e, t) {
-	let n = Ts(e);
-	if (!Ds(t) || !n || !Es(n, ["folders"]) || !Array.isArray(n.folders)) throw Error("invalid folder list response");
-	let r = n.folders.map(Ps);
-	if (r.some((e, n) => e.parent_id !== t || e.name === null || n > 0 && Ms(r[n - 1].name, e.name) >= 0) || new Set(r.map((e) => e.id)).size !== r.length) throw Error("invalid folder list response");
+function Gs(e, t) {
+	let n = As(e);
+	if (!Ms(t) || !n || !js(n, ["folders"]) || !Array.isArray(n.folders)) throw Error("invalid folder list response");
+	let r = n.folders.map(zs);
+	if (r.some((e, n) => e.parent_id !== t || e.name === null || n > 0 && Ls(r[n - 1].name, e.name) >= 0) || new Set(r.map((e) => e.id)).size !== r.length) throw Error("invalid folder list response");
 	return r;
 }
-function Vs(e, t) {
-	let n = Ts(e);
-	if (!n || !Es(n, ["tag"]) || t !== void 0 && !Ds(t)) throw Error("invalid tag response");
-	let r = Fs(n.tag);
+function Ks(e, t) {
+	let n = As(e);
+	if (!n || !js(n, ["tag"]) || t !== void 0 && !Ms(t)) throw Error("invalid tag response");
+	let r = Bs(n.tag);
 	if (t !== void 0 && r.id !== t) throw Error("invalid tag response");
 	return r;
 }
-function Hs(e) {
-	let t = Ts(e);
-	if (!t || !Es(t, ["tags"]) || !Array.isArray(t.tags)) throw Error("invalid tag list response");
-	let n = t.tags.map(Fs);
-	if (n.some((e, t) => t > 0 && Ms(n[t - 1].name, e.name) >= 0) || new Set(n.map((e) => e.id)).size !== n.length) throw Error("invalid tag list response");
+function qs(e) {
+	let t = As(e);
+	if (!t || !js(t, ["tags"]) || !Array.isArray(t.tags)) throw Error("invalid tag list response");
+	let n = t.tags.map(Bs);
+	if (n.some((e, t) => t > 0 && Ls(n[t - 1].name, e.name) >= 0) || new Set(n.map((e) => e.id)).size !== n.length) throw Error("invalid tag list response");
 	return n;
 }
-function Us(e, t) {
-	let n = Ts(e);
-	if (!Ds(t) || !n || !Es(n, ["deleted_tag_id"]) || n.deleted_tag_id !== t) throw Error("invalid tag deletion response");
+function Js(e, t) {
+	let n = As(e);
+	if (!Ms(t) || !n || !js(n, ["deleted_tag_id"]) || n.deleted_tag_id !== t) throw Error("invalid tag deletion response");
 	return t;
 }
-function Ws(e = {}) {
+function Ys(e = {}) {
 	let t = new URLSearchParams({
 		state: "active",
 		limit: "20"
 	});
 	if (e.folderID !== void 0) {
-		if (!Ds(e.folderID)) throw Error("invalid resource query");
+		if (!Ms(e.folderID)) throw Error("invalid resource query");
 		t.set("folder_id", String(e.folderID));
 	}
 	if (e.query !== void 0) {
-		if (!js(e.query, !0)) throw Error("invalid resource query");
+		if (!Is(e.query, !0)) throw Error("invalid resource query");
 		t.set("q", e.query);
 	}
 	if (e.tagID !== void 0) {
-		if (!Ds(e.tagID)) throw Error("invalid resource query");
+		if (!Ms(e.tagID)) throw Error("invalid resource query");
 		t.set("tag_id", String(e.tagID));
 	}
 	if (e.type !== void 0) {
@@ -5753,7 +5771,7 @@ function Ws(e = {}) {
 }
 //#endregion
 //#region src/admin.ts
-var Gs = [
+var Xs = [
 	"can_login",
 	"can_upload_web",
 	"can_upload_api",
@@ -5761,7 +5779,7 @@ var Gs = [
 	"can_create_private_share",
 	"can_share_folder",
 	"can_create_api_token"
-], Ks = [
+], Zs = [
 	"storage_quota_bytes",
 	"max_file_size_bytes",
 	"max_file_count",
@@ -5770,48 +5788,48 @@ var Gs = [
 	"max_share_lifetime_seconds",
 	"max_share_downloads"
 ];
-function qs(e) {
+function Qs(e) {
 	return typeof e == "object" && e && !Array.isArray(e) ? e : null;
 }
-function Js(e, t) {
+function $s(e, t) {
 	let n = [...t].sort(), r = Object.keys(e).sort();
 	return n.length === r.length && n.every((e, t) => e === r[t]);
 }
-function Ys(e) {
+function ec(e) {
 	return Number.isSafeInteger(e) && Number(e) > 0;
 }
-function Xs(e) {
+function tc(e) {
 	return Number.isSafeInteger(e) && Number(e) >= 0;
 }
-function Zs(e) {
+function nc(e) {
 	if (typeof e != "string") return !1;
 	let t = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(e), n = new Date(e);
 	return !!t && !Number.isNaN(n.getTime()) && n.getUTCFullYear() === Number(t?.[1]) && n.getUTCMonth() + 1 === Number(t?.[2]) && n.getUTCDate() === Number(t?.[3]) && n.getUTCHours() === Number(t?.[4]) && n.getUTCMinutes() === Number(t?.[5]) && n.getUTCSeconds() === Number(t?.[6]);
 }
-function Qs(e, t) {
+function rc(e, t) {
 	return typeof e == "string" && e.length > 0 && [...e].length <= t && e.trim() === e && !/\p{Cc}/u.test(e);
 }
-function $s(e, t) {
-	let n = qs(e);
-	return !n || !Js(n, [...Gs]) || !Gs.every((e) => t && n[e] === null || typeof n[e] == "boolean") ? null : n;
+function ic(e, t) {
+	let n = Qs(e);
+	return !n || !$s(n, [...Xs]) || !Xs.every((e) => t && n[e] === null || typeof n[e] == "boolean") ? null : n;
 }
-function ec(e, t) {
-	let n = qs(e);
-	return !n || !Js(n, [...Ks]) || !Ks.every((e) => t && n[e] === null || Xs(n[e])) ? null : n;
+function ac(e, t) {
+	let n = Qs(e);
+	return !n || !$s(n, [...Zs]) || !Zs.every((e) => t && n[e] === null || tc(n[e])) ? null : n;
 }
-function tc(e) {
-	let t = qs(e);
-	return t && Js(t, [
+function oc(e) {
+	let t = Qs(e);
+	return t && $s(t, [
 		"id",
 		"name",
 		"system_key",
 		"status",
 		"policy_version"
-	]) && Ys(t.id) && Qs(t.name, 255) && (t.system_key === null || t.system_key === "default_admin" || t.system_key === "default_user") && (t.status === "active" || t.status === "disabled") && Ys(t.policy_version) ? t : null;
+	]) && ec(t.id) && rc(t.name, 255) && (t.system_key === null || t.system_key === "default_admin" || t.system_key === "default_user") && (t.status === "active" || t.status === "disabled") && ec(t.policy_version) ? t : null;
 }
-function nc(e) {
-	let t = qs(e), n = $s(t?.capabilities, !1), r = ec(t?.numeric_limits, !1);
-	if (!t || !Js(t, [
+function sc(e) {
+	let t = Qs(e), n = ic(t?.capabilities, !1), r = ac(t?.numeric_limits, !1);
+	if (!t || !$s(t, [
 		"id",
 		"name",
 		"system_key",
@@ -5821,12 +5839,12 @@ function nc(e) {
 		"numeric_limits",
 		"created_at",
 		"updated_at"
-	]) || !Ys(t.id) || !Qs(t.name, 255) || t.system_key !== null && t.system_key !== "default_admin" && t.system_key !== "default_user" || t.status !== "active" && t.status !== "disabled" || !Ys(t.policy_version) || !n || !r || !Zs(t.created_at) || !Zs(t.updated_at)) throw Error("invalid group response");
+	]) || !ec(t.id) || !rc(t.name, 255) || t.system_key !== null && t.system_key !== "default_admin" && t.system_key !== "default_user" || t.status !== "active" && t.status !== "disabled" || !ec(t.policy_version) || !n || !r || !nc(t.created_at) || !nc(t.updated_at)) throw Error("invalid group response");
 	return t;
 }
-function rc(e) {
-	let t = qs(e);
-	if (!t || !Js(t, [
+function cc(e) {
+	let t = Qs(e);
+	if (!t || !$s(t, [
 		"id",
 		"username",
 		"role",
@@ -5834,173 +5852,173 @@ function rc(e) {
 		"group",
 		"created_at",
 		"updated_at"
-	]) || !Ys(t.id) || !Qs(t.username, 191) || t.role !== "admin" && t.role !== "user" || t.status !== "active" && t.status !== "disabled" || !tc(t.group) || !Zs(t.created_at) || !Zs(t.updated_at)) throw Error("invalid user response");
+	]) || !ec(t.id) || !rc(t.username, 191) || t.role !== "admin" && t.role !== "user" || t.status !== "active" && t.status !== "disabled" || !oc(t.group) || !nc(t.created_at) || !nc(t.updated_at)) throw Error("invalid user response");
 	return t;
 }
-function ic(e, t, n) {
-	let r = qs(e), i = qs(r?.resource);
-	if (!r || !Js(r, [
+function lc(e, t, n) {
+	let r = Qs(e), i = Qs(r?.resource);
+	if (!r || !$s(r, [
 		"owner_user_id",
 		"resource",
 		"publication_state"
-	]) || !Ys(r.owner_user_id) || !Ys(i?.id) || n !== void 0 && r.owner_user_id !== n) throw Error("invalid admin resource item");
-	let a = Is({ resource: r.resource }, t ?? i.id);
+	]) || !ec(r.owner_user_id) || !ec(i?.id) || n !== void 0 && r.owner_user_id !== n) throw Error("invalid admin resource item");
+	let a = Vs({ resource: r.resource }, t ?? i.id);
 	return {
 		owner_user_id: r.owner_user_id,
 		resource: a,
-		publication_state: Ga(r.publication_state, a.id)
+		publication_state: Xa(r.publication_state, a.id)
 	};
 }
-function ac(e, t = null) {
-	let n = qs(e);
-	if (!n || !Js(n, [
+function uc(e, t = null) {
+	let n = Qs(e);
+	if (!n || !$s(n, [
 		"resources",
 		"has_more",
 		"next_before_id"
-	]) || !Array.isArray(n.resources) || typeof n.has_more != "boolean" || !(n.next_before_id === null || Ys(n.next_before_id)) || n.has_more !== (n.next_before_id !== null) || n.resources.length > 100) throw Error("invalid admin resource page response");
-	let r = n.resources.map((e) => ic(e));
-	if (t !== null && !Ys(t) || r.some((e) => t !== null && e.resource.id >= t) || r.some((e, t) => t > 0 && e.resource.id >= r[t - 1].resource.id) || n.has_more && (r.length === 0 || n.next_before_id !== r.at(-1)?.resource.id)) throw Error("invalid admin resource cursor");
+	]) || !Array.isArray(n.resources) || typeof n.has_more != "boolean" || !(n.next_before_id === null || ec(n.next_before_id)) || n.has_more !== (n.next_before_id !== null) || n.resources.length > 100) throw Error("invalid admin resource page response");
+	let r = n.resources.map((e) => lc(e));
+	if (t !== null && !ec(t) || r.some((e) => t !== null && e.resource.id >= t) || r.some((e, t) => t > 0 && e.resource.id >= r[t - 1].resource.id) || n.has_more && (r.length === 0 || n.next_before_id !== r.at(-1)?.resource.id)) throw Error("invalid admin resource cursor");
 	return {
 		resources: r,
 		has_more: n.has_more,
 		next_before_id: n.next_before_id
 	};
 }
-function oc(e, t, n, r, i = "", a = t.publication) {
-	let o = Ga(e, t.resource_id), s = t.publication, c = o.publication, l = !1;
+function dc(e, t, n, r, i = "", a = t.publication) {
+	let o = Xa(e, t.resource_id), s = t.publication, c = o.publication, l = !1;
 	if (n === "publish" || n === "clear-publish" ? l = !s && (n === "publish" ? !t.active_block : !!t.active_block) && !o.active_block && !(!c || c.state !== "active" || c.publisher !== r || a && (c.id === a.id || c.public_id === a.public_id)) : n === "clear" ? l = !s && !!t.active_block && !c && !o.active_block : n === "revoke" ? l = !!s && !c && o.active_block?.reason === i : s && c && !t.active_block && !o.active_block && (l = c.id === s.id && c.publisher === s.publisher && c.published_at === s.published_at && (n === "rotate" ? s.state !== "hidden" && c.state === s.state && c.public_id !== s.public_id : c.public_id === s.public_id && (n === "hide" ? s.state === "active" && c.state === "hidden" : s.state === "hidden" && c.state === "active"))), !l) throw Error("publication outcome cannot be verified");
 	return o;
 }
-function sc(e, t, n) {
-	let r = qs(e);
-	if (!r || !Js(r, [
+function fc(e, t, n) {
+	let r = Qs(e);
+	if (!r || !$s(r, [
 		t,
 		"has_more",
 		"next_before_id"
-	]) || !Array.isArray(r[t]) || typeof r.has_more != "boolean" || !(r.next_before_id === null || Ys(r.next_before_id)) || r.has_more !== (r.next_before_id !== null)) throw Error("invalid admin page response");
-	let i = t === "groups" ? r[t].map(nc) : r[t].map(rc);
-	if (n !== null && !Ys(n) || i.some((e) => n !== null && e.id >= n) || i.some((e, t) => t > 0 && e.id >= i[t - 1].id) || r.has_more && (i.length === 0 || r.next_before_id !== i.at(-1)?.id)) throw Error("invalid admin page response");
+	]) || !Array.isArray(r[t]) || typeof r.has_more != "boolean" || !(r.next_before_id === null || ec(r.next_before_id)) || r.has_more !== (r.next_before_id !== null)) throw Error("invalid admin page response");
+	let i = t === "groups" ? r[t].map(sc) : r[t].map(cc);
+	if (n !== null && !ec(n) || i.some((e) => n !== null && e.id >= n) || i.some((e, t) => t > 0 && e.id >= i[t - 1].id) || r.has_more && (i.length === 0 || r.next_before_id !== i.at(-1)?.id)) throw Error("invalid admin page response");
 	return {
 		[t]: i,
 		has_more: r.has_more,
 		next_before_id: r.next_before_id
 	};
 }
-function cc(e, t = null) {
-	return sc(e, "groups", t);
+function pc(e, t = null) {
+	return fc(e, "groups", t);
 }
-function lc(e, t = null) {
-	return sc(e, "users", t);
+function mc(e, t = null) {
+	return fc(e, "users", t);
 }
-function uc(e, t) {
-	let n = qs(t), r = qs(e);
-	return n ? !!r && Object.entries(n).every(([e, t]) => uc(r?.[e], t)) : e === t;
+function hc(e, t) {
+	let n = Qs(t), r = Qs(e);
+	return n ? !!r && Object.entries(n).every(([e, t]) => hc(r?.[e], t)) : e === t;
 }
-function dc(e, t = {}) {
-	let n = qs(e);
-	if (!n || !Js(n, ["group"])) throw Error("invalid group response");
-	let r = nc(n.group);
-	if (!uc(r, t)) throw Error("invalid group target response");
+function gc(e, t = {}) {
+	let n = Qs(e);
+	if (!n || !$s(n, ["group"])) throw Error("invalid group response");
+	let r = sc(n.group);
+	if (!hc(r, t)) throw Error("invalid group target response");
 	return r;
 }
-function fc(e, t = {}) {
-	let n = qs(e);
-	if (!n || !Js(n, ["user"])) throw Error("invalid user response");
-	let r = rc(n.user);
-	if (!uc(r, t)) throw Error("invalid user target response");
+function _c(e, t = {}) {
+	let n = Qs(e);
+	if (!n || !$s(n, ["user"])) throw Error("invalid user response");
+	let r = cc(n.user);
+	if (!hc(r, t)) throw Error("invalid user target response");
 	return r;
 }
-function pc(e, t = {}) {
-	let n = qs(e), r = qs(n?.policy_override), i = $s(r?.capabilities, !0), a = ec(r?.numeric_limits, !0);
-	if (!n || !Js(n, ["policy_override"]) || !r || !Js(r, [
+function vc(e, t = {}) {
+	let n = Qs(e), r = Qs(n?.policy_override), i = ic(r?.capabilities, !0), a = ac(r?.numeric_limits, !0);
+	if (!n || !$s(n, ["policy_override"]) || !r || !$s(r, [
 		"user_id",
 		"policy_version",
 		"capabilities",
 		"numeric_limits",
 		"created_at",
 		"updated_at"
-	]) || !Ys(r.user_id) || !Ys(r.policy_version) || !i || !a || !Zs(r.created_at) || !Zs(r.updated_at)) throw Error("invalid policy override response");
-	if (!uc(r, t)) throw Error("invalid policy override target response");
+	]) || !ec(r.user_id) || !ec(r.policy_version) || !i || !a || !nc(r.created_at) || !nc(r.updated_at)) throw Error("invalid policy override response");
+	if (!hc(r, t)) throw Error("invalid policy override target response");
 	return r;
 }
-function mc(e, t) {
-	let n = qs(e);
-	if (!Ys(t) || !n || !Js(n, ["deleted_group_id"]) || n.deleted_group_id !== t) throw Error("invalid group deletion response");
+function yc(e, t) {
+	let n = Qs(e);
+	if (!ec(t) || !n || !$s(n, ["deleted_group_id"]) || n.deleted_group_id !== t) throw Error("invalid group deletion response");
 	return t;
 }
 //#endregion
 //#region src/AdminPanel.vue?vue&type=script&setup=true&lang.ts
-var hc = {
+var bc = {
 	key: 0,
 	class: "admin-panel",
 	"aria-labelledby": "admin-title"
-}, gc = { class: "admin-heading" }, _c = { class: "sequence" }, vc = { id: "admin-title" }, yc = ["disabled"], bc = {
+}, xc = { class: "admin-heading" }, Sc = { class: "sequence" }, Cc = { id: "admin-title" }, wc = ["disabled"], Tc = {
 	key: 1,
 	class: "status-line error",
 	role: "alert"
-}, xc = {
+}, Ec = {
 	key: 2,
 	class: "status-line error",
 	role: "alert"
-}, Sc = {
+}, Dc = {
 	key: 3,
 	class: "status-line error",
 	role: "alert"
-}, Cc = {
+}, Oc = {
 	key: 4,
 	class: "status-line error",
 	role: "alert"
-}, wc = {
+}, kc = {
 	key: 5,
 	class: "status-line",
 	role: "status"
-}, Tc = {
+}, Ac = {
 	key: 6,
 	class: "admin-stats",
 	"aria-labelledby": "admin-stats-title"
-}, Ec = { id: "admin-stats-title" }, Dc = ["disabled"], Oc = { class: "sr-only" }, kc = {
+}, jc = { id: "admin-stats-title" }, Mc = ["disabled"], Nc = { class: "sr-only" }, Pc = {
 	key: 0,
 	class: "admin-card"
-}, Ac = { class: "admin-note" }, jc = { class: "admin-actions" }, Mc = ["disabled"], Nc = { class: "admin-grid" }, Pc = { class: "admin-card" }, Fc = {
+}, Fc = { class: "admin-note" }, Ic = { class: "admin-actions" }, Lc = ["disabled"], Rc = { class: "admin-grid" }, zc = { class: "admin-card" }, Bc = {
 	value: "",
 	disabled: ""
-}, Ic = ["value"], Lc = ["disabled"], Rc = { class: "admin-card" }, zc = { value: "active" }, Bc = { value: "disabled" }, Vc = { class: "admin-policy" }, Hc = ["onUpdate:modelValue"], Uc = { class: "admin-limits" }, Wc = ["onUpdate:modelValue"], Gc = ["disabled"], Kc = { class: "admin-card" }, qc = { class: "admin-section-heading" }, Jc = {
+}, Vc = ["value"], Hc = ["disabled"], Uc = { class: "admin-card" }, Wc = { value: "active" }, Gc = { value: "disabled" }, Kc = { class: "admin-policy" }, qc = ["onUpdate:modelValue"], Jc = { class: "admin-limits" }, Yc = ["onUpdate:modelValue"], Xc = ["disabled"], Zc = { class: "admin-card" }, Qc = { class: "admin-section-heading" }, $c = {
 	key: 0,
 	class: "admin-empty"
-}, Yc = { class: "admin-list" }, Xc = ["onSubmit"], Zc = { class: "admin-identity" }, Qc = { class: "admin-inline" }, $c = ["onUpdate:modelValue"], el = ["onUpdate:modelValue"], tl = { value: "active" }, nl = { value: "disabled" }, rl = { class: "admin-policy" }, il = ["onUpdate:modelValue"], al = { class: "admin-limits" }, ol = ["onUpdate:modelValue"], sl = { class: "admin-actions" }, cl = ["disabled"], ll = ["disabled", "onClick"], ul = {
+}, el = { class: "admin-list" }, tl = ["onSubmit"], nl = { class: "admin-identity" }, rl = { class: "admin-inline" }, il = ["onUpdate:modelValue"], al = ["onUpdate:modelValue"], ol = { value: "active" }, sl = { value: "disabled" }, cl = { class: "admin-policy" }, ll = ["onUpdate:modelValue"], ul = { class: "admin-limits" }, dl = ["onUpdate:modelValue"], fl = { class: "admin-actions" }, pl = ["disabled"], ml = ["disabled", "onClick"], hl = {
 	key: 1,
 	class: "admin-note"
-}, dl = ["disabled"], fl = { class: "admin-card admin-resources" }, pl = { class: "admin-section-heading" }, ml = {
+}, gl = ["disabled"], _l = { class: "admin-card admin-resources" }, vl = { class: "admin-section-heading" }, yl = {
 	key: 0,
 	class: "admin-empty"
-}, hl = { class: "admin-list" }, gl = ["data-resource-id"], _l = { class: "admin-identity" }, vl = { class: "admin-resource-facts" }, yl = {
+}, bl = { class: "admin-list" }, xl = ["data-resource-id"], Sl = { class: "admin-identity" }, Cl = { class: "admin-resource-facts" }, wl = {
 	key: 0,
 	class: "admin-note"
-}, bl = { key: 1 }, xl = { key: 2 }, Sl = {
+}, Tl = { key: 1 }, El = { key: 2 }, Dl = {
 	key: 0,
 	class: "admin-publication-id"
-}, Cl = { class: "admin-actions" }, wl = ["onClick"], Tl = ["onClick"], El = ["onClick"], Dl = ["onClick"], Ol = ["onClick"], kl = ["onClick"], Al = ["onClick"], jl = ["onSubmit"], Ml = ["onUpdate:modelValue"], Nl = {
+}, Ol = { class: "admin-actions" }, kl = ["onClick"], Al = ["onClick"], jl = ["onClick"], Ml = ["onClick"], Nl = ["onClick"], Pl = ["onClick"], Fl = ["onClick"], Il = ["onSubmit"], Ll = ["onUpdate:modelValue"], Rl = {
 	class: "button button-danger",
 	type: "submit",
 	"data-govern": "revoke"
-}, Pl = ["disabled"], Fl = { class: "admin-card" }, Il = { class: "admin-section-heading" }, Ll = {
+}, zl = ["disabled"], Bl = { class: "admin-card" }, Vl = { class: "admin-section-heading" }, Hl = {
 	key: 0,
 	class: "admin-empty"
-}, Rl = { class: "admin-list" }, zl = { class: "admin-identity" }, Bl = { class: "admin-inline" }, Vl = [
+}, Ul = { class: "admin-list" }, Wl = { class: "admin-identity" }, Gl = { class: "admin-inline" }, Kl = [
 	"value",
 	"disabled",
 	"onChange"
-], Hl = ["value"], Ul = ["disabled", "onClick"], Wl = ["disabled", "onClick"], Gl = ["disabled"], Kl = {
+], ql = ["value"], Jl = ["disabled", "onClick"], Yl = ["disabled", "onClick"], Xl = ["disabled"], Zl = {
 	key: 1,
 	class: "admin-card"
-}, ql = { class: "admin-section-heading" }, Jl = { class: "admin-note" }, Yl = { class: "admin-policy admin-override" }, Xl = ["onUpdate:modelValue"], Zl = { value: "" }, Ql = { value: "true" }, $l = { value: "false" }, eu = { class: "admin-limits admin-override" }, tu = ["onUpdate:modelValue", "placeholder"], nu = { class: "admin-actions" }, ru = ["disabled"], iu = ["disabled"], au = /* @__PURE__ */ Cn({
+}, Ql = { class: "admin-section-heading" }, $l = { class: "admin-note" }, eu = { class: "admin-policy admin-override" }, tu = ["onUpdate:modelValue"], nu = { value: "" }, ru = { value: "true" }, iu = { value: "false" }, au = { class: "admin-limits admin-override" }, ou = ["onUpdate:modelValue", "placeholder"], su = { class: "admin-actions" }, cu = ["disabled"], lu = ["disabled"], uu = /* @__PURE__ */ Cn({
 	__name: "AdminPanel",
 	setup(e) {
 		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G(!1), a = /* @__PURE__ */ G(!1), o = /* @__PURE__ */ G(!1), s = /* @__PURE__ */ G(!1), c = /* @__PURE__ */ G(!1), l = /* @__PURE__ */ G(!1), u = null, d = /* @__PURE__ */ G(null), f = /* @__PURE__ */ G(null), p = /* @__PURE__ */ G(!1), m = /* @__PURE__ */ G([]), h = /* @__PURE__ */ G([]), g = /* @__PURE__ */ G(null), _ = /* @__PURE__ */ G(null), v = /* @__PURE__ */ G([]), y = /* @__PURE__ */ G(!1), b = /* @__PURE__ */ G(null), x = /* @__PURE__ */ G({}), S = /* @__PURE__ */ new Map(), C = /* @__PURE__ */ G(!1), w = /* @__PURE__ */ G(!1), ee = /* @__PURE__ */ G(null), T = /* @__PURE__ */ G(null), te = /* @__PURE__ */ G(""), E = /* @__PURE__ */ G(""), ne = /* @__PURE__ */ G({}), D = /* @__PURE__ */ G(re()), O = /* @__PURE__ */ G({
 			username: "",
 			password: "",
 			group_id: ""
-		}), k = /* @__PURE__ */ G(ie()), A = 0, j = 0, M = yi(() => t.value === "en" ? {
+		}), k = /* @__PURE__ */ G(ie()), A = 0, j = 0, M = bi(() => t.value === "en" ? {
 			recycled: "Recycled",
 			publish: "Publish for owner",
 			hide: "Hide",
@@ -6124,7 +6142,7 @@ var hc = {
 			indexingEnable: "开启索引",
 			indexingDisable: "关闭索引",
 			indexingConfirm: "允许搜索引擎索引公开目录？"
-		}), N = yi(() => t.value === "en" ? {
+		}), N = bi(() => t.value === "en" ? {
 			can_login: "Sign in",
 			can_upload_web: "Web upload",
 			can_upload_api: "API upload",
@@ -6140,7 +6158,7 @@ var hc = {
 			can_create_private_share: "创建分享",
 			can_share_folder: "分享文件夹",
 			can_create_api_token: "API Token"
-		}), P = yi(() => t.value === "en" ? {
+		}), P = bi(() => t.value === "en" ? {
 			storage_quota_bytes: "Storage quota",
 			max_file_size_bytes: "File size limit",
 			max_file_count: "File count limit",
@@ -6161,14 +6179,14 @@ var hc = {
 			return {
 				name: "",
 				status: "active",
-				capabilities: Object.fromEntries(Gs.map((e) => [e, !0])),
-				numeric_limits: Object.fromEntries(Ks.map((e) => [e, 0]))
+				capabilities: Object.fromEntries(Xs.map((e) => [e, !0])),
+				numeric_limits: Object.fromEntries(Zs.map((e) => [e, 0]))
 			};
 		}
 		function ie() {
 			return {
-				capabilities: Object.fromEntries(Gs.map((e) => [e, ""])),
-				numeric_limits: Object.fromEntries(Ks.map((e) => [e, ""]))
+				capabilities: Object.fromEntries(Xs.map((e) => [e, ""])),
+				numeric_limits: Object.fromEntries(Zs.map((e) => [e, ""]))
 			};
 		}
 		function F(e) {
@@ -6237,8 +6255,8 @@ var hc = {
 				let [t, r, i] = await Promise.all([
 					window.gfsAdminAPI.listGroups(null),
 					window.gfsAdminAPI.listUsers(null),
-					window.gfsAdminAPI.listAdminResources(null).then((e) => ac(e)).catch(() => null)
-				]), a = cc(t), o = lc(r), s = i;
+					window.gfsAdminAPI.listAdminResources(null).then((e) => uc(e)).catch(() => null)
+				]), a = pc(t), o = mc(r), s = i;
 				if (!n.value || e !== A) return;
 				m.value = a.groups, h.value = o.users, c.value = !s, s && (v.value = s.resources, Se(), y.value = s.has_more, b.value = s.next_before_id), C.value = a.has_more, ee.value = a.next_before_id, w.value = o.has_more, T.value = o.next_before_id, ne.value = Object.fromEntries(m.value.map((e) => [e.id, F(e)])), g.value && await Ne(g.value), l.value && u && (await u(), e === A && (l.value = !1, u = null, I("success", M.value.saved)));
 			} catch {
@@ -6252,7 +6270,7 @@ var hc = {
 			let e = A, t = b.value;
 			i.value = !0, o.value = !1;
 			try {
-				let n = ac(await window.gfsAdminAPI.listAdminResources(t), t);
+				let n = uc(await window.gfsAdminAPI.listAdminResources(t), t);
 				if (e !== A) return;
 				v.value = [...v.value, ...n.resources], Se(), y.value = n.has_more, b.value = n.next_before_id, c.value = !1;
 			} catch {
@@ -6265,7 +6283,7 @@ var hc = {
 			let e = A, t = ++j;
 			s.value = !1;
 			try {
-				let n = Qa(await window.gfsAdminAPI.stats());
+				let n = ro(await window.gfsAdminAPI.stats());
 				t === j && e === A && r.value && (d.value = n);
 			} catch {
 				t === j && e === A && (d.value = null, s.value = !0);
@@ -6279,7 +6297,7 @@ var hc = {
 			let e = A, t = ee.value;
 			i.value = !0, o.value = !1;
 			try {
-				let n = cc(await window.gfsAdminAPI.listGroups(t), t);
+				let n = pc(await window.gfsAdminAPI.listGroups(t), t);
 				if (e !== A) return;
 				m.value = [...m.value, ...n.groups], C.value = n.has_more, ee.value = n.next_before_id, n.groups.forEach((e) => de(e));
 			} catch {
@@ -6293,7 +6311,7 @@ var hc = {
 			let e = A, t = T.value;
 			i.value = !0, o.value = !1;
 			try {
-				let n = lc(await window.gfsAdminAPI.listUsers(t), t);
+				let n = mc(await window.gfsAdminAPI.listUsers(t), t);
 				if (e !== A) return;
 				h.value = [...h.value, ...n.users], w.value = n.has_more, T.value = n.next_before_id;
 			} catch {
@@ -6302,7 +6320,7 @@ var hc = {
 				e === A && (i.value = !1);
 			}
 		}
-		let B = (e) => eo(e, t.value);
+		let B = (e) => ao(e, t.value);
 		function ve(e) {
 			let t = typeof e == "object" && e && "status" in e ? Number(e.status) : 0;
 			return ![
@@ -6352,7 +6370,7 @@ var hc = {
 			v.value = v.value.map((t) => t.resource.id === e.resource.id ? e : t), Se();
 		}
 		async function U(e) {
-			return ic(await H(window.gfsAdminAPI.getAdminResource(e.resource.id)), e.resource.id, e.owner_user_id);
+			return lc(await H(window.gfsAdminAPI.getAdminResource(e.resource.id)), e.resource.id, e.owner_user_id);
 		}
 		async function we(e) {
 			if (a.value || i.value || l.value) return;
@@ -6387,7 +6405,7 @@ var hc = {
 				let r = t.value === "en" ? n === "revoke" ? "The old URLs can never be restored." : n === "rotate" ? "Old URLs will stop working." : "This makes the resource publicly accessible." : n === "revoke" ? "旧链接将永久失效，不能恢复。" : n === "rotate" ? "旧链接将立即失效。" : "资源将可被匿名访问。";
 				if (!window.confirm(`${f[n]}: ${e.resource.name}? ${r}`)) return;
 			}
-			let p = (e) => oc(e, o, n, u, d, s);
+			let p = (e) => dc(e, o, n, u, d, s);
 			await ye(async () => {
 				try {
 					let t = n === "publish" ? window.gfsAdminAPI.publishResource(e.resource.id) : n === "clear" || n === "clear-publish" ? window.gfsAdminAPI.clearPublicationBlock(e.resource.id, n === "clear-publish") : window.gfsAdminAPI.mutatePublication(o.publication.id, n, d), r = p(await H(t));
@@ -6412,7 +6430,7 @@ var hc = {
 		async function Ee(e) {
 			let t = null;
 			for (; r.value;) {
-				let n = lc(await H(window.gfsAdminAPI.listUsers(t)), t), r = n.users.find((t) => t.id === e);
+				let n = mc(await H(window.gfsAdminAPI.listUsers(t)), t), r = n.users.find((t) => t.id === e);
 				if (r) return r;
 				if (!n.has_more || n.users.at(-1).id < e) break;
 				t = n.next_before_id;
@@ -6426,7 +6444,7 @@ var hc = {
 				numeric_limits: { ...D.value.numeric_limits }
 			};
 			await ye(async () => {
-				let t = dc(await H(window.gfsAdminAPI.createGroup(e)), {
+				let t = gc(await H(window.gfsAdminAPI.createGroup(e)), {
 					...e,
 					status: e.status,
 					system_key: null,
@@ -6447,10 +6465,10 @@ var hc = {
 				system_key: e.system_key,
 				policy_version: e.policy_version + 1
 			};
-			await ye(async () => be(dc(await H(window.gfsAdminAPI.replaceGroup(e.id, {
+			await ye(async () => be(gc(await H(window.gfsAdminAPI.replaceGroup(e.id, {
 				expected_policy_version: e.policy_version,
 				...t
-			})), n)), async () => be(dc(await H(window.gfsAdminAPI.getGroup(e.id)), n)));
+			})), n)), async () => be(gc(await H(window.gfsAdminAPI.getGroup(e.id)), n)));
 		}
 		async function ke(e) {
 			if (e.system_key || l.value || !window.confirm(t.value === "en" ? `Delete ${e.name}?` : `确定删除 ${e.name}？`)) return;
@@ -6458,7 +6476,7 @@ var hc = {
 				m.value = m.value.filter((t) => t.id !== e.id);
 			}, r = A;
 			await ye(async () => {
-				mc(await H(window.gfsAdminAPI.deleteGroup(e.id)), e.id), n();
+				yc(await H(window.gfsAdminAPI.deleteGroup(e.id)), e.id), n();
 			}, async () => {
 				try {
 					await H(window.gfsAdminAPI.getGroup(e.id));
@@ -6479,7 +6497,7 @@ var hc = {
 				group_id: Number(O.value.group_id)
 			};
 			O.value.password = "", await ye(async () => {
-				let t = fc(await H(window.gfsAdminAPI.createUser(e)), {
+				let t = _c(await H(window.gfsAdminAPI.createUser(e)), {
 					username: e.username,
 					role: "user",
 					status: "active",
@@ -6500,8 +6518,8 @@ var hc = {
 				status: t,
 				group: { id: e.group.id }
 			};
-			await ye(async () => xe(fc(await H(window.gfsAdminAPI.setUserStatus(e.id, t)), n)), async () => {
-				xe(fc({ user: await Ee(e.id) }, n));
+			await ye(async () => xe(_c(await H(window.gfsAdminAPI.setUserStatus(e.id, t)), n)), async () => {
+				xe(_c({ user: await Ee(e.id) }, n));
 			});
 		}
 		async function Me(e, t) {
@@ -6513,15 +6531,15 @@ var hc = {
 				status: e.status,
 				group: { id: Number(t) }
 			};
-			await ye(async () => xe(fc(await H(window.gfsAdminAPI.setUserGroup(e.id, Number(t))), n)), async () => {
-				xe(fc({ user: await Ee(e.id) }, n));
+			await ye(async () => xe(_c(await H(window.gfsAdminAPI.setUserGroup(e.id, Number(t))), n)), async () => {
+				xe(_c({ user: await Ee(e.id) }, n));
 			});
 		}
 		async function Ne(e) {
 			let t = A;
 			g.value = e, _.value = null;
 			try {
-				let n = pc(await window.gfsAdminAPI.getOverride(e.id), { user_id: e.id });
+				let n = vc(await window.gfsAdminAPI.getOverride(e.id), { user_id: e.id });
 				if (t !== A || g.value?.id !== e.id) return;
 				k.value = ie(), Pe(n);
 			} catch {
@@ -6529,16 +6547,16 @@ var hc = {
 			}
 		}
 		function Pe(e) {
-			g.value?.id === e.user_id && (_.value = e, Gs.forEach((t) => {
+			g.value?.id === e.user_id && (_.value = e, Xs.forEach((t) => {
 				k.value.capabilities[t] = e.capabilities[t] === null ? "" : String(e.capabilities[t]);
-			}), Ks.forEach((t) => {
+			}), Zs.forEach((t) => {
 				k.value.numeric_limits[t] = e.numeric_limits[t] === null ? "" : String(e.numeric_limits[t]);
 			}));
 		}
 		async function Fe() {
 			let e = g.value, t = _.value;
 			if (!e || !t) return;
-			let n = Object.fromEntries(Gs.map((e) => [e, k.value.capabilities[e] === "" ? null : k.value.capabilities[e] === "true"])), r = Object.fromEntries(Ks.map((e) => [e, k.value.numeric_limits[e] === "" ? null : Number(k.value.numeric_limits[e])]));
+			let n = Object.fromEntries(Xs.map((e) => [e, k.value.capabilities[e] === "" ? null : k.value.capabilities[e] === "true"])), r = Object.fromEntries(Zs.map((e) => [e, k.value.numeric_limits[e] === "" ? null : Number(k.value.numeric_limits[e])]));
 			if (Object.values(r).some((e) => e !== null && (!Number.isSafeInteger(e) || e < 0))) {
 				I("error", M.value.error);
 				return;
@@ -6549,21 +6567,21 @@ var hc = {
 				capabilities: n,
 				numeric_limits: r
 			};
-			await ye(async () => Pe(pc(await H(window.gfsAdminAPI.replaceOverride(e.id, {
+			await ye(async () => Pe(vc(await H(window.gfsAdminAPI.replaceOverride(e.id, {
 				expected_policy_version: t.policy_version,
 				capabilities: n,
 				numeric_limits: r
-			})), i)), async () => Pe(pc(await H(window.gfsAdminAPI.getOverride(e.id)), i)));
+			})), i)), async () => Pe(vc(await H(window.gfsAdminAPI.getOverride(e.id)), i)));
 		}
 		async function Ie() {
 			let e = g.value, t = _.value;
 			if (!e || !t) return;
 			let n = {
 				user_id: e.id,
-				capabilities: Object.fromEntries(Gs.map((e) => [e, null])),
-				numeric_limits: Object.fromEntries(Ks.map((e) => [e, null]))
+				capabilities: Object.fromEntries(Xs.map((e) => [e, null])),
+				numeric_limits: Object.fromEntries(Zs.map((e) => [e, null]))
 			}, r = (e) => {
-				let r = pc(e, n);
+				let r = vc(e, n);
 				if (r.policy_version <= t.policy_version) throw Error("override version did not advance");
 				Pe(r);
 			};
@@ -6580,28 +6598,28 @@ var hc = {
 			window.addEventListener("gfs:session", Le), window.addEventListener("gfs:locale", Re), document.getElementById("app-view")?.hidden === !1 && (n.value = !0, r.value = document.body.dataset.role === "admin", r.value && he());
 		}), Pn(() => {
 			se(), window.removeEventListener("gfs:session", Le), window.removeEventListener("gfs:locale", Re);
-		}), (e, t) => r.value ? (Y(), X("section", hc, [
-			Z("header", gc, [Z("div", null, [
-				Z("p", _c, z(M.value.sequence), 1),
-				Z("h2", vc, z(M.value.title), 1),
+		}), (e, t) => r.value ? (Y(), X("section", bc, [
+			Z("header", xc, [Z("div", null, [
+				Z("p", Sc, z(M.value.sequence), 1),
+				Z("h2", Cc, z(M.value.title), 1),
 				Z("p", null, z(M.value.description), 1)
 			]), Z("button", {
 				class: "button button-quiet",
 				type: "button",
 				disabled: i.value || a.value,
 				onClick: he
-			}, z(M.value.refresh), 9, yc)]),
+			}, z(M.value.refresh), 9, wc)]),
 			te.value ? (Y(), X("p", {
 				key: 0,
 				class: oe(["status-line", { error: E.value === "error" }]),
 				role: "status"
 			}, z(te.value), 3)) : Q("", !0),
-			o.value ? (Y(), X("p", bc, z(M.value.error), 1)) : Q("", !0),
-			s.value ? (Y(), X("p", xc, z(M.value.siteStats) + ": " + z(M.value.error), 1)) : Q("", !0),
-			c.value ? (Y(), X("p", Sc, z(M.value.resources) + ": " + z(M.value.error), 1)) : Q("", !0),
-			p.value ? (Y(), X("p", Cc, z(M.value.indexing) + ": " + z(M.value.error), 1)) : Q("", !0),
-			i.value && !h.value.length && !m.value.length ? (Y(), X("p", wc, z(M.value.loading), 1)) : Q("", !0),
-			d.value ? (Y(), X("section", Tc, [Z("h3", Ec, z(M.value.siteStats), 1), Z("div", null, [Z("article", null, [
+			o.value ? (Y(), X("p", Tc, z(M.value.error), 1)) : Q("", !0),
+			s.value ? (Y(), X("p", Ec, z(M.value.siteStats) + ": " + z(M.value.error), 1)) : Q("", !0),
+			c.value ? (Y(), X("p", Dc, z(M.value.resources) + ": " + z(M.value.error), 1)) : Q("", !0),
+			p.value ? (Y(), X("p", Oc, z(M.value.indexing) + ": " + z(M.value.error), 1)) : Q("", !0),
+			i.value && !h.value.length && !m.value.length ? (Y(), X("p", kc, z(M.value.loading), 1)) : Q("", !0),
+			d.value ? (Y(), X("section", Ac, [Z("h3", jc, z(M.value.siteStats), 1), Z("div", null, [Z("article", null, [
 				Z("span", null, z(M.value.stored), 1),
 				Z("strong", null, z(B(d.value.storage.committed_bytes)), 1),
 				Z("small", null, z(d.value.storage.committed_count) + " " + z(M.value.files) + " · " + z(B(d.value.storage.reserved_bytes)) + " " + z(M.value.pending), 1)
@@ -6614,20 +6632,20 @@ var hc = {
 				class: "admin-controls",
 				disabled: a.value || i.value || l.value
 			}, [
-				Z("legend", Oc, z(M.value.title), 1),
-				f.value ? (Y(), X("section", kc, [
+				Z("legend", Nc, z(M.value.title), 1),
+				f.value ? (Y(), X("section", Pc, [
 					Z("h3", null, z(M.value.indexing), 1),
-					Z("p", Ac, z(M.value.indexingHint), 1),
-					Z("div", jc, [Z("strong", null, z(f.value.enabled ? M.value.active : M.value.disabled), 1), Z("button", {
+					Z("p", Fc, z(M.value.indexingHint), 1),
+					Z("div", Ic, [Z("strong", null, z(f.value.enabled ? M.value.active : M.value.disabled), 1), Z("button", {
 						class: "button button-secondary",
 						type: "button",
 						disabled: a.value || i.value || l.value,
 						onClick: R
-					}, z(f.value.enabled ? M.value.indexingDisable : M.value.indexingEnable), 9, Mc)])
+					}, z(f.value.enabled ? M.value.indexingDisable : M.value.indexingEnable), 9, Lc)])
 				])) : Q("", !0),
-				Z("div", Nc, [Z("section", Pc, [Z("h3", null, z(M.value.createUser), 1), Z("form", {
+				Z("div", Rc, [Z("section", zc, [Z("h3", null, z(M.value.createUser), 1), Z("form", {
 					class: "admin-form",
-					onSubmit: xa(Ae, ["prevent"])
+					onSubmit: Sa(Ae, ["prevent"])
 				}, [
 					Z("label", null, [Z("span", null, z(M.value.username), 1), K(Z("input", {
 						"onUpdate:modelValue": t[0] ||= (e) => O.value.username = e,
@@ -6648,18 +6666,18 @@ var hc = {
 					Z("label", null, [Z("span", null, z(M.value.group), 1), K(Z("select", {
 						"onUpdate:modelValue": t[2] ||= (e) => O.value.group_id = e,
 						required: ""
-					}, [Z("option", Fc, z(M.value.group), 1), (Y(!0), X(J, null, q(m.value, (e) => (Y(), X("option", {
+					}, [Z("option", Bc, z(M.value.group), 1), (Y(!0), X(J, null, q(m.value, (e) => (Y(), X("option", {
 						key: e.id,
 						value: String(e.id)
-					}, z(e.name), 9, Ic))), 128))], 512), [[ma, O.value.group_id]])]),
+					}, z(e.name), 9, Vc))), 128))], 512), [[ha, O.value.group_id]])]),
 					Z("button", {
 						class: "button button-primary",
 						type: "submit",
 						disabled: a.value || i.value
-					}, z(M.value.create), 9, Lc)
-				], 32)]), Z("section", Rc, [Z("h3", null, z(M.value.newGroup), 1), Z("form", {
+					}, z(M.value.create), 9, Hc)
+				], 32)]), Z("section", Uc, [Z("h3", null, z(M.value.newGroup), 1), Z("form", {
 					class: "admin-form",
-					onSubmit: xa(De, ["prevent"])
+					onSubmit: Sa(De, ["prevent"])
 				}, [
 					Z("label", null, [Z("span", null, z(M.value.name), 1), K(Z("input", {
 						"onUpdate:modelValue": t[3] ||= (e) => D.value.name = e,
@@ -6671,16 +6689,16 @@ var hc = {
 						void 0,
 						{ trim: !0 }
 					]])]),
-					Z("label", null, [Z("span", null, z(M.value.status), 1), K(Z("select", { "onUpdate:modelValue": t[4] ||= (e) => D.value.status = e }, [Z("option", zc, z(M.value.active), 1), Z("option", Bc, z(M.value.disabled), 1)], 512), [[ma, D.value.status]])]),
-					Z("div", Vc, [(Y(!0), X(J, null, q(zt(Gs), (e) => (Y(), X("label", { key: e }, [K(Z("input", {
+					Z("label", null, [Z("span", null, z(M.value.status), 1), K(Z("select", { "onUpdate:modelValue": t[4] ||= (e) => D.value.status = e }, [Z("option", Wc, z(M.value.active), 1), Z("option", Gc, z(M.value.disabled), 1)], 512), [[ha, D.value.status]])]),
+					Z("div", Kc, [(Y(!0), X(J, null, q(zt(Xs), (e) => (Y(), X("label", { key: e }, [K(Z("input", {
 						"onUpdate:modelValue": (t) => D.value.capabilities[e] = t,
 						type: "checkbox"
-					}, null, 8, Hc), [[fa, D.value.capabilities[e]]]), Z("span", null, z(N.value[e]), 1)]))), 128))]),
-					Z("div", Uc, [(Y(!0), X(J, null, q(zt(Ks), (e) => (Y(), X("label", { key: e }, [Z("span", null, z(P.value[e]), 1), K(Z("input", {
+					}, null, 8, qc), [[pa, D.value.capabilities[e]]]), Z("span", null, z(N.value[e]), 1)]))), 128))]),
+					Z("div", Jc, [(Y(!0), X(J, null, q(zt(Zs), (e) => (Y(), X("label", { key: e }, [Z("span", null, z(P.value[e]), 1), K(Z("input", {
 						"onUpdate:modelValue": (t) => D.value.numeric_limits[e] = t,
 						type: "number",
 						min: "0"
-					}, null, 8, Wc), [[
+					}, null, 8, Yc), [[
 						$,
 						D.value.numeric_limits[e],
 						void 0,
@@ -6690,145 +6708,145 @@ var hc = {
 						class: "button button-primary",
 						type: "submit",
 						disabled: a.value || i.value
-					}, z(M.value.create), 9, Gc)
+					}, z(M.value.create), 9, Xc)
 				], 32)])]),
-				Z("section", Kc, [
-					Z("div", qc, [Z("h3", null, z(M.value.groups), 1), Z("span", null, z(m.value.length), 1)]),
-					!m.value.length && !i.value ? (Y(), X("p", Jc, z(M.value.empty), 1)) : Q("", !0),
-					Z("ul", Yc, [(Y(!0), X(J, null, q(m.value, (e) => (Y(), X("li", { key: e.id }, [Z("form", {
+				Z("section", Zc, [
+					Z("div", Qc, [Z("h3", null, z(M.value.groups), 1), Z("span", null, z(m.value.length), 1)]),
+					!m.value.length && !i.value ? (Y(), X("p", $c, z(M.value.empty), 1)) : Q("", !0),
+					Z("ul", el, [(Y(!0), X(J, null, q(m.value, (e) => (Y(), X("li", { key: e.id }, [Z("form", {
 						class: "admin-group-row",
-						onSubmit: xa((t) => Oe(e), ["prevent"])
+						onSubmit: Sa((t) => Oe(e), ["prevent"])
 					}, [
-						Z("div", Zc, [Z("strong", null, z(e.name), 1), Z("small", null, "#" + z(e.id) + " · " + z(e.system_key || M.value.policy), 1)]),
-						Z("div", Qc, [Z("label", null, [Z("span", null, z(M.value.name), 1), K(Z("input", {
+						Z("div", nl, [Z("strong", null, z(e.name), 1), Z("small", null, "#" + z(e.id) + " · " + z(e.system_key || M.value.policy), 1)]),
+						Z("div", rl, [Z("label", null, [Z("span", null, z(M.value.name), 1), K(Z("input", {
 							"onUpdate:modelValue": (t) => de(e).name = t,
 							required: "",
 							maxlength: "255"
-						}, null, 8, $c), [[
+						}, null, 8, il), [[
 							$,
 							de(e).name,
 							void 0,
 							{ trim: !0 }
-						]])]), Z("label", null, [Z("span", null, z(M.value.status), 1), K(Z("select", { "onUpdate:modelValue": (t) => de(e).status = t }, [Z("option", tl, z(M.value.active), 1), Z("option", nl, z(M.value.disabled), 1)], 8, el), [[ma, de(e).status]])])]),
-						Z("div", rl, [(Y(!0), X(J, null, q(zt(Gs), (t) => (Y(), X("label", { key: t }, [K(Z("input", {
+						]])]), Z("label", null, [Z("span", null, z(M.value.status), 1), K(Z("select", { "onUpdate:modelValue": (t) => de(e).status = t }, [Z("option", ol, z(M.value.active), 1), Z("option", sl, z(M.value.disabled), 1)], 8, al), [[ha, de(e).status]])])]),
+						Z("div", cl, [(Y(!0), X(J, null, q(zt(Xs), (t) => (Y(), X("label", { key: t }, [K(Z("input", {
 							"onUpdate:modelValue": (n) => de(e).capabilities[t] = n,
 							type: "checkbox"
-						}, null, 8, il), [[fa, de(e).capabilities[t]]]), Z("span", null, z(N.value[t]), 1)]))), 128))]),
-						Z("div", al, [(Y(!0), X(J, null, q(zt(Ks), (t) => (Y(), X("label", { key: t }, [Z("span", null, z(P.value[t]), 1), K(Z("input", {
+						}, null, 8, ll), [[pa, de(e).capabilities[t]]]), Z("span", null, z(N.value[t]), 1)]))), 128))]),
+						Z("div", ul, [(Y(!0), X(J, null, q(zt(Zs), (t) => (Y(), X("label", { key: t }, [Z("span", null, z(P.value[t]), 1), K(Z("input", {
 							"onUpdate:modelValue": (n) => de(e).numeric_limits[t] = n,
 							type: "number",
 							min: "0"
-						}, null, 8, ol), [[
+						}, null, 8, dl), [[
 							$,
 							de(e).numeric_limits[t],
 							void 0,
 							{ number: !0 }
 						]])]))), 128))]),
-						Z("div", sl, [Z("button", {
+						Z("div", fl, [Z("button", {
 							class: "button button-secondary",
 							type: "submit",
 							disabled: a.value || i.value
-						}, z(M.value.save), 9, cl), e.system_key ? (Y(), X("span", ul, z(M.value.system), 1)) : (Y(), X("button", {
+						}, z(M.value.save), 9, pl), e.system_key ? (Y(), X("span", hl, z(M.value.system), 1)) : (Y(), X("button", {
 							key: 0,
 							class: "button button-quiet",
 							type: "button",
 							disabled: a.value || i.value,
 							onClick: (t) => ke(e)
-						}, z(M.value.delete), 9, ll))])
-					], 40, Xc)]))), 128))]),
+						}, z(M.value.delete), 9, ml))])
+					], 40, tl)]))), 128))]),
 					C.value ? (Y(), X("button", {
 						key: 1,
 						class: "button button-secondary",
 						type: "button",
 						disabled: a.value || i.value,
 						onClick: ge
-					}, z(M.value.more), 9, dl)) : Q("", !0)
+					}, z(M.value.more), 9, gl)) : Q("", !0)
 				]),
-				Z("section", fl, [
-					Z("div", pl, [Z("h3", null, z(M.value.resources), 1), Z("span", null, z(v.value.length), 1)]),
-					!v.value.length && !i.value ? (Y(), X("p", ml, z(M.value.empty), 1)) : Q("", !0),
-					Z("ul", hl, [(Y(!0), X(J, null, q(v.value, (e) => (Y(), X("li", {
+				Z("section", _l, [
+					Z("div", vl, [Z("h3", null, z(M.value.resources), 1), Z("span", null, z(v.value.length), 1)]),
+					!v.value.length && !i.value ? (Y(), X("p", yl, z(M.value.empty), 1)) : Q("", !0),
+					Z("ul", bl, [(Y(!0), X(J, null, q(v.value, (e) => (Y(), X("li", {
 						key: e.resource.id,
 						class: "admin-resource-row",
 						"data-resource-id": e.resource.id
 					}, [
-						Z("div", _l, [Z("strong", null, z(e.resource.name), 1), Z("small", null, "#" + z(e.resource.id) + " · " + z(e.resource.type) + " · owner #" + z(e.owner_user_id), 1)]),
-						Z("div", vl, [
+						Z("div", Sl, [Z("strong", null, z(e.resource.name), 1), Z("small", null, "#" + z(e.resource.id) + " · " + z(e.resource.type) + " · owner #" + z(e.owner_user_id), 1)]),
+						Z("div", Cl, [
 							Z("span", null, z(e.resource.title || e.resource.description || "—"), 1),
 							Z("span", null, z(B(e.resource.size_bytes)), 1),
 							Z("span", null, z(e.resource.state === "active" ? M.value.active : M.value.recycled), 1),
-							e.publication_state.active_block ? (Y(), X("span", yl, z(M.value.blocked) + ": " + z(e.publication_state.active_block.reason), 1)) : e.publication_state.publication ? (Y(), X("span", bl, z(e.publication_state.publication.state === "active" ? M.value.publication : e.publication_state.publication.state === "hidden" ? M.value.hidden : M.value.unpublished), 1)) : (Y(), X("span", xl, z(M.value.noPublication), 1))
+							e.publication_state.active_block ? (Y(), X("span", wl, z(M.value.blocked) + ": " + z(e.publication_state.active_block.reason), 1)) : e.publication_state.publication ? (Y(), X("span", Tl, z(e.publication_state.publication.state === "active" ? M.value.publication : e.publication_state.publication.state === "hidden" ? M.value.hidden : M.value.unpublished), 1)) : (Y(), X("span", El, z(M.value.noPublication), 1))
 						]),
-						e.publication_state.publication ? (Y(), X("small", Sl, "Publication #" + z(e.publication_state.publication.id) + " · " + z(e.publication_state.publication.publisher) + " · " + z(e.publication_state.publication.public_id), 1)) : Q("", !0),
-						Z("div", Cl, [Z("button", {
+						e.publication_state.publication ? (Y(), X("small", Dl, "Publication #" + z(e.publication_state.publication.id) + " · " + z(e.publication_state.publication.publisher) + " · " + z(e.publication_state.publication.public_id), 1)) : Q("", !0),
+						Z("div", Ol, [Z("button", {
 							class: "button button-quiet",
 							type: "button",
 							"data-govern": "read",
 							onClick: (t) => we(e)
-						}, z(M.value.recheck), 9, wl), e.publication_state.active_block ? (Y(), X(J, { key: 0 }, [Z("button", {
+						}, z(M.value.recheck), 9, kl), e.publication_state.active_block ? (Y(), X(J, { key: 0 }, [Z("button", {
 							class: "button button-secondary",
 							type: "button",
 							"data-govern": "clear",
 							onClick: (t) => Te(e, "clear")
-						}, z(M.value.clearBlock), 9, Tl), e.resource.state === "active" ? (Y(), X("button", {
+						}, z(M.value.clearBlock), 9, Al), e.resource.state === "active" ? (Y(), X("button", {
 							key: 0,
 							class: "button button-secondary",
 							type: "button",
 							"data-govern": "clear-publish",
 							onClick: (t) => Te(e, "clear-publish")
-						}, z(M.value.clearPublish), 9, El)) : Q("", !0)], 64)) : e.resource.state === "active" ? (Y(), X(J, { key: 1 }, [e.publication_state.publication ? (Y(), X(J, { key: 1 }, [
+						}, z(M.value.clearPublish), 9, jl)) : Q("", !0)], 64)) : e.resource.state === "active" ? (Y(), X(J, { key: 1 }, [e.publication_state.publication ? (Y(), X(J, { key: 1 }, [
 							e.publication_state.publication.state === "active" ? (Y(), X("button", {
 								key: 0,
 								class: "button button-secondary",
 								type: "button",
 								"data-govern": "hide",
 								onClick: (t) => Te(e, "hide")
-							}, z(M.value.hide), 9, Ol)) : Q("", !0),
+							}, z(M.value.hide), 9, Nl)) : Q("", !0),
 							e.publication_state.publication.state === "hidden" ? (Y(), X("button", {
 								key: 1,
 								class: "button button-secondary",
 								type: "button",
 								"data-govern": "unhide",
 								onClick: (t) => Te(e, "unhide")
-							}, z(M.value.unhide), 9, kl)) : Q("", !0),
+							}, z(M.value.unhide), 9, Pl)) : Q("", !0),
 							e.publication_state.publication.state === "hidden" ? Q("", !0) : (Y(), X("button", {
 								key: 2,
 								class: "button button-secondary",
 								type: "button",
 								"data-govern": "rotate",
 								onClick: (t) => Te(e, "rotate")
-							}, z(M.value.rotate), 9, Al)),
+							}, z(M.value.rotate), 9, Fl)),
 							Z("form", {
 								class: "admin-revoke",
-								onSubmit: xa((t) => Te(e, "revoke"), ["prevent"])
+								onSubmit: Sa((t) => Te(e, "revoke"), ["prevent"])
 							}, [Z("label", null, [Z("span", null, z(M.value.reason), 1), K(Z("input", {
 								"onUpdate:modelValue": (t) => x.value[e.resource.id] = t,
 								required: "",
 								maxlength: "2048"
-							}, null, 8, Ml), [[$, x.value[e.resource.id]]])]), Z("button", Nl, z(M.value.revoke), 1)], 40, jl)
+							}, null, 8, Ll), [[$, x.value[e.resource.id]]])]), Z("button", Rl, z(M.value.revoke), 1)], 40, Il)
 						], 64)) : (Y(), X("button", {
 							key: 0,
 							class: "button button-secondary",
 							type: "button",
 							"data-govern": "publish",
 							onClick: (t) => Te(e, "publish")
-						}, z(M.value.publish), 9, Dl))], 64)) : Q("", !0)])
-					], 8, gl))), 128))]),
+						}, z(M.value.publish), 9, Ml))], 64)) : Q("", !0)])
+					], 8, xl))), 128))]),
 					y.value ? (Y(), X("button", {
 						key: 1,
 						class: "button button-secondary",
 						type: "button",
 						disabled: a.value || i.value,
 						onClick: pe
-					}, z(M.value.more), 9, Pl)) : Q("", !0)
+					}, z(M.value.more), 9, zl)) : Q("", !0)
 				]),
-				Z("section", Fl, [
-					Z("div", Il, [Z("h3", null, z(M.value.users), 1), Z("span", null, z(h.value.length), 1)]),
-					!h.value.length && !i.value ? (Y(), X("p", Ll, z(M.value.empty), 1)) : Q("", !0),
-					Z("ul", Rl, [(Y(!0), X(J, null, q(h.value, (e) => (Y(), X("li", {
+				Z("section", Bl, [
+					Z("div", Vl, [Z("h3", null, z(M.value.users), 1), Z("span", null, z(h.value.length), 1)]),
+					!h.value.length && !i.value ? (Y(), X("p", Hl, z(M.value.empty), 1)) : Q("", !0),
+					Z("ul", Ul, [(Y(!0), X(J, null, q(h.value, (e) => (Y(), X("li", {
 						key: e.id,
 						class: "admin-user-row"
-					}, [Z("div", zl, [Z("strong", null, z(e.username), 1), Z("small", null, "#" + z(e.id) + " · " + z(e.role) + " · " + z(e.status === "active" ? M.value.active : M.value.disabled), 1)]), Z("div", Bl, [
+					}, [Z("div", Wl, [Z("strong", null, z(e.username), 1), Z("small", null, "#" + z(e.id) + " · " + z(e.role) + " · " + z(e.status === "active" ? M.value.active : M.value.disabled), 1)]), Z("div", Gl, [
 						Z("label", null, [Z("span", null, z(M.value.group), 1), Z("select", {
 							value: String(e.group.id),
 							disabled: a.value || i.value,
@@ -6836,19 +6854,19 @@ var hc = {
 						}, [(Y(!0), X(J, null, q(m.value, (e) => (Y(), X("option", {
 							key: e.id,
 							value: String(e.id)
-						}, z(e.name), 9, Hl))), 128))], 40, Vl)]),
+						}, z(e.name), 9, ql))), 128))], 40, Kl)]),
 						Z("button", {
 							class: "button button-quiet",
 							type: "button",
 							disabled: a.value || i.value,
 							onClick: (t) => je(e)
-						}, z(e.status === "active" ? M.value.disable : M.value.enable), 9, Ul),
+						}, z(e.status === "active" ? M.value.disable : M.value.enable), 9, Jl),
 						Z("button", {
 							class: "button button-secondary",
 							type: "button",
 							disabled: a.value || i.value,
 							onClick: (t) => Ne(e)
-						}, z(M.value.override), 9, Wl)
+						}, z(M.value.override), 9, Yl)
 					])]))), 128))]),
 					w.value ? (Y(), X("button", {
 						key: 1,
@@ -6856,115 +6874,115 @@ var hc = {
 						type: "button",
 						disabled: a.value || i.value,
 						onClick: _e
-					}, z(M.value.more), 9, Gl)) : Q("", !0)
+					}, z(M.value.more), 9, Xl)) : Q("", !0)
 				]),
-				g.value && _.value ? (Y(), X("section", Kl, [
-					Z("div", ql, [Z("h3", null, z(M.value.override) + ": " + z(g.value.username), 1), Z("span", null, "v" + z(_.value.policy_version), 1)]),
-					Z("p", Jl, z(M.value.chooseUser), 1),
-					Z("div", Yl, [(Y(!0), X(J, null, q(zt(Gs), (e) => (Y(), X("label", { key: e }, [Z("span", null, z(N.value[e]), 1), K(Z("select", { "onUpdate:modelValue": (t) => k.value.capabilities[e] = t }, [
-						Z("option", Zl, z(M.value.inherit), 1),
-						Z("option", Ql, z(M.value.active), 1),
-						Z("option", $l, z(M.value.disabled), 1)
-					], 8, Xl), [[ma, k.value.capabilities[e]]])]))), 128))]),
-					Z("div", eu, [(Y(!0), X(J, null, q(zt(Ks), (e) => (Y(), X("label", { key: e }, [Z("span", null, z(P.value[e]), 1), K(Z("input", {
+				g.value && _.value ? (Y(), X("section", Zl, [
+					Z("div", Ql, [Z("h3", null, z(M.value.override) + ": " + z(g.value.username), 1), Z("span", null, "v" + z(_.value.policy_version), 1)]),
+					Z("p", $l, z(M.value.chooseUser), 1),
+					Z("div", eu, [(Y(!0), X(J, null, q(zt(Xs), (e) => (Y(), X("label", { key: e }, [Z("span", null, z(N.value[e]), 1), K(Z("select", { "onUpdate:modelValue": (t) => k.value.capabilities[e] = t }, [
+						Z("option", nu, z(M.value.inherit), 1),
+						Z("option", ru, z(M.value.active), 1),
+						Z("option", iu, z(M.value.disabled), 1)
+					], 8, tu), [[ha, k.value.capabilities[e]]])]))), 128))]),
+					Z("div", au, [(Y(!0), X(J, null, q(zt(Zs), (e) => (Y(), X("label", { key: e }, [Z("span", null, z(P.value[e]), 1), K(Z("input", {
 						"onUpdate:modelValue": (t) => k.value.numeric_limits[e] = t,
 						type: "number",
 						min: "0",
 						placeholder: M.value.inherit
-					}, null, 8, tu), [[$, k.value.numeric_limits[e]]])]))), 128))]),
-					Z("div", nu, [Z("button", {
+					}, null, 8, ou), [[$, k.value.numeric_limits[e]]])]))), 128))]),
+					Z("div", su, [Z("button", {
 						class: "button button-primary",
 						type: "button",
 						disabled: a.value || i.value,
 						onClick: Fe
-					}, z(M.value.saveOverride), 9, ru), Z("button", {
+					}, z(M.value.saveOverride), 9, cu), Z("button", {
 						class: "button button-quiet",
 						type: "button",
 						disabled: a.value || i.value,
 						onClick: Ie
-					}, z(M.value.clearOverride), 9, iu)])
+					}, z(M.value.clearOverride), 9, lu)])
 				])) : Q("", !0)
-			], 8, Dc)
+			], 8, Mc)
 		])) : Q("", !0);
 	}
-}), ou = {
+}), du = {
 	class: "library-panel",
 	"aria-labelledby": "library-title"
-}, su = { class: "library-heading" }, cu = { class: "sequence" }, lu = { id: "library-title" }, uu = ["disabled"], du = ["role"], fu = {
+}, fu = { class: "library-heading" }, pu = { class: "sequence" }, mu = { id: "library-title" }, hu = ["disabled"], gu = ["role"], _u = {
 	key: 1,
 	class: "status-line",
 	role: "status"
-}, pu = { class: "library-current" }, mu = ["aria-label"], hu = ["disabled"], gu = ["disabled", "onClick"], _u = ["disabled"], vu = { class: "library-folders" }, yu = {
+}, vu = { class: "library-current" }, yu = ["aria-label"], bu = ["disabled"], xu = ["disabled", "onClick"], Su = ["disabled"], Cu = { class: "library-folders" }, wu = {
 	key: 0,
 	class: "library-empty"
-}, bu = { class: "folder-grid" }, xu = ["disabled", "onClick"], Su = ["disabled"], Cu = ["value"], wu = ["disabled"], Tu = ["disabled"], Eu = { value: "" }, Du = { value: "image" }, Ou = { value: "file" }, ku = { value: "text" }, Au = { value: null }, ju = ["value"], Mu = { value: "" }, Nu = { value: "public" }, Pu = { value: "private" }, Fu = ["disabled"], Iu = ["disabled"], Lu = {
+}, Tu = { class: "folder-grid" }, Eu = ["disabled", "onClick"], Du = ["disabled"], Ou = ["value"], ku = ["disabled"], Au = ["disabled"], ju = { value: "" }, Mu = { value: "image" }, Nu = { value: "file" }, Pu = { value: "text" }, Fu = { value: null }, Iu = ["value"], Lu = { value: "" }, Ru = { value: "public" }, zu = { value: "private" }, Bu = ["disabled"], Vu = ["disabled"], Hu = {
 	class: "tag-manager",
 	"aria-labelledby": "tag-manager-title"
-}, Ru = { id: "tag-manager-title" }, zu = ["aria-label"], Bu = ["disabled"], Vu = {
+}, Uu = { id: "tag-manager-title" }, Wu = ["aria-label"], Gu = ["disabled"], Ku = {
 	key: 0,
 	class: "library-empty"
-}, Hu = ["aria-label"], Uu = ["disabled", "onClick"], Wu = ["disabled", "onClick"], Gu = ["disabled", "onClick"], Ku = {
+}, qu = ["aria-label"], Ju = ["disabled", "onClick"], Yu = ["disabled", "onClick"], Xu = ["disabled", "onClick"], Zu = {
 	class: "library-resources",
 	"aria-labelledby": "resource-list-title"
-}, qu = { id: "resource-list-title" }, Ju = ["aria-label"], Yu = [
+}, Qu = { id: "resource-list-title" }, $u = ["aria-label"], ed = [
 	"aria-pressed",
 	"disabled",
 	"onClick"
-], Xu = {
+], td = {
 	key: 0,
 	class: "library-empty"
-}, Zu = { class: "resource-selection" }, Qu = ["disabled"], $u = ["disabled"], ed = { role: "status" }, td = ["disabled"], nd = ["value"], rd = { key: 0 }, id = ["disabled"], ad = ["value"], od = { key: 1 }, sd = ["value", "disabled"], cd = {
+}, nd = { class: "resource-selection" }, rd = ["disabled"], id = ["disabled"], ad = { role: "status" }, od = ["disabled"], sd = ["value"], cd = { key: 0 }, ld = ["disabled"], ud = ["value"], dd = { key: 1 }, fd = ["value", "disabled"], pd = {
 	key: 2,
 	class: "batch-confirmation",
 	role: "alert"
-}, ld = ["disabled"], ud = {
+}, md = ["disabled"], hd = {
 	key: 2,
 	class: "batch-results",
 	"aria-live": "polite"
-}, dd = ["data-state"], fd = { key: 0 }, pd = {
+}, gd = ["data-state"], _d = { key: 0 }, vd = {
 	key: 3,
 	class: "status-line",
 	role: "status"
-}, md = {
+}, yd = {
 	key: 4,
 	class: "library-empty"
-}, hd = { class: "resource-checkbox" }, gd = [
+}, bd = { class: "resource-checkbox" }, xd = [
 	"checked",
 	"disabled",
 	"onChange"
-], _d = ["onSubmit"], vd = ["onUpdate:modelValue"], yd = ["onUpdate:modelValue"], bd = { class: "wide" }, xd = ["onUpdate:modelValue"], Sd = ["onUpdate:modelValue"], Cd = ["value"], wd = { class: "wide" }, Td = ["onUpdate:modelValue", "value"], Ed = { class: "wide resource-actions" }, Dd = ["disabled"], Od = ["onClick"], kd = { class: "resource-identity" }, Ad = { key: 0 }, jd = { class: "resource-facts" }, Md = { class: "resource-actions" }, Nd = ["href", "download"], Pd = ["onClick"], Fd = ["disabled", "onClick"], Id = ["disabled", "onClick"], Ld = ["disabled"], Rd = {
+], Sd = ["onSubmit"], Cd = ["onUpdate:modelValue"], wd = ["onUpdate:modelValue"], Td = { class: "wide" }, Ed = ["onUpdate:modelValue"], Dd = ["onUpdate:modelValue"], Od = ["value"], kd = { class: "wide" }, Ad = ["onUpdate:modelValue", "value"], jd = { class: "wide resource-actions" }, Md = ["disabled"], Nd = ["onClick"], Pd = { class: "resource-identity" }, Fd = { key: 0 }, Id = { class: "resource-facts" }, Ld = { class: "resource-actions" }, Rd = ["href", "download"], zd = ["onClick"], Bd = ["disabled", "onClick"], Vd = ["disabled", "onClick"], Hd = ["disabled"], Ud = {
 	key: 0,
 	class: "publication-manager",
 	"aria-labelledby": "publication-manager-title"
-}, zd = { id: "publication-manager-title" }, Bd = { class: "publication-targets" }, Vd = [
+}, Wd = { id: "publication-manager-title" }, Gd = { class: "publication-targets" }, Kd = [
 	"aria-pressed",
 	"disabled",
 	"onClick"
-], Hd = {
+], qd = {
 	key: 0,
 	class: "status-line",
 	role: "status"
-}, Ud = {
+}, Jd = {
 	key: 0,
 	class: "publication-block",
 	role: "status"
-}, Wd = ["datetime"], Gd = {
+}, Yd = ["datetime"], Xd = {
 	key: 1,
 	class: "publication-state"
-}, Kd = {
+}, Zd = {
 	key: 0,
 	class: "publication-links"
-}, qd = ["href"], Jd = ["href"], Yd = { class: "publication-actions" }, Xd = ["disabled"], Zd = ["disabled"], Qd = ["disabled"], $d = {
+}, Qd = ["href"], $d = ["href"], ef = { class: "publication-actions" }, tf = ["disabled"], nf = ["disabled"], rf = ["disabled"], af = {
 	key: 2,
 	class: "publication-private"
-}, ef = ["disabled"], tf = /* @__PURE__ */ Cn({
+}, of = ["disabled"], sf = /* @__PURE__ */ Cn({
 	__name: "LibraryPanel",
 	setup(e) {
 		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G(!1), a = /* @__PURE__ */ G("list"), o = [
 			"list",
 			"card",
 			"gallery"
-		], s = /* @__PURE__ */ G(!1), c = /* @__PURE__ */ G(null), l = /* @__PURE__ */ G([]), u = /* @__PURE__ */ G([]), d = /* @__PURE__ */ G([]), f = /* @__PURE__ */ G([]), p = /* @__PURE__ */ G([]), m = /* @__PURE__ */ G(null), h = /* @__PURE__ */ G(!1), g = /* @__PURE__ */ G(""), _ = /* @__PURE__ */ G(""), v = /* @__PURE__ */ G(null), y = /* @__PURE__ */ G(""), b = /* @__PURE__ */ G(""), x = /* @__PURE__ */ G(""), S = /* @__PURE__ */ G(""), C = /* @__PURE__ */ G(""), w = /* @__PURE__ */ G(""), ee = /* @__PURE__ */ G(""), T = /* @__PURE__ */ G(null), te = /* @__PURE__ */ G(""), E = /* @__PURE__ */ G(null), ne = /* @__PURE__ */ G(""), D = /* @__PURE__ */ G(null), O = /* @__PURE__ */ G(null), k = /* @__PURE__ */ G(null), A = /* @__PURE__ */ G([]), j = /* @__PURE__ */ G([]), M = /* @__PURE__ */ G([]), N = /* @__PURE__ */ G(null), P = /* @__PURE__ */ G(null), re = /* @__PURE__ */ G(!1), ie = /* @__PURE__ */ G([]), F = /* @__PURE__ */ Tt(/* @__PURE__ */ new Map()), I = /* @__PURE__ */ G([]), L = /* @__PURE__ */ G("move"), ae = /* @__PURE__ */ G(null), se = /* @__PURE__ */ G([]), ce = /* @__PURE__ */ G(!1), le = /* @__PURE__ */ G([]), ue = /* @__PURE__ */ G([]), R = 0, de = 0, fe = 0, pe = 0, me = !1, he = !1, ge = {}, _e = /* @__PURE__ */ G(!1), B = yi(() => l.value.at(-1) ?? c.value), ve = yi(() => p.value.filter((e) => I.value.includes(e.id))), V = yi(() => ve.value.length > 0 && ve.value.length <= 100 && !ve.value.some((e) => A.value.includes(e.id)) && (L.value === "recycle" || L.value === "move" ? L.value === "recycle" || ae.value !== null : se.value.length > 0 && se.value.length <= 100)), H = yi(() => t.value === "en" ? {
+		], s = /* @__PURE__ */ G(!1), c = /* @__PURE__ */ G(null), l = /* @__PURE__ */ G([]), u = /* @__PURE__ */ G([]), d = /* @__PURE__ */ G([]), f = /* @__PURE__ */ G([]), p = /* @__PURE__ */ G([]), m = /* @__PURE__ */ G(null), h = /* @__PURE__ */ G(!1), g = /* @__PURE__ */ G(""), _ = /* @__PURE__ */ G(""), v = /* @__PURE__ */ G(null), y = /* @__PURE__ */ G(""), b = /* @__PURE__ */ G(""), x = /* @__PURE__ */ G(""), S = /* @__PURE__ */ G(""), C = /* @__PURE__ */ G(""), w = /* @__PURE__ */ G(""), ee = /* @__PURE__ */ G(""), T = /* @__PURE__ */ G(null), te = /* @__PURE__ */ G(""), E = /* @__PURE__ */ G(null), ne = /* @__PURE__ */ G(""), D = /* @__PURE__ */ G(null), O = /* @__PURE__ */ G(null), k = /* @__PURE__ */ G(null), A = /* @__PURE__ */ G([]), j = /* @__PURE__ */ G([]), M = /* @__PURE__ */ G([]), N = /* @__PURE__ */ G(null), P = /* @__PURE__ */ G(null), re = /* @__PURE__ */ G(!1), ie = /* @__PURE__ */ G([]), F = /* @__PURE__ */ Tt(/* @__PURE__ */ new Map()), I = /* @__PURE__ */ G([]), L = /* @__PURE__ */ G("move"), ae = /* @__PURE__ */ G(null), se = /* @__PURE__ */ G([]), ce = /* @__PURE__ */ G(!1), le = /* @__PURE__ */ G([]), ue = /* @__PURE__ */ G([]), R = 0, de = 0, fe = 0, pe = 0, me = !1, he = !1, ge = {}, _e = /* @__PURE__ */ G(!1), B = bi(() => l.value.at(-1) ?? c.value), ve = bi(() => p.value.filter((e) => I.value.includes(e.id))), V = bi(() => ve.value.length > 0 && ve.value.length <= 100 && !ve.value.some((e) => A.value.includes(e.id)) && (L.value === "recycle" || L.value === "move" ? L.value === "recycle" || ae.value !== null : se.value.length > 0 && se.value.length <= 100)), H = bi(() => t.value === "en" ? {
 			select: "Select",
 			selectLoaded: "Select loaded items",
 			clearSelection: "Clear selection",
@@ -7226,13 +7244,13 @@ var hc = {
 				publication: x.value || void 0
 			}, s;
 			try {
-				s = Ws(o);
+				s = Ys(o);
 			} catch {
 				return U("error", H.value.invalidFilters), !1;
 			}
 			i.value = !0, e || (Ze(), a.value === "gallery" && (p.value = []), m.value = null, h.value = !1, _e.value = !1);
 			try {
-				let i = Ls(await window.gfsLibraryAPI.listResources(s), "active");
+				let i = Hs(await window.gfsLibraryAPI.listResources(s), "active");
 				if (!n.value || t !== R || r !== de) return !1;
 				if (e) {
 					let e = new Set(p.value.map((e) => e.id));
@@ -7258,7 +7276,7 @@ var hc = {
 			let a = R, o = ++fe;
 			de++, i.value = !1, r.value = !0, U("", "");
 			try {
-				let [r, i] = await Promise.all([window.gfsLibraryAPI.listFolders(e.id).then((t) => Bs(t, e.id)), window.gfsLibraryAPI.listTags().then(Hs)]);
+				let [r, i] = await Promise.all([window.gfsLibraryAPI.listFolders(e.id).then((t) => Gs(t, e.id)), window.gfsLibraryAPI.listTags().then(qs)]);
 				return !n.value || a !== R || o !== fe || (l.value = t, u.value = r, f.value = i, p.value = [], pe++, N.value = null, P.value = null, re.value = !1, m.value = null, h.value = !1, ee.value = e.name ?? "", T.value = e.parent_id, Te([
 					e,
 					...t,
@@ -7274,7 +7292,7 @@ var hc = {
 			let e = R;
 			r.value = !0, U("", "");
 			try {
-				let t = zs(await window.gfsLibraryAPI.root());
+				let t = Ws(await window.gfsLibraryAPI.root());
 				if (!n.value || e !== R) return;
 				c.value = t, d.value = [t], l.value = [], await Ae(t, []);
 			} catch {
@@ -7295,7 +7313,7 @@ var hc = {
 			let e = R;
 			we(!0);
 			try {
-				let t = Rs(await window.gfsLibraryAPI.createFolder({
+				let t = Us(await window.gfsLibraryAPI.createFolder({
 					name: w.value,
 					parent_id: B.value.id
 				}));
@@ -7316,13 +7334,13 @@ var hc = {
 			}, r = R;
 			we(!0);
 			try {
-				if (Rs(await window.gfsLibraryAPI.replaceFolder(e.id, t), e.id), !n.value || r !== R) return;
+				if (Us(await window.gfsLibraryAPI.replaceFolder(e.id, t), e.id), !n.value || r !== R) return;
 				ee.value = "", await je(), U("success", H.value.saved);
 			} catch (i) {
 				if (!n.value || r !== R) return;
 				if (Ce(i)) {
 					try {
-						let n = Rs(await window.gfsLibraryAPI.getFolder(e.id), e.id);
+						let n = Us(await window.gfsLibraryAPI.getFolder(e.id), e.id);
 						if (n.name === t.name && n.parent_id === t.parent_id) {
 							await je(), U("success", H.value.saved);
 							return;
@@ -7339,7 +7357,7 @@ var hc = {
 			let e = R;
 			we(!0);
 			try {
-				let t = Vs(await window.gfsLibraryAPI.createTag({ name: te.value }));
+				let t = Ks(await window.gfsLibraryAPI.createTag({ name: te.value }));
 				if (!n.value || e !== R) return;
 				te.value = "", f.value = [...f.value, t], Ee(), U("success", H.value.created);
 			} catch (t) {
@@ -7357,15 +7375,15 @@ var hc = {
 			let t = ne.value, r = R;
 			we(!0);
 			try {
-				let i = Vs(await window.gfsLibraryAPI.replaceTag(e.id, { name: t }), e.id);
+				let i = Ks(await window.gfsLibraryAPI.replaceTag(e.id, { name: t }), e.id);
 				if (!n.value || r !== R) return;
 				E.value = null, f.value = f.value.map((t) => t.id === e.id ? i : t), Ee(), await De(!1), U("success", H.value.saved);
 			} catch (i) {
 				if (!n.value || r !== R) return;
 				if (Ce(i)) {
 					try {
-						if (Vs(await window.gfsLibraryAPI.getTag(e.id), e.id).name === t) {
-							E.value = null, f.value = Hs(await window.gfsLibraryAPI.listTags()), Ee(), U("success", H.value.saved);
+						if (Ks(await window.gfsLibraryAPI.getTag(e.id), e.id).name === t) {
+							E.value = null, f.value = qs(await window.gfsLibraryAPI.listTags()), Ee(), U("success", H.value.saved);
 							return;
 						}
 					} catch {}
@@ -7389,7 +7407,7 @@ var hc = {
 				v.value === e.id && (v.value = null), f.value = f.value.filter((t) => t.id !== e.id), Ee();
 			};
 			try {
-				if (Us(await window.gfsLibraryAPI.deleteTag(e.id), e.id), !n.value || t !== R) return;
+				if (Js(await window.gfsLibraryAPI.deleteTag(e.id), e.id), !n.value || t !== R) return;
 				r(), await De(!1), U("success", H.value.removed);
 			} catch (i) {
 				if (!n.value || t !== R) return;
@@ -7435,7 +7453,7 @@ var hc = {
 			let t = R, r = ++pe;
 			N.value = e, P.value = null, re.value = !0;
 			try {
-				let i = Ga(await window.gfsLibraryAPI.getPublication(e.id), e.id);
+				let i = Xa(await window.gfsLibraryAPI.getPublication(e.id), e.id);
 				if (!n.value || t !== R || r !== pe || N.value?.id !== e.id) return;
 				P.value = i, ie.value = ie.value.filter((t) => t !== e.id);
 			} catch {
@@ -7470,7 +7488,7 @@ var hc = {
 				if (o === null) throw Error("invalid Publication action");
 				let s;
 				try {
-					s = Ga(o, t.id);
+					s = Xa(o, t.id);
 				} catch {
 					throw {
 						status: 200,
@@ -7487,7 +7505,7 @@ var hc = {
 				if (!n.value || i !== R || N.value?.id !== t.id) return;
 				if (Ce(a) || xe(a) === 500) {
 					try {
-						let a = Ga(await window.gfsLibraryAPI.getPublication(t.id), t.id);
+						let a = Xa(await window.gfsLibraryAPI.getPublication(t.id), t.id);
 						if (!n.value || i !== R || N.value?.id !== t.id) return;
 						if (P.value = a, Ge(e, r, a)) {
 							U("success", H.value.publicationSaved);
@@ -7497,7 +7515,7 @@ var hc = {
 					ie.value = [.../* @__PURE__ */ new Set([...ie.value, t.id])], U("uncertain", H.value.uncertain);
 				} else {
 					if (xe(a) === 409) try {
-						let e = Ga(await window.gfsLibraryAPI.getPublication(t.id), t.id);
+						let e = Xa(await window.gfsLibraryAPI.getPublication(t.id), t.id);
 						n.value && i === R && N.value?.id === t.id && (P.value = e);
 					} catch {}
 					U("error", H.value.failed);
@@ -7515,13 +7533,13 @@ var hc = {
 			}, i = R;
 			we(!0);
 			try {
-				if (Is(await window.gfsLibraryAPI.replaceResource(e.id, r), e.id, "active"), !n.value || i !== R) return;
+				if (Vs(await window.gfsLibraryAPI.replaceResource(e.id, r), e.id, "active"), !n.value || i !== R) return;
 				O.value = null, F.delete(e.id), await De(!1), U("success", H.value.saved);
 			} catch (t) {
 				if (!n.value || i !== R) return;
 				if (Ce(t)) {
 					try {
-						let t = Is(await window.gfsLibraryAPI.getResource(e.id), e.id, "active");
+						let t = Vs(await window.gfsLibraryAPI.getResource(e.id), e.id, "active");
 						if (t.folder_id === r.folder_id && t.name === r.name && t.title === r.title && t.description === r.description && t.tag_ids.join() === r.tag_ids.join()) {
 							O.value = null, F.delete(e.id), await De(!1), U("success", H.value.saved);
 							return;
@@ -7551,7 +7569,7 @@ var hc = {
 				if (!n.value || t !== R) return;
 				if (Ce(i) || xe(i) === 409) {
 					try {
-						if (Is(await window.gfsLibraryAPI.getResource(e.id), e.id).state === "recycled") {
+						if (Vs(await window.gfsLibraryAPI.getResource(e.id), e.id).state === "recycled") {
 							r(), U("success", H.value.recycled);
 							return;
 						}
@@ -7595,7 +7613,7 @@ var hc = {
 				code: ""
 			}));
 			try {
-				if (await ws(e, t, window.gfsLibraryAPI, () => n.value && a === R, (e) => {
+				if (await ks(e, t, window.gfsLibraryAPI, () => n.value && a === R, (e) => {
 					le.value = e;
 				}), !n.value || a !== R) return;
 				for (let e of le.value) e.state === "uncertain" && (ue.value = [.../* @__PURE__ */ new Set([...ue.value, e.id])], A.value = [.../* @__PURE__ */ new Set([...A.value, e.id])]), e.state === "success" && (I.value = I.value.filter((t) => t !== e.id), t.action === "recycle" || e.resource && e.resource.folder_id !== B.value?.id || e.resource && ge.tagID !== void 0 && !e.resource.tag_ids.includes(ge.tagID) ? p.value = p.value.filter((t) => t.id !== e.id) : e.resource && (p.value = p.value.map((t) => t.id === e.id ? e.resource : t)), N.value?.id === e.id && (pe++, N.value = null, P.value = null, re.value = !1));
@@ -7629,10 +7647,10 @@ var hc = {
 			window.addEventListener("gfs:session", tt), window.addEventListener("gfs:locale", nt), window.addEventListener("gfs:library-refresh", rt), window.addEventListener("gfs:library-resource-restored", it), document.getElementById("app-view")?.hidden === !1 && (n.value = !0, je());
 		}), Pn(() => {
 			et(), window.removeEventListener("gfs:session", tt), window.removeEventListener("gfs:locale", nt), window.removeEventListener("gfs:library-refresh", rt), window.removeEventListener("gfs:library-resource-restored", it);
-		}), (e, n) => (Y(), X("section", ou, [
-			Z("header", su, [Z("div", null, [
-				Z("p", cu, z(H.value.sequence), 1),
-				Z("h2", lu, z(H.value.title), 1),
+		}), (e, n) => (Y(), X("section", du, [
+			Z("header", fu, [Z("div", null, [
+				Z("p", pu, z(H.value.sequence), 1),
+				Z("h2", mu, z(H.value.title), 1),
 				Z("p", null, z(H.value.description), 1)
 			]), Z("button", {
 				id: "refresh-button",
@@ -7640,45 +7658,45 @@ var hc = {
 				type: "button",
 				disabled: r.value || s.value || !B.value,
 				onClick: n[0] ||= (e) => B.value && Ae(B.value, [...l.value])
-			}, z(H.value.refresh), 9, uu)]),
+			}, z(H.value.refresh), 9, hu)]),
 			C.value ? (Y(), X("p", {
 				key: 0,
 				class: oe(["status-line", { error: S.value === "error" || S.value === "uncertain" }]),
 				role: S.value === "error" ? "alert" : "status"
-			}, z(C.value), 11, du)) : Q("", !0),
-			r.value && !B.value ? (Y(), X("p", fu, z(H.value.loading), 1)) : B.value ? (Y(), X(J, { key: 2 }, [
-				Z("div", pu, [Z("nav", {
+			}, z(C.value), 11, gu)) : Q("", !0),
+			r.value && !B.value ? (Y(), X("p", _u, z(H.value.loading), 1)) : B.value ? (Y(), X(J, { key: 2 }, [
+				Z("div", vu, [Z("nav", {
 					class: "library-trail",
 					"aria-label": H.value.folders
 				}, [Z("button", {
 					type: "button",
 					disabled: s.value,
 					onClick: n[1] ||= (e) => Ne(-1)
-				}, z(H.value.root), 9, hu), (Y(!0), X(J, null, q(l.value, (e, t) => (Y(), X("button", {
+				}, z(H.value.root), 9, bu), (Y(!0), X(J, null, q(l.value, (e, t) => (Y(), X("button", {
 					key: e.id,
 					type: "button",
 					disabled: s.value,
 					onClick: (e) => Ne(t)
-				}, z(e.name), 9, gu))), 128))], 8, mu), Z("button", {
+				}, z(e.name), 9, xu))), 128))], 8, yu), Z("button", {
 					class: "button button-secondary",
 					type: "button",
 					disabled: s.value,
 					onClick: Ue
-				}, z(H.value.shareFolder), 9, _u)]),
-				Z("div", vu, [
+				}, z(H.value.shareFolder), 9, Su)]),
+				Z("div", Cu, [
 					Z("section", null, [
 						Z("h3", null, z(H.value.folders), 1),
-						u.value.length ? Q("", !0) : (Y(), X("p", yu, z(H.value.emptyFolders), 1)),
-						Z("div", bu, [(Y(!0), X(J, null, q(u.value, (e) => (Y(), X("button", {
+						u.value.length ? Q("", !0) : (Y(), X("p", wu, z(H.value.emptyFolders), 1)),
+						Z("div", Tu, [(Y(!0), X(J, null, q(u.value, (e) => (Y(), X("button", {
 							key: e.id,
 							type: "button",
 							disabled: s.value,
 							onClick: (t) => Me(e)
-						}, [n[26] ||= Z("span", { "aria-hidden": "true" }, "/", -1), Z("strong", null, z(e.name), 1)], 8, xu))), 128))])
+						}, [n[26] ||= Z("span", { "aria-hidden": "true" }, "/", -1), Z("strong", null, z(e.name), 1)], 8, Eu))), 128))])
 					]),
 					Z("form", {
 						class: "compact-form",
-						onSubmit: xa(Pe, ["prevent"])
+						onSubmit: Sa(Pe, ["prevent"])
 					}, [
 						Z("strong", null, z(H.value.createFolder), 1),
 						Z("label", null, [Z("span", null, z(H.value.folderName), 1), K(Z("input", {
@@ -7690,12 +7708,12 @@ var hc = {
 							class: "button button-secondary",
 							type: "submit",
 							disabled: s.value || zt(me)
-						}, z(H.value.createFolder), 9, Su)
+						}, z(H.value.createFolder), 9, Du)
 					], 32),
 					B.value.parent_id === null ? Q("", !0) : (Y(), X("form", {
 						key: 0,
 						class: "compact-form folder-edit-form",
-						onSubmit: xa(Fe, ["prevent"])
+						onSubmit: Sa(Fe, ["prevent"])
 					}, [
 						Z("strong", null, z(H.value.renameMove), 1),
 						Z("label", null, [Z("span", null, z(H.value.folderName), 1), K(Z("input", {
@@ -7706,8 +7724,8 @@ var hc = {
 						Z("label", null, [Z("span", null, z(H.value.parent), 1), K(Z("select", { "onUpdate:modelValue": n[4] ||= (e) => T.value = e }, [(Y(!0), X(J, null, q(d.value.filter((e) => e.id !== B.value?.id), (e) => (Y(), X("option", {
 							key: e.id,
 							value: e.id
-						}, z(e.name ?? H.value.root), 9, Cu))), 128))], 512), [[
-							ma,
+						}, z(e.name ?? H.value.root), 9, Ou))), 128))], 512), [[
+							ha,
 							T.value,
 							void 0,
 							{ number: !0 }
@@ -7716,12 +7734,12 @@ var hc = {
 							class: "button button-secondary",
 							type: "submit",
 							disabled: s.value || T.value === null || M.value.includes(B.value.id)
-						}, z(H.value.saveFolder), 9, wu)
+						}, z(H.value.saveFolder), 9, ku)
 					], 32))
 				]),
 				Z("form", {
 					class: "library-filters",
-					onSubmit: n[11] ||= xa((e) => !s.value && !r.value && !i.value && De(!1), ["prevent"])
+					onSubmit: n[11] ||= Sa((e) => !s.value && !r.value && !i.value && De(!1), ["prevent"])
 				}, [
 					Z("label", null, [Z("span", null, z(H.value.search), 1), K(Z("input", {
 						"onUpdate:modelValue": n[5] ||= (e) => g.value = e,
@@ -7731,15 +7749,15 @@ var hc = {
 						"onUpdate:modelValue": n[6] ||= (e) => _.value = e,
 						disabled: a.value === "gallery" || i.value
 					}, [
-						Z("option", Eu, z(H.value.allTypes), 1),
-						Z("option", Du, z(H.value.image), 1),
-						Z("option", Ou, z(H.value.file), 1),
-						Z("option", ku, z(H.value.text), 1)
-					], 8, Tu), [[ma, _.value]])]),
-					Z("label", null, [Z("span", null, z(H.value.tag), 1), K(Z("select", { "onUpdate:modelValue": n[7] ||= (e) => v.value = e }, [Z("option", Au, z(H.value.allTags), 1), (Y(!0), X(J, null, q(f.value, (e) => (Y(), X("option", {
+						Z("option", ju, z(H.value.allTypes), 1),
+						Z("option", Mu, z(H.value.image), 1),
+						Z("option", Nu, z(H.value.file), 1),
+						Z("option", Pu, z(H.value.text), 1)
+					], 8, Au), [[ha, _.value]])]),
+					Z("label", null, [Z("span", null, z(H.value.tag), 1), K(Z("select", { "onUpdate:modelValue": n[7] ||= (e) => v.value = e }, [Z("option", Fu, z(H.value.allTags), 1), (Y(!0), X(J, null, q(f.value, (e) => (Y(), X("option", {
 						key: e.id,
 						value: e.id
-					}, z(e.name), 9, ju))), 128))], 512), [[ma, v.value]])]),
+					}, z(e.name), 9, Iu))), 128))], 512), [[ha, v.value]])]),
 					Z("label", null, [Z("span", null, z(H.value.from), 1), K(Z("input", {
 						"onUpdate:modelValue": n[8] ||= (e) => y.value = e,
 						type: "date",
@@ -7753,46 +7771,46 @@ var hc = {
 						max: "9998-12-31"
 					}, null, 512), [[$, b.value]])]),
 					Z("label", null, [Z("span", null, z(H.value.publicationFilter), 1), K(Z("select", { "onUpdate:modelValue": n[10] ||= (e) => x.value = e }, [
-						Z("option", Mu, z(H.value.allPublications), 1),
-						Z("option", Nu, z(H.value.publicOnly), 1),
-						Z("option", Pu, z(H.value.privateOnly), 1)
-					], 512), [[ma, x.value]])]),
+						Z("option", Lu, z(H.value.allPublications), 1),
+						Z("option", Ru, z(H.value.publicOnly), 1),
+						Z("option", zu, z(H.value.privateOnly), 1)
+					], 512), [[ha, x.value]])]),
 					Z("div", null, [Z("button", {
 						class: "button button-secondary",
 						type: "submit",
 						disabled: r.value || i.value || s.value
-					}, z(H.value.apply), 9, Fu), Z("button", {
+					}, z(H.value.apply), 9, Bu), Z("button", {
 						class: "button button-quiet",
 						type: "button",
 						disabled: r.value || i.value || s.value,
 						onClick: ke
-					}, z(H.value.clear), 9, Iu)])
+					}, z(H.value.clear), 9, Vu)])
 				], 32),
-				Z("section", Lu, [
-					Z("h3", Ru, z(H.value.tagManager), 1),
-					Z("form", { onSubmit: xa(Ie, ["prevent"]) }, [K(Z("input", {
+				Z("section", Hu, [
+					Z("h3", Uu, z(H.value.tagManager), 1),
+					Z("form", { onSubmit: Sa(Ie, ["prevent"]) }, [K(Z("input", {
 						"onUpdate:modelValue": n[12] ||= (e) => te.value = e,
 						required: "",
 						maxlength: "255",
 						"aria-label": H.value.tag
-					}, null, 8, zu), [[$, te.value]]), Z("button", {
+					}, null, 8, Wu), [[$, te.value]]), Z("button", {
 						class: "button button-secondary",
 						type: "submit",
 						disabled: s.value || zt(he)
-					}, z(H.value.createTag), 9, Bu)], 32),
-					f.value.length ? Q("", !0) : (Y(), X("p", Vu, z(H.value.noTags), 1)),
+					}, z(H.value.createTag), 9, Gu)], 32),
+					f.value.length ? Q("", !0) : (Y(), X("p", Ku, z(H.value.noTags), 1)),
 					Z("ul", null, [(Y(!0), X(J, null, q(f.value, (e) => (Y(), X("li", { key: e.id }, [E.value === e.id ? (Y(), X(J, { key: 0 }, [
 						K(Z("input", {
 							"onUpdate:modelValue": n[13] ||= (e) => ne.value = e,
 							maxlength: "255",
 							"aria-label": `${H.value.rename}: ${e.name}`
-						}, null, 8, Hu), [[$, ne.value]]),
+						}, null, 8, qu), [[$, ne.value]]),
 						Z("button", {
 							class: "button button-secondary",
 							type: "button",
 							disabled: s.value,
 							onClick: (t) => Re(e)
-						}, z(H.value.save), 9, Uu),
+						}, z(H.value.save), 9, Ju),
 						Z("button", {
 							class: "button button-quiet",
 							type: "button",
@@ -7805,17 +7823,17 @@ var hc = {
 							type: "button",
 							disabled: s.value || j.value.includes(e.id),
 							onClick: (t) => Le(e)
-						}, z(H.value.rename), 9, Wu),
+						}, z(H.value.rename), 9, Yu),
 						Z("button", {
 							class: "button button-danger",
 							type: "button",
 							disabled: s.value || j.value.includes(e.id),
 							onClick: (t) => ze(e)
-						}, z(D.value === e.id ? H.value.confirmRemove : H.value.remove), 9, Gu)
+						}, z(D.value === e.id ? H.value.confirmRemove : H.value.remove), 9, Xu)
 					], 64))]))), 128))])
 				]),
-				Z("section", Ku, [
-					Z("h3", qu, z(H.value.resources), 1),
+				Z("section", Zu, [
+					Z("h3", Qu, z(H.value.resources), 1),
 					Z("div", {
 						class: "resource-views",
 						role: "group",
@@ -7827,9 +7845,9 @@ var hc = {
 						"aria-pressed": a.value === e,
 						disabled: r.value || i.value || s.value,
 						onClick: (t) => Oe(e)
-					}, z(H.value[e]), 9, Yu)), 64))], 8, Ju),
-					a.value === "gallery" ? (Y(), X("p", Xu, z(H.value.galleryHint), 1)) : Q("", !0),
-					Z("div", Zu, [
+					}, z(H.value[e]), 9, ed)), 64))], 8, $u),
+					a.value === "gallery" ? (Y(), X("p", td, z(H.value.galleryHint), 1)) : Q("", !0),
+					Z("div", nd, [
 						Z("button", {
 							class: "button button-quiet",
 							type: "button",
@@ -7837,19 +7855,19 @@ var hc = {
 							onClick: n[15] ||= (e) => {
 								I.value = p.value.map((e) => e.id), ce.value = !1;
 							}
-						}, z(H.value.selectLoaded), 9, Qu),
+						}, z(H.value.selectLoaded), 9, rd),
 						Z("button", {
 							class: "button button-quiet",
 							type: "button",
 							disabled: s.value,
 							onClick: Ze
-						}, z(H.value.clearSelection), 9, $u),
-						Z("span", ed, z(ye(H.value.selected, { count: I.value.length })), 1)
+						}, z(H.value.clearSelection), 9, id),
+						Z("span", ad, z(ye(H.value.selected, { count: I.value.length })), 1)
 					]),
 					I.value.length ? (Y(), X("form", {
 						key: 1,
 						class: "resource-batch",
-						onSubmit: xa($e, ["prevent"])
+						onSubmit: Sa($e, ["prevent"])
 					}, [
 						Z("label", null, [Z("span", null, z(H.value.batch), 1), K(Z("select", {
 							"onUpdate:modelValue": n[16] ||= (e) => L.value = e,
@@ -7863,26 +7881,26 @@ var hc = {
 						], (e) => Z("option", {
 							key: e,
 							value: e
-						}, z(H.value[e]), 9, nd)), 64))], 40, td), [[ma, L.value]])]),
-						L.value === "move" ? (Y(), X("label", rd, [Z("span", null, z(H.value.destination), 1), K(Z("select", {
+						}, z(H.value[e]), 9, sd)), 64))], 40, od), [[ha, L.value]])]),
+						L.value === "move" ? (Y(), X("label", cd, [Z("span", null, z(H.value.destination), 1), K(Z("select", {
 							"onUpdate:modelValue": n[18] ||= (e) => ae.value = e,
 							disabled: s.value
 						}, [n[27] ||= Z("option", { value: null }, "—", -1), (Y(!0), X(J, null, q(d.value, (e) => (Y(), X("option", {
 							key: e.id,
 							value: e.id
-						}, z(e.name ?? H.value.root), 9, ad))), 128))], 8, id), [[ma, ae.value]])])) : Q("", !0),
-						L.value === "add_tags" || L.value === "remove_tags" ? (Y(), X("fieldset", od, [Z("legend", null, z(H.value.selectedTags), 1), (Y(!0), X(J, null, q(f.value, (e) => (Y(), X("label", { key: e.id }, [K(Z("input", {
+						}, z(e.name ?? H.value.root), 9, ud))), 128))], 8, ld), [[ha, ae.value]])])) : Q("", !0),
+						L.value === "add_tags" || L.value === "remove_tags" ? (Y(), X("fieldset", dd, [Z("legend", null, z(H.value.selectedTags), 1), (Y(!0), X(J, null, q(f.value, (e) => (Y(), X("label", { key: e.id }, [K(Z("input", {
 							"onUpdate:modelValue": n[19] ||= (e) => se.value = e,
 							type: "checkbox",
 							value: e.id,
 							disabled: s.value
-						}, null, 8, sd), [[fa, se.value]]), Yr(" " + z(e.name), 1)]))), 128))])) : Q("", !0),
-						ce.value ? (Y(), X("div", cd, [Z("p", null, z(ye(H.value.batchConfirm, { count: ve.value.length })), 1), Z("ul", null, [(Y(!0), X(J, null, q(ve.value, (e) => (Y(), X("li", { key: e.id }, z(e.name) + " (#" + z(e.id) + ")", 1))), 128))])])) : Q("", !0),
+						}, null, 8, fd), [[pa, se.value]]), Yr(" " + z(e.name), 1)]))), 128))])) : Q("", !0),
+						ce.value ? (Y(), X("div", pd, [Z("p", null, z(ye(H.value.batchConfirm, { count: ve.value.length })), 1), Z("ul", null, [(Y(!0), X(J, null, q(ve.value, (e) => (Y(), X("li", { key: e.id }, z(e.name) + " (#" + z(e.id) + ")", 1))), 128))])])) : Q("", !0),
 						Z("button", {
 							class: oe(["button", L.value === "recycle" ? "button-danger" : "button-secondary"]),
 							type: "submit",
 							disabled: s.value || r.value || i.value || !V.value
-						}, z(ce.value ? H.value.confirmRecycle : H.value.runBatch), 11, ld),
+						}, z(ce.value ? H.value.confirmRecycle : H.value.runBatch), 11, md),
 						ce.value ? (Y(), X("button", {
 							key: 3,
 							class: "button button-quiet",
@@ -7890,67 +7908,67 @@ var hc = {
 							onClick: n[20] ||= (e) => ce.value = !1
 						}, z(H.value.cancel), 1)) : Q("", !0)
 					], 32)) : Q("", !0),
-					le.value.length ? (Y(), X("ul", ud, [(Y(!0), X(J, null, q(le.value, (e) => (Y(), X("li", {
+					le.value.length ? (Y(), X("ul", hd, [(Y(!0), X(J, null, q(le.value, (e) => (Y(), X("li", {
 						key: e.id,
 						"data-state": e.state
-					}, [Yr(z(e.name) + " (#" + z(e.id) + "): " + z(e.state === "failed" ? H.value.failedItem : e.state === "uncertain" ? H.value.uncertainItem : H.value[e.state]) + " ", 1), e.code ? (Y(), X("code", fd, z(e.code), 1)) : Q("", !0)], 8, dd))), 128))])) : Q("", !0),
-					i.value ? (Y(), X("p", pd, z(H.value.loading), 1)) : p.value.length ? Q("", !0) : (Y(), X("p", md, z(H.value.emptyResources), 1)),
+					}, [Yr(z(e.name) + " (#" + z(e.id) + "): " + z(e.state === "failed" ? H.value.failedItem : e.state === "uncertain" ? H.value.uncertainItem : H.value[e.state]) + " ", 1), e.code ? (Y(), X("code", _d, z(e.code), 1)) : Q("", !0)], 8, gd))), 128))])) : Q("", !0),
+					i.value ? (Y(), X("p", vd, z(H.value.loading), 1)) : p.value.length ? Q("", !0) : (Y(), X("p", yd, z(H.value.emptyResources), 1)),
 					p.value.length ? (Y(), X("ul", {
 						key: 5,
 						id: "resource-list",
 						class: oe(["library-list", `library-${a.value}`]),
 						"aria-live": "polite"
-					}, [(Y(!0), X(J, null, q(p.value, (e) => (Y(), X("li", { key: e.id }, [Z("label", hd, [Z("input", {
+					}, [(Y(!0), X(J, null, q(p.value, (e) => (Y(), X("li", { key: e.id }, [Z("label", bd, [Z("input", {
 						type: "checkbox",
 						checked: I.value.includes(e.id),
 						disabled: s.value || r.value || i.value,
 						onChange: (t) => Qe(e.id, t.target.checked)
-					}, null, 40, gd), Yr(z(H.value.select) + " #" + z(e.id), 1)]), O.value === e.id && F.get(e.id) ? (Y(), X("form", {
+					}, null, 40, xd), Yr(z(H.value.select) + " #" + z(e.id), 1)]), O.value === e.id && F.get(e.id) ? (Y(), X("form", {
 						key: 0,
 						class: "resource-editor",
-						onSubmit: xa((t) => Ye(e), ["prevent"])
+						onSubmit: Sa((t) => Ye(e), ["prevent"])
 					}, [
 						Z("label", null, [Z("span", null, z(H.value.name), 1), K(Z("input", {
 							"onUpdate:modelValue": (t) => F.get(e.id).name = t,
 							required: "",
 							maxlength: "1024"
-						}, null, 8, vd), [[$, F.get(e.id).name]])]),
+						}, null, 8, Cd), [[$, F.get(e.id).name]])]),
 						Z("label", null, [Z("span", null, z(H.value.resourceTitle), 1), K(Z("input", {
 							"onUpdate:modelValue": (t) => F.get(e.id).title = t,
 							maxlength: "255"
-						}, null, 8, yd), [[$, F.get(e.id).title]])]),
-						Z("label", bd, [Z("span", null, z(H.value.resourceDescription), 1), K(Z("textarea", {
+						}, null, 8, wd), [[$, F.get(e.id).title]])]),
+						Z("label", Td, [Z("span", null, z(H.value.resourceDescription), 1), K(Z("textarea", {
 							"onUpdate:modelValue": (t) => F.get(e.id).description = t,
 							maxlength: "4096",
 							rows: "3"
-						}, null, 8, xd), [[$, F.get(e.id).description]])]),
+						}, null, 8, Ed), [[$, F.get(e.id).description]])]),
 						Z("label", null, [Z("span", null, z(H.value.destination), 1), K(Z("select", { "onUpdate:modelValue": (t) => F.get(e.id).folder_id = t }, [(Y(!0), X(J, null, q(d.value, (e) => (Y(), X("option", {
 							key: e.id,
 							value: e.id
-						}, z(e.name ?? H.value.root), 9, Cd))), 128))], 8, Sd), [[
-							ma,
+						}, z(e.name ?? H.value.root), 9, Od))), 128))], 8, Dd), [[
+							ha,
 							F.get(e.id).folder_id,
 							void 0,
 							{ number: !0 }
 						]])]),
-						Z("fieldset", wd, [Z("legend", null, z(H.value.selectedTags), 1), (Y(!0), X(J, null, q(f.value, (t) => (Y(), X("label", { key: t.id }, [K(Z("input", {
+						Z("fieldset", kd, [Z("legend", null, z(H.value.selectedTags), 1), (Y(!0), X(J, null, q(f.value, (t) => (Y(), X("label", { key: t.id }, [K(Z("input", {
 							"onUpdate:modelValue": (t) => F.get(e.id).tag_ids = t,
 							type: "checkbox",
 							value: t.id
-						}, null, 8, Td), [[fa, F.get(e.id).tag_ids]]), Yr(" " + z(t.name), 1)]))), 128))]),
-						Z("div", Ed, [Z("button", {
+						}, null, 8, Ad), [[pa, F.get(e.id).tag_ids]]), Yr(" " + z(t.name), 1)]))), 128))]),
+						Z("div", jd, [Z("button", {
 							class: "button button-secondary",
 							type: "submit",
 							disabled: s.value
-						}, z(H.value.save), 9, Dd), Z("button", {
+						}, z(H.value.save), 9, Md), Z("button", {
 							class: "button button-quiet",
 							type: "button",
 							onClick: (t) => {
 								O.value = null, F.delete(e.id);
 							}
-						}, z(H.value.cancel), 9, Od)])
-					], 40, _d)) : (Y(), X(J, { key: 1 }, [
-						a.value === "gallery" && _e.value ? (Y(), Br(io, {
+						}, z(H.value.cancel), 9, Nd)])
+					], 40, Sd)) : (Y(), X(J, { key: 1 }, [
+						a.value === "gallery" && _e.value ? (Y(), Br(lo, {
 							key: `${zt(R)}-${e.id}`,
 							src: `/api/v1/resources/${e.id}/preview`,
 							name: e.name,
@@ -7960,39 +7978,39 @@ var hc = {
 							"name",
 							"unavailable"
 						])) : Q("", !0),
-						Z("div", kd, [
+						Z("div", Pd, [
 							Z("strong", null, z(e.name), 1),
-							e.title ? (Y(), X("span", Ad, z(e.title), 1)) : Q("", !0),
+							e.title ? (Y(), X("span", Fd, z(e.title), 1)) : Q("", !0),
 							Z("code", null, z(ye(H.value.id, { id: e.id })), 1)
 						]),
-						Z("div", jd, [
+						Z("div", Id, [
 							Z("span", null, z(be(e.size_bytes)), 1),
 							Z("span", null, z(new Date(e.updated_at).toLocaleString(t.value)), 1),
 							Z("span", null, z(e.tag_ids.map((e) => f.value.find((t) => t.id === e)?.name).filter(Boolean).join(", ")), 1)
 						]),
-						Z("div", Md, [
+						Z("div", Ld, [
 							Z("a", {
 								class: "button button-secondary",
 								href: Ve(e.id),
 								download: e.name
-							}, z(H.value.download), 9, Nd),
+							}, z(H.value.download), 9, Rd),
 							Z("button", {
 								class: "button button-secondary",
 								type: "button",
 								onClick: (t) => He(e)
-							}, z(H.value.shares), 9, Pd),
+							}, z(H.value.shares), 9, zd),
 							Z("button", {
 								class: "button button-quiet",
 								type: "button",
 								disabled: s.value || A.value.includes(e.id),
 								onClick: (t) => Be(e)
-							}, z(H.value.edit), 9, Fd),
+							}, z(H.value.edit), 9, Bd),
 							Z("button", {
 								class: "button button-danger",
 								type: "button",
 								disabled: s.value || A.value.includes(e.id),
 								onClick: (t) => Xe(e)
-							}, z(k.value === e.id ? H.value.confirmRecycle : H.value.recycle), 9, Id)
+							}, z(k.value === e.id ? H.value.confirmRecycle : H.value.recycle), 9, Vd)
 						])
 					], 64))]))), 128))], 2)) : Q("", !0),
 					h.value ? (Y(), X("button", {
@@ -8002,23 +8020,23 @@ var hc = {
 						type: "button",
 						disabled: r.value || i.value || s.value,
 						onClick: n[21] ||= (e) => De(!0)
-					}, z(H.value.loadMore), 9, Ld)) : Q("", !0)
+					}, z(H.value.loadMore), 9, Hd)) : Q("", !0)
 				]),
-				p.value.length ? (Y(), X("section", Rd, [
-					Z("h3", zd, z(H.value.publicationTitle), 1),
-					Z("div", Bd, [(Y(!0), X(J, null, q(p.value, (e) => (Y(), X("button", {
+				p.value.length ? (Y(), X("section", Ud, [
+					Z("h3", Wd, z(H.value.publicationTitle), 1),
+					Z("div", Gd, [(Y(!0), X(J, null, q(p.value, (e) => (Y(), X("button", {
 						key: e.id,
 						class: "button button-quiet",
 						type: "button",
 						"aria-pressed": N.value?.id === e.id,
 						disabled: s.value,
 						onClick: (t) => We(e)
-					}, z(e.name), 9, Vd))), 128))]),
-					re.value ? (Y(), X("p", Hd, z(H.value.publicationLoading), 1)) : N.value && P.value ? (Y(), X(J, { key: 1 }, [P.value.active_block ? (Y(), X("div", Ud, [
+					}, z(e.name), 9, Kd))), 128))]),
+					re.value ? (Y(), X("p", qd, z(H.value.publicationLoading), 1)) : N.value && P.value ? (Y(), X(J, { key: 1 }, [P.value.active_block ? (Y(), X("div", Jd, [
 						Z("strong", null, z(H.value.blocked), 1),
 						Z("p", null, z(P.value.active_block.reason), 1),
-						Z("time", { datetime: P.value.active_block.blocked_at }, z(new Date(P.value.active_block.blocked_at).toLocaleString(t.value)), 9, Wd)
-					])) : P.value.publication ? (Y(), X("div", Gd, [
+						Z("time", { datetime: P.value.active_block.blocked_at }, z(new Date(P.value.active_block.blocked_at).toLocaleString(t.value)), 9, Yd)
+					])) : P.value.publication ? (Y(), X("div", Xd, [
 						Z("div", null, [Z("strong", null, z(Ke(P.value.publication.state)), 1), Z("code", null, z(P.value.publication.public_id), 1)]),
 						Z("dl", null, [
 							Z("div", null, [Z("dt", null, z(H.value.publisher), 1), Z("dd", null, z(P.value.publication.publisher), 1)]),
@@ -8026,72 +8044,72 @@ var hc = {
 							Z("div", null, [Z("dt", null, z(H.value.views), 1), Z("dd", null, z(P.value.publication.view_count), 1)]),
 							Z("div", null, [Z("dt", null, z(H.value.downloads), 1), Z("dd", null, z(P.value.publication.download_count), 1)])
 						]),
-						P.value.publication.state === "active" ? (Y(), X("div", Kd, [Z("a", {
+						P.value.publication.state === "active" ? (Y(), X("div", Zd, [Z("a", {
 							class: "button button-secondary",
 							href: `/r/${P.value.publication.public_id}`
-						}, z(H.value.detailLink), 9, qd), Z("a", {
+						}, z(H.value.detailLink), 9, Qd), Z("a", {
 							class: "button button-secondary",
 							href: qe()
-						}, z(H.value.rawLink), 9, Jd)])) : Q("", !0),
-						Z("div", Yd, [
+						}, z(H.value.rawLink), 9, $d)])) : Q("", !0),
+						Z("div", ef, [
 							P.value.publication.state === "active" ? (Y(), X("button", {
 								key: 0,
 								class: "button button-quiet",
 								type: "button",
 								disabled: s.value || ie.value.includes(N.value.id),
 								onClick: n[22] ||= (e) => Je("unpublish")
-							}, z(H.value.unpublish), 9, Xd)) : Q("", !0),
+							}, z(H.value.unpublish), 9, tf)) : Q("", !0),
 							P.value.publication.state === "unpublished" ? (Y(), X("button", {
 								key: 1,
 								class: "button button-primary",
 								type: "button",
 								disabled: s.value || ie.value.includes(N.value.id),
 								onClick: n[23] ||= (e) => Je("republish")
-							}, z(H.value.republish), 9, Zd)) : Q("", !0),
+							}, z(H.value.republish), 9, nf)) : Q("", !0),
 							P.value.publication.state === "hidden" ? Q("", !0) : (Y(), X("button", {
 								key: 2,
 								class: "button button-quiet",
 								type: "button",
 								disabled: s.value || ie.value.includes(N.value.id),
 								onClick: n[24] ||= (e) => Je("rotate")
-							}, z(H.value.rotate), 9, Qd))
+							}, z(H.value.rotate), 9, rf))
 						])
-					])) : (Y(), X("div", $d, [Z("p", null, z(H.value.publicationNone), 1), Z("button", {
+					])) : (Y(), X("div", af, [Z("p", null, z(H.value.publicationNone), 1), Z("button", {
 						class: "button button-primary",
 						type: "button",
 						disabled: s.value || ie.value.includes(N.value.id),
 						onClick: n[25] ||= (e) => Je("publish")
-					}, z(H.value.publish), 9, ef)]))], 64)) : Q("", !0)
+					}, z(H.value.publish), 9, of)]))], 64)) : Q("", !0)
 				])) : Q("", !0)
 			], 64)) : Q("", !0)
 		]));
 	}
-}), nf = {
+}), cf = {
 	class: "recycle-panel",
 	"aria-labelledby": "recycle-title"
-}, rf = { class: "recycle-heading" }, af = { class: "sequence" }, of = { id: "recycle-title" }, sf = ["disabled"], cf = ["role"], lf = {
+}, lf = { class: "recycle-heading" }, uf = { class: "sequence" }, df = { id: "recycle-title" }, ff = ["disabled"], pf = ["role"], mf = {
 	key: 1,
 	class: "status-line",
 	role: "status"
-}, uf = {
+}, hf = {
 	key: 2,
 	class: "recycle-empty"
-}, df = {
+}, gf = {
 	key: 3,
 	class: "recycle-list",
 	"aria-live": "polite"
-}, ff = { class: "recycle-name" }, pf = { class: "recycle-actions" }, mf = [
+}, _f = { class: "recycle-name" }, vf = { class: "recycle-actions" }, yf = [
 	"aria-label",
 	"disabled",
 	"onClick"
-], hf = [
+], bf = [
 	"aria-label",
 	"disabled",
 	"onClick"
-], gf = ["disabled"], _f = /* @__PURE__ */ Cn({
+], xf = ["disabled"], Sf = /* @__PURE__ */ Cn({
 	__name: "RecyclePanel",
 	setup(e) {
-		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G(!1), a = /* @__PURE__ */ G([]), o = /* @__PURE__ */ G(!1), s = /* @__PURE__ */ G(null), c = /* @__PURE__ */ G(null), l = /* @__PURE__ */ G([]), u = /* @__PURE__ */ G(null), d = /* @__PURE__ */ G(null), f = /* @__PURE__ */ G(""), p = 0, m = !1, h = yi(() => t.value === "en" ? {
+		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G(!1), a = /* @__PURE__ */ G([]), o = /* @__PURE__ */ G(!1), s = /* @__PURE__ */ G(null), c = /* @__PURE__ */ G(null), l = /* @__PURE__ */ G([]), u = /* @__PURE__ */ G(null), d = /* @__PURE__ */ G(null), f = /* @__PURE__ */ G(""), p = 0, m = !1, h = bi(() => t.value === "en" ? {
 			sequence: "03 / Recycle bin",
 			title: "Recoverable files",
 			description: "Restore resources or request permanent deletion before background cleanup claims them.",
@@ -8160,7 +8178,7 @@ var hc = {
 			let t = p, u = e ? s.value : null;
 			c.value = null, r.value = !0, f.value = "";
 			try {
-				let r = Ls(await window.gfsRecycleAPI.list(u), "recycled");
+				let r = Hs(await window.gfsRecycleAPI.list(u), "recycled");
 				if (!n.value || t !== p) return !1;
 				if (e) {
 					let e = new Set(a.value.map((e) => e.id));
@@ -8177,7 +8195,7 @@ var hc = {
 		async function C(e, t, r) {
 			l.value = [.../* @__PURE__ */ new Set([...l.value, e.id])], c.value = null;
 			try {
-				let i = Is(await window.gfsRecycleAPI.get(e.id), e.id);
+				let i = Vs(await window.gfsRecycleAPI.get(e.id), e.id);
 				if (!n.value || r !== p) return;
 				i.state === "active" ? (a.value = a.value.filter((t) => t.id !== e.id), window.gfsRecycleAPI.refreshActive(i)) : a.value = a.value.map((e) => e.id === i.id ? i : e), f.value = t;
 			} catch (i) {
@@ -8200,7 +8218,7 @@ var hc = {
 			try {
 				if (t === "restore" ? await window.gfsRecycleAPI.restore(e.id) : await window.gfsRecycleAPI.purge(e.id), !n.value || o !== p) return;
 				if (a.value = a.value.filter((t) => t.id !== e.id), f.value = t === "restore" ? "restored" : "purged", t === "restore") try {
-					let t = Is(await window.gfsRecycleAPI.get(e.id), e.id, "active");
+					let t = Vs(await window.gfsRecycleAPI.get(e.id), e.id, "active");
 					if (!n.value || o !== p) return;
 					window.gfsRecycleAPI.refreshActive(t);
 				} catch {}
@@ -8242,38 +8260,38 @@ var hc = {
 			window.addEventListener("gfs:session", T), window.addEventListener("gfs:locale", te), window.addEventListener("gfs:recycle-changed", E), document.getElementById("app-view")?.hidden === !1 && (n.value = !0, S());
 		}), Pn(() => {
 			ee(), window.removeEventListener("gfs:session", T), window.removeEventListener("gfs:locale", te), window.removeEventListener("gfs:recycle-changed", E);
-		}), (e, t) => (Y(), X("section", nf, [
-			Z("header", rf, [Z("div", null, [
-				Z("p", af, z(h.value.sequence), 1),
-				Z("h2", of, z(h.value.title), 1),
+		}), (e, t) => (Y(), X("section", cf, [
+			Z("header", lf, [Z("div", null, [
+				Z("p", uf, z(h.value.sequence), 1),
+				Z("h2", df, z(h.value.title), 1),
 				Z("p", null, z(h.value.description), 1)
 			]), Z("button", {
 				class: "button button-quiet",
 				type: "button",
 				disabled: r.value || i.value,
 				onClick: t[0] ||= (e) => S(!1)
-			}, z(h.value.refresh), 9, sf)]),
+			}, z(h.value.refresh), 9, ff)]),
 			f.value ? (Y(), X("p", {
 				key: 0,
 				class: oe(["status-line", { error: f.value === "error" || f.value === "uncertain" || f.value === "conflict" }]),
 				role: f.value === "error" ? "alert" : "status"
-			}, z(h.value[f.value]), 11, cf)) : Q("", !0),
-			r.value && a.value.length === 0 ? (Y(), X("p", lf, z(h.value.loading), 1)) : !r.value && a.value.length === 0 ? (Y(), X("p", uf, z(h.value.empty), 1)) : (Y(), X("ul", df, [(Y(!0), X(J, null, q(a.value, (e) => (Y(), X("li", { key: e.id }, [
-				Z("div", ff, [Z("strong", null, z(e.name), 1), Z("code", null, z(g(h.value.id, { id: e.id })), 1)]),
+			}, z(h.value[f.value]), 11, pf)) : Q("", !0),
+			r.value && a.value.length === 0 ? (Y(), X("p", mf, z(h.value.loading), 1)) : !r.value && a.value.length === 0 ? (Y(), X("p", hf, z(h.value.empty), 1)) : (Y(), X("ul", gf, [(Y(!0), X(J, null, q(a.value, (e) => (Y(), X("li", { key: e.id }, [
+				Z("div", _f, [Z("strong", null, z(e.name), 1), Z("code", null, z(g(h.value.id, { id: e.id })), 1)]),
 				Z("dl", null, [Z("div", null, [Z("dt", null, z(h.value.size), 1), Z("dd", null, z(_(e.size_bytes)), 1)]), Z("div", null, [Z("dt", null, z(h.value.updated), 1), Z("dd", null, z(v(e.updated_at)), 1)])]),
-				Z("div", pf, [Z("button", {
+				Z("div", vf, [Z("button", {
 					class: "button button-secondary",
 					type: "button",
 					"aria-label": `${h.value.restore}: ${e.name}`,
 					disabled: i.value || r.value || l.value.includes(e.id),
 					onClick: (t) => w(e, "restore")
-				}, z(u.value === e.id && d.value === "restore" ? h.value.restoring : h.value.restore), 9, mf), Z("button", {
+				}, z(u.value === e.id && d.value === "restore" ? h.value.restoring : h.value.restore), 9, yf), Z("button", {
 					class: "button button-danger",
 					type: "button",
 					"aria-label": `${c.value === e.id ? h.value.confirmPurge : h.value.purge}: ${e.name}`,
 					disabled: i.value || r.value || l.value.includes(e.id),
 					onClick: (t) => w(e, "purge")
-				}, z(u.value === e.id && d.value === "purge" ? h.value.purging : c.value === e.id ? h.value.confirmPurge : h.value.purge), 9, hf)])
+				}, z(u.value === e.id && d.value === "purge" ? h.value.purging : c.value === e.id ? h.value.confirmPurge : h.value.purge), 9, bf)])
 			]))), 128))])),
 			o.value ? (Y(), X("button", {
 				key: 4,
@@ -8281,41 +8299,41 @@ var hc = {
 				type: "button",
 				disabled: r.value || i.value,
 				onClick: t[1] ||= (e) => S(!0)
-			}, z(h.value.loadMore), 9, gf)) : Q("", !0)
+			}, z(h.value.loadMore), 9, xf)) : Q("", !0)
 		]));
 	}
-}), vf = /^gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
-function yf(e) {
+}), Cf = /^gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+function wf(e) {
 	return typeof e == "object" && e && !Array.isArray(e) ? e : null;
 }
-function bf(e, t) {
+function Tf(e, t) {
 	let n = Object.keys(e).sort();
 	return n.length === t.length && n.every((e, n) => e === [...t].sort()[n]);
 }
-function xf(e) {
+function Ef(e) {
 	return Number.isSafeInteger(e) && Number(e) > 0;
 }
-function Sf(e) {
+function Df(e) {
 	return Number.isSafeInteger(e) && Number(e) >= 0;
 }
-function Cf(e) {
+function Of(e) {
 	if (typeof e != "string") return !1;
 	let t = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(e), n = new Date(e);
 	return !!t && !Number.isNaN(n.getTime()) && n.getUTCFullYear() === Number(t?.[1]) && n.getUTCMonth() + 1 === Number(t?.[2]) && n.getUTCDate() === Number(t?.[3]) && n.getUTCHours() === Number(t?.[4]) && n.getUTCMinutes() === Number(t?.[5]) && n.getUTCSeconds() === Number(t?.[6]);
 }
-function wf(e, t = !1) {
+function kf(e, t = !1) {
 	return t && e === null || typeof e == "string" && e.length > 0;
 }
-function Tf(e, t, n, r) {
+function Af(e, t, n, r) {
 	return typeof e == "string" && e === `${r}/s/${t}${n}`;
 }
-function Ef(e) {
+function jf(e) {
 	return /^\/s\/(gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$/.exec(e)?.[1] ?? null;
 }
-function Df(e, t, n = location.origin) {
-	if (!vf.test(t)) throw Error("invalid share metadata response");
-	let r = yf(e), i = yf(r?.share);
-	if (!r || !bf(r, ["share"]) || !i || !bf(i, [
+function Mf(e, t, n = location.origin) {
+	if (!Cf.test(t)) throw Error("invalid share metadata response");
+	let r = wf(e), i = wf(r?.share);
+	if (!r || !Tf(r, ["share"]) || !i || !Tf(i, [
 		"target_type",
 		"target_id",
 		"name",
@@ -8330,20 +8348,20 @@ function Df(e, t, n = location.origin) {
 		"type",
 		"thumbnail_url",
 		"download_url"
-	]) || i.target_type !== "resource" && i.target_type !== "folder" || !xf(i.target_id) || !wf(i.name, i.target_type === "folder") || typeof i.sharer_display_name != "string" || i.sharer_display_name.length === 0 || !Cf(i.created_at) || !Cf(i.expires_at) || !Sf(i.page_views) || !Sf(i.consumed_downloads) || !(i.max_downloads === null || xf(i.max_downloads)) || !(i.remaining_downloads === null || Sf(i.remaining_downloads)) || i.max_downloads === null != (i.remaining_downloads === null)) throw Error("invalid share metadata response");
+	]) || i.target_type !== "resource" && i.target_type !== "folder" || !Ef(i.target_id) || !kf(i.name, i.target_type === "folder") || typeof i.sharer_display_name != "string" || i.sharer_display_name.length === 0 || !Of(i.created_at) || !Of(i.expires_at) || !Df(i.page_views) || !Df(i.consumed_downloads) || !(i.max_downloads === null || Ef(i.max_downloads)) || !(i.remaining_downloads === null || Df(i.remaining_downloads)) || i.max_downloads === null != (i.remaining_downloads === null)) throw Error("invalid share metadata response");
 	if (i.target_type === "resource") {
-		if (!Sf(i.size_bytes) || i.type !== "file" && i.type !== "text" || !(i.thumbnail_url === null || Tf(i.thumbnail_url, t, "/thumbnail", n)) || !Tf(i.download_url, t, "/download", n)) throw Error("invalid share metadata response");
+		if (!Df(i.size_bytes) || i.type !== "file" && i.type !== "text" || !(i.thumbnail_url === null || Af(i.thumbnail_url, t, "/thumbnail", n)) || !Af(i.download_url, t, "/download", n)) throw Error("invalid share metadata response");
 	} else if (i.size_bytes !== null || i.type !== null || i.thumbnail_url !== null || i.download_url !== null) throw Error("invalid share metadata response");
 	return i;
 }
-function Of(e, t) {
-	let n = yf(e);
-	return n && bf(n, ["folder_id", "name"]) && xf(n.folder_id) && wf(n.name, t) ? n : null;
+function Nf(e, t) {
+	let n = wf(e);
+	return n && Tf(n, ["folder_id", "name"]) && Ef(n.folder_id) && kf(n.name, t) ? n : null;
 }
-function kf(e, t, n = location.origin) {
-	if (!vf.test(t)) throw Error("invalid share entries response");
-	let r = yf(e), i = Of(r?.current_folder, !0), a = r?.parent_folder === null ? null : Of(r?.parent_folder, !0);
-	if (!r || !bf(r, [
+function Pf(e, t, n = location.origin) {
+	if (!Cf.test(t)) throw Error("invalid share entries response");
+	let r = wf(e), i = Nf(r?.current_folder, !0), a = r?.parent_folder === null ? null : Nf(r?.parent_folder, !0);
+	if (!r || !Tf(r, [
 		"current_folder",
 		"parent_folder",
 		"folders",
@@ -8351,18 +8369,18 @@ function kf(e, t, n = location.origin) {
 		"has_more",
 		"next_cursor"
 	]) || !i || r.parent_folder !== null && !a || !Array.isArray(r.folders) || !Array.isArray(r.files) || typeof r.has_more != "boolean" || !(r.next_cursor === null || typeof r.next_cursor == "string" && r.next_cursor.length > 0 && r.next_cursor.length <= 4096) || r.has_more !== (typeof r.next_cursor == "string")) throw Error("invalid share entries response");
-	let o = r.folders.map((e) => Of(e, !1));
+	let o = r.folders.map((e) => Nf(e, !1));
 	if (o.some((e) => e === null)) throw Error("invalid share entries response");
 	for (let e of r.files) {
-		let r = yf(e);
-		if (!r || !bf(r, [
+		let r = wf(e);
+		if (!r || !Tf(r, [
 			"resource_id",
 			"name",
 			"size_bytes",
 			"type",
 			"thumbnail_url",
 			"download_url"
-		]) || !xf(r.resource_id) || !wf(r.name) || !Sf(r.size_bytes) || r.type !== "file" && r.type !== "text" || !(r.thumbnail_url === null || Tf(r.thumbnail_url, t, `/files/${r.resource_id}/thumbnail`, n)) || !Tf(r.download_url, t, `/files/${r.resource_id}/download`, n)) throw Error("invalid share entries response");
+		]) || !Ef(r.resource_id) || !kf(r.name) || !Df(r.size_bytes) || r.type !== "file" && r.type !== "text" || !(r.thumbnail_url === null || Af(r.thumbnail_url, t, `/files/${r.resource_id}/thumbnail`, n)) || !Af(r.download_url, t, `/files/${r.resource_id}/download`, n)) throw Error("invalid share entries response");
 	}
 	return {
 		...r,
@@ -8372,16 +8390,16 @@ function kf(e, t, n = location.origin) {
 		files: r.files
 	};
 }
-function Af(e, t) {
+function Ff(e, t) {
 	let n = new URLSearchParams({ limit: "50" });
 	return e !== null && n.set("folder_id", String(e)), t && n.set("cursor", t), n.toString().replaceAll("+", "%20");
 }
-function jf(e, t) {
+function If(e, t) {
 	return typeof e == "string" && e.length > 0 && [...e].length <= t && e.trim() === e && !/\p{Cc}/u.test(e);
 }
-function Mf(e) {
-	let t = yf(e);
-	if (!t || !bf(t, [
+function Lf(e) {
+	let t = wf(e);
+	if (!t || !Tf(t, [
 		"id",
 		"target_type",
 		"target_id",
@@ -8394,18 +8412,18 @@ function Mf(e) {
 		"remaining_downloads",
 		"page_views",
 		"created_at"
-	]) || !xf(t.id) || t.target_type !== "resource" && t.target_type !== "folder" || !xf(t.target_id) || !jf(t.sharer_display_name, 191) || t.status !== "active" && t.status !== "expired" && t.status !== "revoked" || !Cf(t.expires_at) || !Cf(t.created_at) || Date.parse(t.created_at) >= Date.parse(t.expires_at) || !(t.revoked_at === null || Cf(t.revoked_at)) || t.status === "revoked" != (t.revoked_at !== null) || !(t.max_downloads === null || xf(t.max_downloads)) || !Sf(t.consumed_downloads) || !(t.remaining_downloads === null || Sf(t.remaining_downloads)) || t.max_downloads === null != (t.remaining_downloads === null) || !Sf(t.page_views)) return null;
+	]) || !Ef(t.id) || t.target_type !== "resource" && t.target_type !== "folder" || !Ef(t.target_id) || !If(t.sharer_display_name, 191) || t.status !== "active" && t.status !== "expired" && t.status !== "revoked" || !Of(t.expires_at) || !Of(t.created_at) || Date.parse(t.created_at) >= Date.parse(t.expires_at) || !(t.revoked_at === null || Of(t.revoked_at)) || t.status === "revoked" != (t.revoked_at !== null) || !(t.max_downloads === null || Ef(t.max_downloads)) || !Df(t.consumed_downloads) || !(t.remaining_downloads === null || Df(t.remaining_downloads)) || t.max_downloads === null != (t.remaining_downloads === null) || !Df(t.page_views)) return null;
 	let n = Date.parse(t.expires_at) <= Date.now();
 	return t.status === "active" && n || t.status === "expired" && !n || t.max_downloads !== null && (Number(t.consumed_downloads) > Number(t.max_downloads) || Number(t.remaining_downloads) > Number(t.max_downloads) - Number(t.consumed_downloads) || (t.status === "expired" || t.status === "revoked") && t.remaining_downloads !== 0) ? null : t;
 }
-function Nf(e, t = null) {
-	let n = yf(e);
-	if (t !== null && !xf(t) || !n || !bf(n, [
+function Rf(e, t = null) {
+	let n = wf(e);
+	if (t !== null && !Ef(t) || !n || !Tf(n, [
 		"shares",
 		"has_more",
 		"next_before_id"
-	]) || !Array.isArray(n.shares) || typeof n.has_more != "boolean" || !(n.next_before_id === null || xf(n.next_before_id)) || n.has_more !== (n.next_before_id !== null)) throw Error("invalid share management response");
-	let r = n.shares.map(Mf);
+	]) || !Array.isArray(n.shares) || typeof n.has_more != "boolean" || !(n.next_before_id === null || Ef(n.next_before_id)) || n.has_more !== (n.next_before_id !== null)) throw Error("invalid share management response");
+	let r = n.shares.map(Lf);
 	if (r.some((e) => e === null) || r.some((e, n) => t !== null && Number(e?.id) >= t || n > 0 && Number(r[n - 1]?.id) <= Number(e?.id)) || n.has_more && (r.length === 0 || n.next_before_id !== r.at(-1)?.id)) throw Error("invalid share management response");
 	return {
 		shares: r,
@@ -8413,24 +8431,24 @@ function Nf(e, t = null) {
 		next_before_id: n.next_before_id
 	};
 }
-function Pf(e, t, n = location.origin) {
-	let r = yf(e), i = Mf(r?.share);
-	if (!xf(t.target_id) || t.target_type !== "resource" && t.target_type !== "folder" || !r || !bf(r, [
+function zf(e, t, n = location.origin) {
+	let r = wf(e), i = Lf(r?.share);
+	if (!Ef(t.target_id) || t.target_type !== "resource" && t.target_type !== "folder" || !r || !Tf(r, [
 		"share",
 		"detail_url",
 		"download_url"
 	]) || !i || i.target_type !== t.target_type || i.target_id !== t.target_id || i.status !== "active" || i.created_at >= i.expires_at || Date.parse(i.expires_at) !== Date.parse(t.expires_at) || i.max_downloads !== t.max_downloads || i.consumed_downloads !== 0 || i.page_views !== 0 || i.remaining_downloads !== t.max_downloads || typeof r.detail_url != "string") throw Error("invalid share creation response");
 	let a = RegExp(`^${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/s/(gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$`).exec(r.detail_url)?.[1];
-	if (!a || t.target_type === "resource" && !Tf(r.download_url, a, "/download", n) || t.target_type === "folder" && r.download_url !== null) throw Error("invalid share creation response");
+	if (!a || t.target_type === "resource" && !Af(r.download_url, a, "/download", n) || t.target_type === "folder" && r.download_url !== null) throw Error("invalid share creation response");
 	return r;
 }
-function Ff(e, t) {
-	let n = yf(e);
-	if (!xf(t) || !n || !bf(n, ["revoked_share_id"]) || n.revoked_share_id !== t) throw Error("invalid share revocation response");
+function Bf(e, t) {
+	let n = wf(e);
+	if (!Ef(t) || !n || !Tf(n, ["revoked_share_id"]) || n.revoked_share_id !== t) throw Error("invalid share revocation response");
 	return t;
 }
-function If(e) {
-	let t = yf(e), n = [
+function Vf(e) {
+	let t = wf(e), n = [
 		"can_login",
 		"can_upload_web",
 		"can_upload_api",
@@ -8439,10 +8457,10 @@ function If(e) {
 		"can_share_folder",
 		"can_create_api_token"
 	];
-	return t && bf(t, n) && n.every((e) => typeof t[e] == "boolean") ? t : null;
+	return t && Tf(t, n) && n.every((e) => typeof t[e] == "boolean") ? t : null;
 }
-function Lf(e) {
-	let t = yf(e), n = [
+function Hf(e) {
+	let t = wf(e), n = [
 		"storage_quota_bytes",
 		"max_file_size_bytes",
 		"max_file_count",
@@ -8451,24 +8469,24 @@ function Lf(e) {
 		"max_share_lifetime_seconds",
 		"max_share_downloads"
 	];
-	return t && bf(t, n) && n.every((e) => Sf(t[e])) ? t : null;
+	return t && Tf(t, n) && n.every((e) => Df(t[e])) ? t : null;
 }
-function Rf(e) {
-	let t = yf(e), n = yf(t?.policy), r = yf(n?.group), i = If(n?.capabilities), a = Lf(n?.numeric_limits), o = Lf(n?.system_hard_limits);
-	if (!t || !bf(t, ["policy"]) || !n || !bf(n, [
+function Uf(e) {
+	let t = wf(e), n = wf(t?.policy), r = wf(n?.group), i = Vf(n?.capabilities), a = Hf(n?.numeric_limits), o = Hf(n?.system_hard_limits);
+	if (!t || !Tf(t, ["policy"]) || !n || !Tf(n, [
 		"user_id",
 		"group",
 		"override_policy_version",
 		"capabilities",
 		"numeric_limits",
 		"system_hard_limits"
-	]) || !xf(n.user_id) || !xf(n.override_policy_version) || !r || !bf(r, [
+	]) || !Ef(n.user_id) || !Ef(n.override_policy_version) || !r || !Tf(r, [
 		"id",
 		"name",
 		"system_key",
 		"status",
 		"policy_version"
-	]) || !xf(r.id) || typeof r.name != "string" || r.system_key !== null && r.system_key !== "default_admin" && r.system_key !== "default_user" || r.status !== "active" && r.status !== "disabled" || !xf(r.policy_version) || !i || !a || !o || !xf(a.max_share_lifetime_seconds) || o.max_share_lifetime_seconds !== 31536e3 || o.max_share_downloads !== 0 || a.max_share_lifetime_seconds > o.max_share_lifetime_seconds) throw Error("invalid Share policy response");
+	]) || !Ef(r.id) || typeof r.name != "string" || r.system_key !== null && r.system_key !== "default_admin" && r.system_key !== "default_user" || r.status !== "active" && r.status !== "disabled" || !Ef(r.policy_version) || !i || !a || !o || !Ef(a.max_share_lifetime_seconds) || o.max_share_lifetime_seconds !== 31536e3 || o.max_share_downloads !== 0 || a.max_share_lifetime_seconds > o.max_share_lifetime_seconds) throw Error("invalid Share policy response");
 	return {
 		can_create_private_share: i.can_create_private_share,
 		can_share_folder: i.can_share_folder,
@@ -8478,41 +8496,41 @@ function Rf(e) {
 }
 //#endregion
 //#region src/ShareDetail.vue?vue&type=script&setup=true&lang.ts
-var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
+var Wf = { class: "share-page" }, Gf = { class: "share-header" }, Kf = {
 	class: "share-content",
 	"aria-labelledby": "share-title"
-}, Hf = { class: "sequence" }, Uf = {
+}, qf = { class: "sequence" }, Jf = {
 	key: 0,
 	id: "share-title",
 	role: "status"
-}, Wf = {
+}, Yf = {
 	key: 1,
 	id: "share-title"
-}, Gf = { class: "share-intro" }, Kf = { id: "share-title" }, qf = ["src"], Jf = { class: "share-facts" }, Yf = { key: 0 }, Xf = {
+}, Xf = { class: "share-intro" }, Zf = { id: "share-title" }, Qf = ["src"], $f = { class: "share-facts" }, ep = { key: 0 }, tp = {
 	key: 0,
 	class: "share-actions"
-}, Zf = ["href", "aria-label"], Qf = ["aria-label"], $f = ["aria-label"], ep = ["disabled"], tp = {
+}, np = ["href", "aria-label"], rp = ["aria-label"], ip = ["aria-label"], ap = ["disabled"], op = {
 	key: 1,
 	class: "status-line",
 	role: "status"
-}, np = {
+}, sp = {
 	key: 2,
 	class: "status-line error",
 	role: "alert"
-}, rp = {
+}, cp = {
 	key: 3,
 	class: "share-empty"
-}, ip = {
+}, lp = {
 	key: 4,
 	class: "share-entries"
-}, ap = ["disabled", "onClick"], op = ["src"], sp = { class: "share-file-actions" }, cp = ["href", "aria-label"], lp = ["aria-label", "onClick"], up = {
+}, up = ["disabled", "onClick"], dp = ["src"], fp = { class: "share-file-actions" }, pp = ["href", "aria-label"], mp = ["aria-label", "onClick"], hp = {
 	key: 5,
 	class: "status-line error",
 	role: "alert"
-}, dp = ["disabled"], fp = /* @__PURE__ */ Cn({
+}, gp = ["disabled"], _p = /* @__PURE__ */ Cn({
 	__name: "ShareDetail",
 	setup(e) {
-		let t = Ef(location.pathname) ?? "", n = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), r = /* @__PURE__ */ G(null), i = /* @__PURE__ */ G(null), a = /* @__PURE__ */ G(!0), o = /* @__PURE__ */ G(!1), s = /* @__PURE__ */ G(!1), c = /* @__PURE__ */ G(!1), l = /* @__PURE__ */ G(""), u = null, d = yi(() => n.value === "en" ? {
+		let t = jf(location.pathname) ?? "", n = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), r = /* @__PURE__ */ G(null), i = /* @__PURE__ */ G(null), a = /* @__PURE__ */ G(!0), o = /* @__PURE__ */ G(!1), s = /* @__PURE__ */ G(!1), c = /* @__PURE__ */ G(!1), l = /* @__PURE__ */ G(""), u = null, d = bi(() => n.value === "en" ? {
 			private: "Private share",
 			eyebrow: "Restricted access",
 			loading: "Loading share...",
@@ -8556,7 +8574,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 			empty: "此文件夹为空。",
 			more: "加载更多",
 			browse: "分享内容"
-		}), f = yi(() => (i.value?.folders.length ?? 0) + (i.value?.files.length ?? 0));
+		}), f = bi(() => (i.value?.folders.length ?? 0) + (i.value?.files.length ?? 0));
 		function p(e) {
 			n.value = e.detail?.locale === "en" ? "en" : "zh-CN";
 		}
@@ -8569,12 +8587,12 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 		async function h(e, n = !1) {
 			o.value = !0, c.value = !1;
 			try {
-				let r = n ? i.value?.next_cursor ?? null : null, a = await fetch(`/s/${t}/entries?${Af(e, r)}`, {
+				let r = n ? i.value?.next_cursor ?? null : null, a = await fetch(`/s/${t}/entries?${Ff(e, r)}`, {
 					credentials: "omit",
 					headers: { Accept: "application/json" }
 				});
 				if (!a.ok) throw Error("entries request failed");
-				let o = kf(await a.json(), t);
+				let o = Pf(await a.json(), t);
 				u = e, i.value = n && i.value ? {
 					...o,
 					folders: i.value.folders.concat(o.folders),
@@ -8614,7 +8632,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 					headers: { Accept: "application/json" }
 				});
 				if (!e.ok) throw Error("metadata request failed");
-				r.value = Df(await e.json(), t), r.value.target_type === "folder" && await h(null);
+				r.value = Mf(await e.json(), t), r.value.target_type === "folder" && await h(null);
 			} catch {
 				s.value = !0, r.value = null;
 			} finally {
@@ -8626,35 +8644,35 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 		}
 		return Nn(() => {
 			window.addEventListener("gfs:locale", p), _();
-		}), Pn(() => window.removeEventListener("gfs:locale", p)), (e, t) => (Y(), X("main", zf, [Z("header", Bf, [t[3] ||= Z("a", {
+		}), Pn(() => window.removeEventListener("gfs:locale", p)), (e, t) => (Y(), X("main", Wf, [Z("header", Gf, [t[3] ||= Z("a", {
 			class: "share-wordmark",
 			href: "/",
 			"aria-label": "GFS"
-		}, "GFS", -1), Z("span", null, z(d.value.private), 1)]), Z("section", Vf, [Z("p", Hf, z(d.value.eyebrow), 1), a.value ? (Y(), X("h1", Uf, z(d.value.loading), 1)) : s.value || !r.value ? (Y(), X("h1", Wf, z(d.value.unavailable), 1)) : (Y(), X(J, { key: 2 }, [
-			Z("div", Gf, [Z("div", null, [Z("h1", Kf, z(r.value.name || d.value.browse), 1), Z("p", null, [Yr(z(d.value.sharedBy) + " ", 1), Z("strong", null, z(r.value.sharer_display_name), 1)])]), r.value.thumbnail_url ? (Y(), X("img", {
+		}, "GFS", -1), Z("span", null, z(d.value.private), 1)]), Z("section", Kf, [Z("p", qf, z(d.value.eyebrow), 1), a.value ? (Y(), X("h1", Jf, z(d.value.loading), 1)) : s.value || !r.value ? (Y(), X("h1", Yf, z(d.value.unavailable), 1)) : (Y(), X(J, { key: 2 }, [
+			Z("div", Xf, [Z("div", null, [Z("h1", Zf, z(r.value.name || d.value.browse), 1), Z("p", null, [Yr(z(d.value.sharedBy) + " ", 1), Z("strong", null, z(r.value.sharer_display_name), 1)])]), r.value.thumbnail_url ? (Y(), X("img", {
 				key: 0,
 				class: "share-preview",
 				src: r.value.thumbnail_url,
 				alt: ""
-			}, null, 8, qf)) : Q("", !0)]),
-			Z("dl", Jf, [
+			}, null, 8, Qf)) : Q("", !0)]),
+			Z("dl", $f, [
 				Z("div", null, [Z("dt", null, z(d.value.created), 1), Z("dd", null, z(m(r.value.created_at)), 1)]),
 				Z("div", null, [Z("dt", null, z(d.value.expires), 1), Z("dd", null, z(m(r.value.expires_at)), 1)]),
-				r.value.size_bytes === null ? Q("", !0) : (Y(), X("div", Yf, [Z("dt", null, z(d.value.size), 1), Z("dd", null, z(zt(eo)(r.value.size_bytes, n.value)), 1)])),
+				r.value.size_bytes === null ? Q("", !0) : (Y(), X("div", ep, [Z("dt", null, z(d.value.size), 1), Z("dd", null, z(zt(ao)(r.value.size_bytes, n.value)), 1)])),
 				Z("div", null, [Z("dt", null, z(d.value.views), 1), Z("dd", null, z(r.value.page_views), 1)]),
 				Z("div", null, [Z("dt", null, z(d.value.downloads), 1), Z("dd", null, z(r.value.consumed_downloads), 1)]),
 				Z("div", null, [Z("dt", null, z(d.value.remaining), 1), Z("dd", null, z(r.value.remaining_downloads === null ? d.value.unlimited : r.value.remaining_downloads), 1)])
 			]),
-			r.value.download_url ? (Y(), X("div", Xf, [Z("a", {
+			r.value.download_url ? (Y(), X("div", tp, [Z("a", {
 				class: "button button-primary",
 				href: r.value.download_url,
 				"aria-label": `${d.value.download}: ${r.value.name}`
-			}, z(d.value.download), 9, Zf), Z("button", {
+			}, z(d.value.download), 9, np), Z("button", {
 				class: "button button-secondary",
 				type: "button",
 				"aria-label": `${d.value.copy}: ${r.value.name}`,
 				onClick: t[0] ||= (e) => g(r.value.download_url)
-			}, z(l.value === r.value.download_url ? d.value.copied : d.value.copy), 9, Qf)])) : Q("", !0),
+			}, z(l.value === r.value.download_url ? d.value.copied : d.value.copy), 9, rp)])) : Q("", !0),
 			r.value.target_type === "folder" ? (Y(), X("section", {
 				key: 1,
 				class: "share-browser",
@@ -8666,8 +8684,8 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 					type: "button",
 					disabled: o.value,
 					onClick: t[1] ||= (e) => h(i.value.parent_folder.folder_id)
-				}, z(d.value.parent), 9, ep)) : Q("", !0),
-				o.value && !i.value ? (Y(), X("p", tp, z(d.value.loading), 1)) : c.value && !i.value ? (Y(), X("p", np, z(d.value.unavailable), 1)) : i.value && f.value === 0 ? (Y(), X("p", rp, z(d.value.empty), 1)) : i.value ? (Y(), X("ul", ip, [(Y(!0), X(J, null, q(i.value.folders, (e) => (Y(), X("li", { key: `folder-${e.folder_id}` }, [Z("button", {
+				}, z(d.value.parent), 9, ap)) : Q("", !0),
+				o.value && !i.value ? (Y(), X("p", op, z(d.value.loading), 1)) : c.value && !i.value ? (Y(), X("p", sp, z(d.value.unavailable), 1)) : i.value && f.value === 0 ? (Y(), X("p", cp, z(d.value.empty), 1)) : i.value ? (Y(), X("ul", lp, [(Y(!0), X(J, null, q(i.value.folders, (e) => (Y(), X("li", { key: `folder-${e.folder_id}` }, [Z("button", {
 					class: "share-folder",
 					type: "button",
 					disabled: o.value,
@@ -8676,7 +8694,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 					Z("span", null, z(d.value.folder), 1),
 					Z("strong", null, z(e.name), 1),
 					t[4] ||= Z("span", { "aria-hidden": "true" }, "→", -1)
-				], 8, ap)]))), 128)), (Y(!0), X(J, null, q(i.value.files, (e) => (Y(), X("li", {
+				], 8, up)]))), 128)), (Y(!0), X(J, null, q(i.value.files, (e) => (Y(), X("li", {
 					key: `file-${e.resource_id}`,
 					class: oe(["share-file", { "without-thumbnail": !v(e) }])
 				}, [
@@ -8684,66 +8702,66 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 						key: 0,
 						src: v(e),
 						alt: ""
-					}, null, 8, op)) : Q("", !0),
+					}, null, 8, dp)) : Q("", !0),
 					Z("div", null, [
 						Z("span", null, z(d.value.file), 1),
 						Z("strong", null, z(e.name), 1),
-						Z("small", null, z(zt(eo)(e.size_bytes, n.value)), 1)
+						Z("small", null, z(zt(ao)(e.size_bytes, n.value)), 1)
 					]),
-					Z("div", sp, [Z("a", {
+					Z("div", fp, [Z("a", {
 						class: "button button-primary",
 						href: e.download_url,
 						"aria-label": `${d.value.download}: ${e.name}`
-					}, z(d.value.download), 9, cp), Z("button", {
+					}, z(d.value.download), 9, pp), Z("button", {
 						class: "button button-secondary",
 						type: "button",
 						"aria-label": `${d.value.copy}: ${e.name}`,
 						onClick: (t) => g(e.download_url)
-					}, z(l.value === e.download_url ? d.value.copied : d.value.copy), 9, lp)])
+					}, z(l.value === e.download_url ? d.value.copied : d.value.copy), 9, mp)])
 				], 2))), 128))])) : Q("", !0),
-				c.value && i.value ? (Y(), X("p", up, z(d.value.unavailable), 1)) : Q("", !0),
+				c.value && i.value ? (Y(), X("p", hp, z(d.value.unavailable), 1)) : Q("", !0),
 				i.value?.next_cursor ? (Y(), X("button", {
 					key: 6,
 					class: "button button-secondary share-more",
 					type: "button",
 					disabled: o.value,
 					onClick: t[2] ||= (e) => h(zt(u), !0)
-				}, z(d.value.more), 9, dp)) : Q("", !0)
-			], 8, $f)) : Q("", !0)
+				}, z(d.value.more), 9, gp)) : Q("", !0)
+			], 8, ip)) : Q("", !0)
 		], 64))])]));
 	}
-}), pp = { class: "share-manager-header" }, mp = { class: "sequence" }, hp = { id: "share-manager-title" }, gp = {
+}), vp = { class: "share-manager-header" }, yp = { class: "sequence" }, bp = { id: "share-manager-title" }, xp = {
 	key: 0,
 	class: "share-manager-target"
-}, _p = { class: "share-manager-header-actions" }, vp = ["aria-label"], yp = ["aria-pressed"], bp = ["aria-pressed"], xp = ["aria-label", "disabled"], Sp = {
+}, Sp = { class: "share-manager-header-actions" }, Cp = ["aria-label"], wp = ["aria-pressed"], Tp = ["aria-pressed"], Ep = ["aria-label", "disabled"], Dp = {
 	class: "share-manager-create",
 	"aria-labelledby": "share-create-title"
-}, Cp = { id: "share-create-title" }, wp = {
+}, Op = { id: "share-create-title" }, kp = {
 	key: 0,
 	class: "status-line error",
 	role: "status"
-}, Tp = {
+}, Ap = {
 	key: 1,
 	class: "status-line error",
 	role: "status"
-}, Ep = ["max"], Dp = ["disabled"], Op = ["role"], kp = { class: "one-time-label" }, Ap = { key: 0 }, jp = {
+}, jp = ["max"], Mp = ["disabled"], Np = ["role"], Pp = { class: "one-time-label" }, Fp = { key: 0 }, Ip = {
 	class: "share-manager-index",
 	"aria-labelledby": "share-index-title"
-}, Mp = { class: "share-manager-index-heading" }, Np = { id: "share-index-title" }, Pp = ["disabled"], Fp = {
+}, Lp = { class: "share-manager-index-heading" }, Rp = { id: "share-index-title" }, zp = ["disabled"], Bp = {
 	key: 0,
 	class: "status-line",
 	role: "status"
-}, Ip = {
+}, Vp = {
 	key: 1,
 	class: "share-manager-empty"
-}, Lp = {
+}, Hp = {
 	key: 2,
 	class: "share-manager-list",
 	"aria-live": "polite"
-}, Rp = { class: "share-manager-identity" }, zp = ["data-state"], Bp = ["disabled", "onClick"], Vp = ["disabled"], Hp = /* @__PURE__ */ Cn({
+}, Up = { class: "share-manager-identity" }, Wp = ["data-state"], Gp = ["disabled", "onClick"], Kp = ["disabled"], qp = /* @__PURE__ */ Cn({
 	__name: "SharePanel",
 	setup(e) {
-		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(null), i = /* @__PURE__ */ G(null), a = /* @__PURE__ */ G(null), o = /* @__PURE__ */ G([]), s = /* @__PURE__ */ G(!1), c = /* @__PURE__ */ G(!1), l = /* @__PURE__ */ G(!1), u = /* @__PURE__ */ G(!1), d = /* @__PURE__ */ G(null), f = /* @__PURE__ */ G(""), p = /* @__PURE__ */ G(""), m = /* @__PURE__ */ G(null), h = /* @__PURE__ */ G(""), g = /* @__PURE__ */ G(null), _ = /* @__PURE__ */ G([]), v = /* @__PURE__ */ G(!1), y = /* @__PURE__ */ G(""), b = /* @__PURE__ */ G(""), x = /* @__PURE__ */ G(null), S = 0, C = yi(() => t.value === "en" ? {
+		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(null), i = /* @__PURE__ */ G(null), a = /* @__PURE__ */ G(null), o = /* @__PURE__ */ G([]), s = /* @__PURE__ */ G(!1), c = /* @__PURE__ */ G(!1), l = /* @__PURE__ */ G(!1), u = /* @__PURE__ */ G(!1), d = /* @__PURE__ */ G(null), f = /* @__PURE__ */ G(""), p = /* @__PURE__ */ G(""), m = /* @__PURE__ */ G(null), h = /* @__PURE__ */ G(""), g = /* @__PURE__ */ G(null), _ = /* @__PURE__ */ G([]), v = /* @__PURE__ */ G(!1), y = /* @__PURE__ */ G(""), b = /* @__PURE__ */ G(""), x = /* @__PURE__ */ G(null), S = 0, C = bi(() => t.value === "en" ? {
 			sequence: "SHARE CONTROL",
 			title: "Private shares",
 			close: "Close share controls",
@@ -8878,7 +8896,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 		async function k(e) {
 			c.value = !0;
 			try {
-				let t = Rf(await window.gfsShareAPI.policy());
+				let t = Uf(await window.gfsShareAPI.policy());
 				if (!n.value || e !== S || !i.value) return;
 				a.value = t, T();
 			} catch {
@@ -8892,7 +8910,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 			let t = S, r = e ? d.value : null;
 			s.value = !0, e || E("", "");
 			try {
-				let a = Nf(await window.gfsShareAPI.list(r), r);
+				let a = Rf(await window.gfsShareAPI.list(r), r);
 				if (!n.value || t !== S || !i.value) return !1;
 				if (e) {
 					let e = new Set(o.value.map((e) => e.id));
@@ -8925,7 +8943,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 			let t = S;
 			l.value = !0, te(), E("", "");
 			try {
-				let r = Pf(await window.gfsShareAPI.create(e), e);
+				let r = zf(await window.gfsShareAPI.create(e), e);
 				if (!n.value || t !== S || i.value?.targetID !== e.target_id || i.value.targetType !== e.target_type) return;
 				m.value = r, o.value = [r.share, ...o.value.filter((e) => e.id !== r.share.id)], T(), E("success", C.value.createdOK), await nn(), x.value?.focus();
 			} catch (e) {
@@ -8938,7 +8956,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 		async function N(e, t) {
 			let r = null;
 			for (; n.value && t === S;) {
-				let t = Nf(await window.gfsShareAPI.list(r), r), n = t.shares.find((t) => t.id === e);
+				let t = Rf(await window.gfsShareAPI.list(r), r), n = t.shares.find((t) => t.id === e);
 				if (n) return n;
 				if (!t.has_more || t.shares.at(-1).id < e) return null;
 				r = t.next_before_id;
@@ -8954,7 +8972,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 			let t = S;
 			l.value = !0, E("", "");
 			try {
-				if (Ff(await window.gfsShareAPI.revoke(e.id), e.id), !n.value || t !== S) return;
+				if (Bf(await window.gfsShareAPI.revoke(e.id), e.id), !n.value || t !== S) return;
 				g.value = null, await A(!1), E("success", C.value.revokedOK);
 			} catch (r) {
 				if (!n.value || t !== S) return;
@@ -9042,34 +9060,34 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 			onClose: se,
 			onCancel: n[8] ||= (e) => l.value && e.preventDefault()
 		}, [
-			Z("header", pp, [Z("div", null, [
-				Z("p", mp, z(C.value.sequence), 1),
-				Z("h2", hp, z(C.value.title), 1),
-				i.value ? (Y(), X("p", gp, [Z("strong", null, z(i.value.targetType === "resource" ? C.value.resource : C.value.folder), 1), Yr(" " + z(i.value.name ?? C.value.root) + " / " + z(w(C.value.targetID, { id: i.value.targetID })), 1)])) : Q("", !0)
-			]), Z("div", _p, [Z("nav", {
+			Z("header", vp, [Z("div", null, [
+				Z("p", yp, z(C.value.sequence), 1),
+				Z("h2", bp, z(C.value.title), 1),
+				i.value ? (Y(), X("p", xp, [Z("strong", null, z(i.value.targetType === "resource" ? C.value.resource : C.value.folder), 1), Yr(" " + z(i.value.name ?? C.value.root) + " / " + z(w(C.value.targetID, { id: i.value.targetID })), 1)])) : Q("", !0)
+			]), Z("div", Sp, [Z("nav", {
 				class: "language-switcher language-switcher-inline",
 				"aria-label": t.value === "en" ? "Interface language" : "界面语言"
 			}, [Z("button", {
 				type: "button",
 				"aria-pressed": t.value === "zh-CN",
 				onClick: n[0] ||= (e) => ue("zh-CN")
-			}, "中文", 8, yp), Z("button", {
+			}, "中文", 8, wp), Z("button", {
 				type: "button",
 				"aria-pressed": t.value === "en",
 				onClick: n[1] ||= (e) => ue("en")
-			}, "EN", 8, bp)], 8, vp), Z("button", {
+			}, "EN", 8, Tp)], 8, Cp), Z("button", {
 				class: "icon-button",
 				type: "button",
 				"aria-label": C.value.close,
 				disabled: l.value,
 				onClick: ae
-			}, z(C.value.close), 9, xp)])]),
-			Z("section", Sp, [
-				Z("h3", Cp, z(C.value.createTitle), 1),
-				a.value && !a.value.can_create_private_share ? (Y(), X("p", wp, z(C.value.denied), 1)) : a.value && i.value?.targetType === "folder" && !a.value.can_share_folder ? (Y(), X("p", Tp, z(C.value.folderDenied), 1)) : Q("", !0),
+			}, z(C.value.close), 9, Ep)])]),
+			Z("section", Dp, [
+				Z("h3", Op, z(C.value.createTitle), 1),
+				a.value && !a.value.can_create_private_share ? (Y(), X("p", kp, z(C.value.denied), 1)) : a.value && i.value?.targetType === "folder" && !a.value.can_share_folder ? (Y(), X("p", Ap, z(C.value.folderDenied), 1)) : Q("", !0),
 				Z("form", {
 					class: "share-manager-form",
-					onSubmit: xa(M, ["prevent"])
+					onSubmit: Sa(M, ["prevent"])
 				}, [
 					Z("label", null, [Z("span", null, z(C.value.expiry), 1), K(Z("input", {
 						"onUpdate:modelValue": n[2] ||= (e) => f.value = e,
@@ -9088,20 +9106,20 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 							max: a.value?.max_share_downloads || void 0,
 							step: "1",
 							inputmode: "numeric"
-						}, null, 8, Ep), [[$, p.value]]),
+						}, null, 8, jp), [[$, p.value]]),
 						Z("small", null, z(a.value?.max_share_downloads ? w(C.value.limited, { max: a.value.max_share_downloads }) : C.value.unlimited), 1)
 					]),
 					Z("button", {
 						class: "button button-primary",
 						type: "submit",
 						disabled: l.value || c.value || v.value || !a.value?.can_create_private_share || i.value?.targetType === "folder" && !a.value.can_share_folder
-					}, z(l.value ? C.value.creating : C.value.create), 9, Dp)
+					}, z(l.value ? C.value.creating : C.value.create), 9, Mp)
 				], 32),
 				b.value ? (Y(), X("p", {
 					key: 2,
 					class: oe(["status-line", { error: y.value === "error" || y.value === "uncertain" }]),
 					role: y.value === "error" ? "alert" : "status"
-				}, z(b.value), 11, Op)) : Q("", !0),
+				}, z(b.value), 11, Np)) : Q("", !0),
 				m.value ? (Y(), X("aside", {
 					key: 3,
 					ref_key: "capabilityPanel",
@@ -9110,7 +9128,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 					tabindex: "-1",
 					"aria-live": "polite"
 				}, [
-					Z("p", kp, z(C.value.once), 1),
+					Z("p", Pp, z(C.value.once), 1),
 					Z("div", null, [
 						Z("strong", null, z(C.value.detail), 1),
 						Z("output", null, z(m.value.detail_url), 1),
@@ -9120,7 +9138,7 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 							onClick: n[4] ||= (e) => re(m.value.detail_url, "detail")
 						}, z(h.value === "detail" ? C.value.copied : C.value.copy), 1)
 					]),
-					m.value.download_url ? (Y(), X("div", Ap, [
+					m.value.download_url ? (Y(), X("div", Fp, [
 						Z("strong", null, z(C.value.direct), 1),
 						Z("output", null, z(m.value.download_url), 1),
 						Z("button", {
@@ -9136,24 +9154,24 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 					}, z(C.value.dismiss), 1)
 				], 512)) : Q("", !0)
 			]),
-			Z("section", jp, [
-				Z("div", Mp, [Z("h3", Np, z(C.value.issued), 1), Z("button", {
+			Z("section", Ip, [
+				Z("div", Lp, [Z("h3", Rp, z(C.value.issued), 1), Z("button", {
 					class: "button button-quiet",
 					type: "button",
 					disabled: s.value || l.value,
 					onClick: n[6] ||= (e) => A(!1)
-				}, z(C.value.refresh), 9, Pp)]),
-				s.value && !o.value.length ? (Y(), X("p", Fp, z(C.value.loading), 1)) : o.value.length ? (Y(), X("ul", Lp, [(Y(!0), X(J, null, q(o.value, (e) => (Y(), X("li", {
+				}, z(C.value.refresh), 9, zp)]),
+				s.value && !o.value.length ? (Y(), X("p", Bp, z(C.value.loading), 1)) : o.value.length ? (Y(), X("ul", Hp, [(Y(!0), X(J, null, q(o.value, (e) => (Y(), X("li", {
 					key: e.id,
 					class: oe({ current: i.value && e.target_type === i.value.targetType && e.target_id === i.value.targetID })
 				}, [
-					Z("div", Rp, [
+					Z("div", Up, [
 						Z("strong", null, z(w(C.value.share, { id: e.id })), 1),
 						Z("span", null, z(I(e)), 1),
 						Z("span", {
 							class: "share-manager-state",
 							"data-state": e.status
-						}, z(ie(e.status)), 9, zp)
+						}, z(ie(e.status)), 9, Wp)
 					]),
 					Z("dl", null, [
 						Z("div", null, [Z("dt", null, z(C.value.created), 1), Z("dd", null, z(F(e.created_at)), 1)]),
@@ -9168,47 +9186,47 @@ var zf = { class: "share-page" }, Bf = { class: "share-header" }, Vf = {
 						type: "button",
 						disabled: l.value || _.value.includes(e.id),
 						onClick: (t) => P(e)
-					}, z(l.value && g.value === e.id ? C.value.revoking : g.value === e.id ? C.value.confirm : C.value.revoke), 9, Bp))
-				], 2))), 128))])) : (Y(), X("p", Ip, z(C.value.empty), 1)),
+					}, z(l.value && g.value === e.id ? C.value.revoking : g.value === e.id ? C.value.confirm : C.value.revoke), 9, Gp))
+				], 2))), 128))])) : (Y(), X("p", Vp, z(C.value.empty), 1)),
 				u.value ? (Y(), X("button", {
 					key: 3,
 					class: "button button-secondary share-manager-more",
 					type: "button",
 					disabled: s.value || l.value,
 					onClick: n[7] ||= (e) => A(!0)
-				}, z(C.value.more), 9, Vp)) : Q("", !0)
+				}, z(C.value.more), 9, Kp)) : Q("", !0)
 			])
 		], 544));
 	}
-}), Up = [
+}), Jp = [
 	"upload:file",
 	"upload:image",
 	"publish:public"
 ];
-function Wp(e) {
+function Yp(e) {
 	return typeof e == "object" && e && !Array.isArray(e) ? e : null;
 }
-function Gp(e, t) {
+function Xp(e, t) {
 	let n = [...t].sort(), r = Object.keys(e).sort();
 	return r.length === n.length && r.every((e, t) => e === n[t]);
 }
-function Kp(e) {
+function Zp(e) {
 	return Number.isSafeInteger(e) && Number(e) > 0;
 }
-function qp(e) {
+function Qp(e) {
 	if (typeof e != "string") return !1;
 	let t = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(e), n = new Date(e);
 	return !!t && !Number.isNaN(n.getTime()) && n.getUTCFullYear() === Number(t?.[1]) && n.getUTCMonth() + 1 === Number(t?.[2]) && n.getUTCDate() === Number(t?.[3]) && n.getUTCHours() === Number(t?.[4]) && n.getUTCMinutes() === Number(t?.[5]) && n.getUTCSeconds() === Number(t?.[6]);
 }
-function Jp(e) {
+function $p(e) {
 	return typeof e == "string" && e.trim() === e && e.length > 0 && [...e].length <= 255 && !/\p{Cc}/u.test(e);
 }
-function Yp(e) {
-	return Array.isArray(e) && e.length > 0 && e.length <= Up.length && e.every((e) => typeof e == "string" && Up.includes(e)) && new Set(e).size === e.length;
+function em(e) {
+	return Array.isArray(e) && e.length > 0 && e.length <= Jp.length && e.every((e) => typeof e == "string" && Jp.includes(e)) && new Set(e).size === e.length;
 }
-function Xp(e) {
-	let t = Wp(e);
-	if (!t || !Gp(t, [
+function tm(e) {
+	let t = Yp(e);
+	if (!t || !Xp(t, [
 		"id",
 		"name",
 		"scopes",
@@ -9216,64 +9234,64 @@ function Xp(e) {
 		"last_used_at",
 		"revoked_at",
 		"created_at"
-	]) || !Kp(t.id) || !Jp(t.name) || !Yp(t.scopes) || !qp(t.expires_at) || !(t.last_used_at === null || qp(t.last_used_at)) || !(t.revoked_at === null || qp(t.revoked_at)) || !qp(t.created_at)) throw Error("invalid token response");
+	]) || !Zp(t.id) || !$p(t.name) || !em(t.scopes) || !Qp(t.expires_at) || !(t.last_used_at === null || Qp(t.last_used_at)) || !(t.revoked_at === null || Qp(t.revoked_at)) || !Qp(t.created_at)) throw Error("invalid token response");
 	return t;
 }
-function Zp(e, t = null) {
-	let n = Wp(e);
-	if (!n || !Gp(n, [
+function nm(e, t = null) {
+	let n = Yp(e);
+	if (!n || !Xp(n, [
 		"tokens",
 		"has_more",
 		"next_before_id"
-	]) || !Array.isArray(n.tokens) || typeof n.has_more != "boolean" || !(n.next_before_id === null || Kp(n.next_before_id)) || n.has_more !== (n.next_before_id !== null)) throw Error("invalid token list response");
-	let r = n.tokens.map(Xp);
-	if (!(t === null || Kp(t)) || r.some((e) => t !== null && e.id >= t) || new Set(r.map((e) => e.id)).size !== r.length || r.some((e, t) => t > 0 && e.id >= r[t - 1].id) || n.has_more && (r.length === 0 || n.next_before_id !== r.at(-1)?.id)) throw Error("invalid token list response");
+	]) || !Array.isArray(n.tokens) || typeof n.has_more != "boolean" || !(n.next_before_id === null || Zp(n.next_before_id)) || n.has_more !== (n.next_before_id !== null)) throw Error("invalid token list response");
+	let r = n.tokens.map(tm);
+	if (!(t === null || Zp(t)) || r.some((e) => t !== null && e.id >= t) || new Set(r.map((e) => e.id)).size !== r.length || r.some((e, t) => t > 0 && e.id >= r[t - 1].id) || n.has_more && (r.length === 0 || n.next_before_id !== r.at(-1)?.id)) throw Error("invalid token list response");
 	return {
 		tokens: r,
 		has_more: n.has_more,
 		next_before_id: n.next_before_id
 	};
 }
-function Qp(e) {
-	let t = Wp(e);
-	if (!t || !Gp(t, ["token", "secret"]) || typeof t.secret != "string" || !/^gfp_v2_[A-Za-z0-9_-]{21}[AQgw]_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(t.secret)) throw Error("invalid token creation response");
+function rm(e) {
+	let t = Yp(e);
+	if (!t || !Xp(t, ["token", "secret"]) || typeof t.secret != "string" || !/^gfp_v2_[A-Za-z0-9_-]{21}[AQgw]_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(t.secret)) throw Error("invalid token creation response");
 	return {
-		token: Xp(t.token),
+		token: tm(t.token),
 		secret: t.secret
 	};
 }
-function $p(e, t) {
-	let n = Wp(e);
-	if (!Kp(t) || !n || !Gp(n, ["revoked_token_id"]) || n.revoked_token_id !== t) throw Error("invalid token revocation response");
+function im(e, t) {
+	let n = Yp(e);
+	if (!Zp(t) || !n || !Xp(n, ["revoked_token_id"]) || n.revoked_token_id !== t) throw Error("invalid token revocation response");
 	return t;
 }
 //#endregion
 //#region src/TokenPanel.vue?vue&type=script&setup=true&lang.ts
-var em = {
+var am = {
 	class: "token-panel",
 	"aria-labelledby": "token-title"
-}, tm = { class: "token-heading" }, nm = { class: "sequence" }, rm = { id: "token-title" }, im = ["disabled"], am = ["placeholder"], om = ["value"], sm = ["disabled"], cm = {
+}, om = { class: "token-heading" }, sm = { class: "sequence" }, cm = { id: "token-title" }, lm = ["disabled"], um = ["placeholder"], dm = ["value"], fm = ["disabled"], pm = {
 	key: 0,
 	class: "status-line error",
 	role: "alert"
-}, lm = {
+}, mm = {
 	id: "token-secret-title",
 	class: "one-time-label"
-}, um = { class: "token-actions" }, dm = {
+}, hm = { class: "token-actions" }, gm = {
 	key: 2,
 	class: "status-line",
 	role: "status"
-}, fm = {
+}, _m = {
 	key: 3,
 	class: "token-empty"
-}, pm = {
+}, vm = {
 	key: 4,
 	class: "token-list",
 	"aria-live": "polite"
-}, mm = { class: "token-name" }, hm = ["data-state"], gm = { class: "token-scopes" }, _m = ["disabled", "onClick"], vm = ["disabled"], ym = /* @__PURE__ */ Cn({
+}, ym = { class: "token-name" }, bm = ["data-state"], xm = { class: "token-scopes" }, Sm = ["disabled", "onClick"], Cm = ["disabled"], wm = /* @__PURE__ */ Cn({
 	__name: "TokenPanel",
 	setup(e) {
-		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G(!1), a = /* @__PURE__ */ G(!1), o = /* @__PURE__ */ G([]), s = /* @__PURE__ */ G(!1), c = /* @__PURE__ */ G(null), l = /* @__PURE__ */ G(""), u = /* @__PURE__ */ G(""), d = /* @__PURE__ */ G(["upload:file"]), f = /* @__PURE__ */ G(""), p = /* @__PURE__ */ G(null), m = /* @__PURE__ */ G(!1), h = /* @__PURE__ */ G(null), g = /* @__PURE__ */ G(null), _ = /* @__PURE__ */ G(null), v = 0, y = yi(() => t.value === "en" ? {
+		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G(!1), a = /* @__PURE__ */ G(!1), o = /* @__PURE__ */ G([]), s = /* @__PURE__ */ G(!1), c = /* @__PURE__ */ G(null), l = /* @__PURE__ */ G(""), u = /* @__PURE__ */ G(""), d = /* @__PURE__ */ G(["upload:file"]), f = /* @__PURE__ */ G(""), p = /* @__PURE__ */ G(null), m = /* @__PURE__ */ G(!1), h = /* @__PURE__ */ G(null), g = /* @__PURE__ */ G(null), _ = /* @__PURE__ */ G(null), v = 0, y = bi(() => t.value === "en" ? {
 			sequence: "04 / API access",
 			title: "Automation tokens",
 			description: "Create scoped credentials for curl, PicGo, Typora, and other API clients.",
@@ -9368,7 +9386,7 @@ var em = {
 			let t = v;
 			r.value = !0, a.value = !1, g.value = null;
 			try {
-				let r = e ? c.value : null, i = Zp(await window.gfsTokenAPI.list(r), r);
+				let r = e ? c.value : null, i = nm(await window.gfsTokenAPI.list(r), r);
 				if (!n.value || t !== v) return;
 				o.value = e ? [...o.value, ...i.tokens] : i.tokens, s.value = i.has_more, c.value = i.next_before_id;
 			} catch {
@@ -9391,7 +9409,7 @@ var em = {
 			let s = v;
 			w(!0), a.value = !1, g.value = null, S();
 			try {
-				let t = Qp(await window.gfsTokenAPI.create({
+				let t = rm(await window.gfsTokenAPI.create({
 					name: l.value,
 					scopes: d.value,
 					expires_at: e.toISOString()
@@ -9414,7 +9432,7 @@ var em = {
 			w(!0), a.value = !1, g.value = null;
 			let o = !1;
 			try {
-				if ($p(await window.gfsTokenAPI.revoke(e.id), e.id), !n.value || t !== v) return;
+				if (im(await window.gfsTokenAPI.revoke(e.id), e.id), !n.value || t !== v) return;
 				p.value === e.id && S(), h.value = null, o = !0;
 			} catch {
 				n.value && t === v && (a.value = !0);
@@ -9464,20 +9482,20 @@ var em = {
 			x(), window.addEventListener("gfs:session", A), window.addEventListener("gfs:locale", j), window.addEventListener("pagehide", M), window.addEventListener("pageshow", M), document.getElementById("app-view")?.hidden === !1 && (n.value = !0, T());
 		}), Pn(() => {
 			C(), window.removeEventListener("gfs:session", A), window.removeEventListener("gfs:locale", j), window.removeEventListener("pagehide", M), window.removeEventListener("pageshow", M);
-		}), (e, t) => (Y(), X("section", em, [
-			Z("header", tm, [Z("div", null, [
-				Z("p", nm, z(y.value.sequence), 1),
-				Z("h2", rm, z(y.value.title), 1),
+		}), (e, t) => (Y(), X("section", am, [
+			Z("header", om, [Z("div", null, [
+				Z("p", sm, z(y.value.sequence), 1),
+				Z("h2", cm, z(y.value.title), 1),
 				Z("p", null, z(y.value.description), 1)
 			]), Z("button", {
 				class: "button button-quiet",
 				type: "button",
 				disabled: r.value || i.value,
 				onClick: t[0] ||= (e) => T(!1)
-			}, z(y.value.refresh), 9, im)]),
+			}, z(y.value.refresh), 9, lm)]),
 			Z("form", {
 				class: "token-form",
-				onSubmit: xa(te, ["prevent"])
+				onSubmit: Sa(te, ["prevent"])
 			}, [
 				Z("label", null, [Z("span", null, z(y.value.name), 1), K(Z("input", {
 					"onUpdate:modelValue": t[1] ||= (e) => l.value = e,
@@ -9486,7 +9504,7 @@ var em = {
 					maxlength: "255",
 					placeholder: y.value.nameHint,
 					required: ""
-				}, null, 8, am), [[
+				}, null, 8, um), [[
 					$,
 					l.value,
 					void 0,
@@ -9498,7 +9516,7 @@ var em = {
 					type: "datetime-local",
 					required: ""
 				}, null, 512), [[$, u.value]])]),
-				Z("fieldset", null, [Z("legend", null, z(y.value.scopes), 1), (Y(!0), X(J, null, q(zt(Up), (e) => (Y(), X("label", {
+				Z("fieldset", null, [Z("legend", null, z(y.value.scopes), 1), (Y(!0), X(J, null, q(zt(Jp), (e) => (Y(), X("label", {
 					key: e,
 					class: "token-scope"
 				}, [
@@ -9506,7 +9524,7 @@ var em = {
 						"onUpdate:modelValue": t[3] ||= (e) => d.value = e,
 						type: "checkbox",
 						value: e
-					}, null, 8, om), [[fa, d.value]]),
+					}, null, 8, dm), [[pa, d.value]]),
 					Z("span", null, z(k(e)), 1),
 					Z("code", null, z(e), 1)
 				]))), 128))]),
@@ -9514,9 +9532,9 @@ var em = {
 					class: "button button-primary",
 					type: "submit",
 					disabled: i.value || r.value
-				}, z(i.value ? y.value.creating : y.value.create), 9, sm)
+				}, z(i.value ? y.value.creating : y.value.create), 9, fm)
 			], 32),
-			a.value ? (Y(), X("p", cm, z(g.value === "permission" ? y.value.permission : g.value === "scope" ? y.value.scopeRequired : g.value === "expiry" ? y.value.expiryInvalid : y.value.error), 1)) : Q("", !0),
+			a.value ? (Y(), X("p", pm, z(g.value === "permission" ? y.value.permission : g.value === "scope" ? y.value.scopeRequired : g.value === "expiry" ? y.value.expiryInvalid : y.value.error), 1)) : Q("", !0),
 			f.value ? (Y(), X("aside", {
 				key: 1,
 				ref_key: "secretPanel",
@@ -9526,7 +9544,7 @@ var em = {
 				role: "status",
 				"aria-live": "polite",
 				tabindex: "-1"
-			}, [Z("div", null, [Z("p", lm, z(y.value.secretTitle), 1), Z("output", null, z(f.value), 1)]), Z("div", um, [Z("button", {
+			}, [Z("div", null, [Z("p", mm, z(y.value.secretTitle), 1), Z("output", null, z(f.value), 1)]), Z("div", hm, [Z("button", {
 				class: "button button-secondary",
 				type: "button",
 				onClick: ne
@@ -9535,9 +9553,9 @@ var em = {
 				type: "button",
 				onClick: S
 			}, z(y.value.dismiss), 1)])], 512)) : Q("", !0),
-			r.value && o.value.length === 0 ? (Y(), X("p", dm, z(y.value.loading), 1)) : !r.value && o.value.length === 0 ? (Y(), X("p", fm, z(y.value.empty), 1)) : (Y(), X("ul", pm, [(Y(!0), X(J, null, q(o.value, (e) => (Y(), X("li", { key: e.id }, [
-				Z("div", mm, [Z("strong", null, z(e.name), 1), Z("span", { "data-state": D(e) }, z(D(e)), 9, hm)]),
-				Z("div", gm, [(Y(!0), X(J, null, q(e.scopes, (e) => (Y(), X("code", { key: e }, z(e), 1))), 128))]),
+			r.value && o.value.length === 0 ? (Y(), X("p", gm, z(y.value.loading), 1)) : !r.value && o.value.length === 0 ? (Y(), X("p", _m, z(y.value.empty), 1)) : (Y(), X("ul", vm, [(Y(!0), X(J, null, q(o.value, (e) => (Y(), X("li", { key: e.id }, [
+				Z("div", ym, [Z("strong", null, z(e.name), 1), Z("span", { "data-state": D(e) }, z(D(e)), 9, bm)]),
+				Z("div", xm, [(Y(!0), X(J, null, q(e.scopes, (e) => (Y(), X("code", { key: e }, z(e), 1))), 128))]),
 				Z("dl", null, [
 					Z("div", null, [Z("dt", null, z(y.value.created), 1), Z("dd", null, z(O(e.created_at)), 1)]),
 					Z("div", null, [Z("dt", null, z(y.value.expires), 1), Z("dd", null, z(O(e.expires_at)), 1)]),
@@ -9549,7 +9567,7 @@ var em = {
 					type: "button",
 					disabled: i.value || r.value,
 					onClick: (t) => E(e)
-				}, z(i.value && h.value === e.id ? y.value.revoking : h.value === e.id ? y.value.confirmRevoke : y.value.revoke), 9, _m))
+				}, z(i.value && h.value === e.id ? y.value.revoking : h.value === e.id ? y.value.confirmRevoke : y.value.revoke), 9, Sm))
 			]))), 128))])),
 			s.value ? (Y(), X("button", {
 				key: 5,
@@ -9557,34 +9575,34 @@ var em = {
 				type: "button",
 				disabled: r.value || i.value,
 				onClick: t[4] ||= (e) => T(!0)
-			}, z(y.value.loadMore), 9, vm)) : Q("", !0)
+			}, z(y.value.loadMore), 9, Cm)) : Q("", !0)
 		]));
 	}
 });
 //#endregion
 //#region src/uploads.ts
-function bm(e) {
+function Tm(e) {
 	return typeof e == "object" && e && !Array.isArray(e) ? e : null;
 }
-function xm(e, t) {
+function Em(e, t) {
 	let n = Object.keys(e).sort(), r = [...t].sort();
 	return n.length === r.length && n.every((e, t) => e === r[t]);
 }
-function Sm(e) {
+function Dm(e) {
 	return Number.isSafeInteger(e) && Number(e) > 0;
 }
-function Cm(e) {
+function Om(e) {
 	if (typeof e != "string") return !1;
 	let t = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(e), n = new Date(e);
 	return !!t && !Number.isNaN(n.getTime()) && n.getUTCFullYear() === Number(t?.[1]) && n.getUTCMonth() + 1 === Number(t?.[2]) && n.getUTCDate() === Number(t?.[3]) && n.getUTCHours() === Number(t?.[4]) && n.getUTCMinutes() === Number(t?.[5]) && n.getUTCSeconds() === Number(t?.[6]);
 }
-function wm(e, t) {
+function km(e, t) {
 	return typeof e == "string" && [...e].length <= t && !/\p{Cc}/u.test(e);
 }
-function Tm(e) {
-	return wm(e, 1024) && new TextEncoder().encode(e).length <= 1024 && e.trim() === e && !/[\\/]/.test(e);
+function Am(e) {
+	return km(e, 1024) && new TextEncoder().encode(e).length <= 1024 && e.trim() === e && !/[\\/]/.test(e);
 }
-function Em(e) {
+function jm(e) {
 	if (typeof e != "string") return !1;
 	try {
 		let t = new URL(e);
@@ -9593,9 +9611,9 @@ function Em(e) {
 		return !1;
 	}
 }
-function Dm(e, t, n, r = "file") {
-	let i = bm(e), a = i && bm(i.resource), o = a?.tag_ids;
-	if (!i || !xm(i, ["resource"]) || !a || !xm(a, [
+function Mm(e, t, n, r = "file") {
+	let i = Tm(e), a = i && Tm(i.resource), o = a?.tag_ids;
+	if (!i || !Em(i, ["resource"]) || !a || !Em(a, [
 		"id",
 		"folder_id",
 		"name",
@@ -9607,59 +9625,59 @@ function Dm(e, t, n, r = "file") {
 		"size_bytes",
 		"created_at",
 		"updated_at"
-	]) || !Sm(a.id) || !Sm(a.folder_id) || a.name !== t.name || !Tm(a.name) || !wm(a.title, 255) || !wm(a.description, 4096) || !Array.isArray(o) || o.length > 100 || o.some((e, t) => !Sm(e) || t > 0 && Number(e) <= Number(o[t - 1])) || a.type !== r || a.state !== "active" || !Number.isSafeInteger(a.size_bytes) || Number(a.size_bytes) < 0 || a.size_bytes !== t.size || !Cm(a.created_at) || !Cm(a.updated_at) || n !== void 0 && (a.folder_id !== n.folderID || a.title !== n.title || a.description !== n.description || o.length !== n.tagIDs.length || o.some((e, t) => e !== n.tagIDs[t]))) throw Error("invalid upload response");
+	]) || !Dm(a.id) || !Dm(a.folder_id) || a.name !== t.name || !Am(a.name) || !km(a.title, 255) || !km(a.description, 4096) || !Array.isArray(o) || o.length > 100 || o.some((e, t) => !Dm(e) || t > 0 && Number(e) <= Number(o[t - 1])) || a.type !== r || a.state !== "active" || !Number.isSafeInteger(a.size_bytes) || Number(a.size_bytes) < 0 || a.size_bytes !== t.size || !Om(a.created_at) || !Om(a.updated_at) || n !== void 0 && (a.folder_id !== n.folderID || a.title !== n.title || a.description !== n.description || o.length !== n.tagIDs.length || o.some((e, t) => e !== n.tagIDs[t]))) throw Error("invalid upload response");
 	return a;
 }
-function Om(e, t, n, r) {
-	let i = bm(e);
-	if (!i || !xm(i, [
+function Nm(e, t, n, r) {
+	let i = Tm(e);
+	if (!i || !Em(i, [
 		"resource",
 		"public_id",
 		"url"
-	]) || (r ? typeof i.public_id != "string" || !/^[A-Za-z0-9_-]{43}$/.test(i.public_id) || !Em(i.url) : i.public_id !== null || i.url !== null)) throw Error("invalid image upload response");
+	]) || (r ? typeof i.public_id != "string" || !/^[A-Za-z0-9_-]{43}$/.test(i.public_id) || !jm(i.url) : i.public_id !== null || i.url !== null)) throw Error("invalid image upload response");
 	return {
-		resource: Dm({ resource: i.resource }, t, n),
+		resource: Mm({ resource: i.resource }, t, n),
 		public_id: i.public_id,
 		url: i.url
 	};
 }
-function km(e) {
-	let t = bm(e), n = (t && bm(t.payload))?.resource_id;
+function Pm(e) {
+	let t = Tm(e), n = (t && Tm(t.payload))?.resource_id;
 	return {
 		status: t && Number.isInteger(t.status) ? Number(t.status) : 0,
 		code: t && typeof t.code == "string" ? t.code : "",
-		resourceID: Sm(n) ? n : null
+		resourceID: Dm(n) ? n : null
 	};
 }
 //#endregion
 //#region src/UploadPanel.vue?vue&type=script&setup=true&lang.ts
-var Am = {
+var Fm = {
 	class: "upload-panel",
 	"aria-labelledby": "upload-title"
-}, jm = { class: "panel-heading" }, Mm = { class: "sequence" }, Nm = { id: "upload-title" }, Pm = { class: "upload-work" }, Fm = ["disabled"], Im = {
+}, Im = { class: "panel-heading" }, Lm = { class: "sequence" }, Rm = { id: "upload-title" }, zm = { class: "upload-work" }, Bm = ["disabled"], Vm = {
 	key: 0,
 	value: null
-}, Lm = ["value"], Rm = { class: "upload-description" }, zm = { class: "upload-tags" }, Bm = ["value"], Vm = { class: "drop-copy" }, Hm = ["aria-label", "disabled"], Um = ["disabled"], Wm = { class: "upload-description" }, Gm = ["disabled"], Km = ["disabled"], qm = {
+}, Hm = ["value"], Um = { class: "upload-description" }, Wm = { class: "upload-tags" }, Gm = ["value"], Km = { class: "drop-copy" }, qm = ["aria-label", "disabled"], Jm = ["disabled"], Ym = { class: "upload-description" }, Xm = ["disabled"], Zm = ["disabled"], Qm = {
 	key: 0,
 	class: "upload-queue-heading"
-}, Jm = ["disabled"], Ym = {
+}, $m = ["disabled"], eh = {
 	key: 1,
 	class: "upload-empty"
-}, Xm = {
+}, th = {
 	key: 2,
 	class: "upload-list",
 	"aria-live": "polite"
-}, Zm = ["data-state"], Qm = { class: "upload-file" }, $m = ["value", "aria-label"], eh = { class: "upload-result" }, th = {
+}, nh = ["data-state"], rh = { class: "upload-file" }, ih = ["value", "aria-label"], ah = { class: "upload-result" }, oh = {
 	key: 1,
 	class: "upload-error",
 	role: "alert"
-}, nh = { class: "upload-actions" }, rh = ["onClick"], ih = ["onClick"], ah = ["onClick"], oh = {
+}, sh = { class: "upload-actions" }, ch = ["onClick"], lh = ["onClick"], uh = ["onClick"], dh = {
 	key: 2,
 	class: "image-link-tools"
-}, sh = ["onClick"], ch = 2, lh = /* @__PURE__ */ Cn({
+}, fh = ["onClick"], ph = 2, mh = /* @__PURE__ */ Cn({
 	__name: "UploadPanel",
 	setup(e) {
-		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G([]), a = /* @__PURE__ */ G(null), o = /* @__PURE__ */ G(null), s = /* @__PURE__ */ G([]), c = /* @__PURE__ */ G([]), l = /* @__PURE__ */ G(""), u = /* @__PURE__ */ G(""), d = /* @__PURE__ */ G([]), f = /* @__PURE__ */ G(!1), p = /* @__PURE__ */ G("note.txt"), m = /* @__PURE__ */ G(""), h = 1, g = 0, _ = 0, v = !1, y = !1, b = /* @__PURE__ */ new Map(), x = yi(() => t.value === "en" ? {
+		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G([]), a = /* @__PURE__ */ G(null), o = /* @__PURE__ */ G(null), s = /* @__PURE__ */ G([]), c = /* @__PURE__ */ G([]), l = /* @__PURE__ */ G(""), u = /* @__PURE__ */ G(""), d = /* @__PURE__ */ G([]), f = /* @__PURE__ */ G(!1), p = /* @__PURE__ */ G("note.txt"), m = /* @__PURE__ */ G(""), h = 1, g = 0, _ = 0, v = !1, y = !1, b = /* @__PURE__ */ new Map(), x = bi(() => t.value === "en" ? {
 			sequence: "01 / New resources",
 			title: "Upload files",
 			description: "Choose, drop, or paste images. Each file uploads independently.",
@@ -9757,7 +9775,7 @@ var Am = {
 			qr: "原图链接二维码",
 			copied: "已复制",
 			copyFailed: "复制失败"
-		}), S = yi(() => i.value.some((e) => e.state === "queued" || e.state === "uploading" || e.state === "processing")), C = yi(() => i.value.some((e) => e.state === "succeeded" || e.state === "failed"));
+		}), S = bi(() => i.value.some((e) => e.state === "queued" || e.state === "uploading" || e.state === "processing")), C = bi(() => i.value.some((e) => e.state === "succeeded" || e.state === "failed"));
 		function w(e, t) {
 			let n = e;
 			for (let [e, r] of Object.entries(t)) n = n.replaceAll(`{${e}}`, String(r));
@@ -9817,7 +9835,7 @@ var Am = {
 		}
 		function k() {
 			if (n.value) {
-				for (; g < ch;) {
+				for (; g < ph;) {
 					let e = i.value.find((e) => e.state === "queued");
 					if (!e) break;
 					A(e);
@@ -9833,12 +9851,12 @@ var Am = {
 					t === _ && e.state === "uploading" && (e.progress = i && r > 0 ? Math.min(100, Math.round(n * 100 / r)) : null, e.progress === 100 && (e.state = "processing"));
 				}, i = e.image ? window.gfsUploadAPI.uploadImage(e.file, e.metadata, e.imagePublish, r) : window.gfsUploadAPI.upload(e.file, e.metadata, r, e.text ? "text" : void 0);
 				b.set(e.id, i.abort);
-				let a = await i.promise, o = e.image ? Om(a, e.file, e.metadata, e.imagePublish) : null, s = o ? o.resource : Dm(a, e.file, e.metadata, e.text ? "text" : "file");
+				let a = await i.promise, o = e.image ? Nm(a, e.file, e.metadata, e.imagePublish) : null, s = o ? o.resource : Mm(a, e.file, e.metadata, e.text ? "text" : "file");
 				if (t !== _ || !n.value) return;
 				e.resourceID = s.id, e.progress = 100, e.state = "succeeded", e.imageURL = o?.url ?? null, v = !0;
 			} catch (r) {
 				if (t !== _ || !n.value) return;
-				let i = km(r);
+				let i = Pm(r);
 				e.errorCode = i.code, e.errorStatus = i.status, e.resourceID = i.resourceID, e.state = i.code === "commit_unknown" || i.code === "response_contract_mismatch" || [
 					0,
 					502,
@@ -9869,12 +9887,12 @@ var Am = {
 			let t = _;
 			e.state = "checking";
 			try {
-				let r = Dm(await window.gfsUploadAPI.recheck(e.resourceID), e.file, e.metadata, e.text ? "text" : "file");
+				let r = Mm(await window.gfsUploadAPI.recheck(e.resourceID), e.file, e.metadata, e.text ? "text" : "file");
 				if (t !== _ || !n.value) return;
 				e.resourceID = r.id, e.progress = 100, e.state = "succeeded", v = !0, k();
 			} catch (r) {
 				if (t !== _ || !n.value) return;
-				let i = km(r);
+				let i = Pm(r);
 				e.errorCode = i.status === 404 ? "not_found" : i.code, e.errorStatus = i.status, e.state = "unknown";
 			}
 		}
@@ -9915,27 +9933,27 @@ var Am = {
 			window.addEventListener("gfs:session", L), window.addEventListener("gfs:locale", ae), window.addEventListener("gfs:library-context", se), window.addEventListener("pagehide", I), window.addEventListener("pageshow", ce), document.addEventListener("paste", O), document.getElementById("app-view")?.hidden === !1 && (n.value = !0);
 		}), Pn(() => {
 			I(), window.removeEventListener("gfs:session", L), window.removeEventListener("gfs:locale", ae), window.removeEventListener("gfs:library-context", se), window.removeEventListener("pagehide", I), window.removeEventListener("pageshow", ce), document.removeEventListener("paste", O);
-		}), (e, t) => (Y(), X("section", Am, [
+		}), (e, t) => (Y(), X("section", Fm, [
 			t[11] ||= Z("div", {
 				class: "panel-index",
 				"aria-hidden": "true"
 			}, "01", -1),
-			Z("div", jm, [
-				Z("p", Mm, z(x.value.sequence), 1),
-				Z("h2", Nm, z(x.value.title), 1),
+			Z("div", Im, [
+				Z("p", Lm, z(x.value.sequence), 1),
+				Z("h2", Rm, z(x.value.title), 1),
 				Z("p", null, z(x.value.description), 1)
 			]),
-			Z("div", Pm, [
+			Z("div", zm, [
 				Z("fieldset", {
 					class: "upload-metadata",
 					disabled: S.value || o.value === null
 				}, [
 					Z("legend", null, z(x.value.metadata), 1),
-					Z("label", null, [Z("span", null, z(x.value.target), 1), K(Z("select", { "onUpdate:modelValue": t[0] ||= (e) => o.value = e }, [o.value === null ? (Y(), X("option", Im, z(x.value.loadingFolders), 1)) : Q("", !0), (Y(!0), X(J, null, q(s.value, (e) => (Y(), X("option", {
+					Z("label", null, [Z("span", null, z(x.value.target), 1), K(Z("select", { "onUpdate:modelValue": t[0] ||= (e) => o.value = e }, [o.value === null ? (Y(), X("option", Vm, z(x.value.loadingFolders), 1)) : Q("", !0), (Y(!0), X(J, null, q(s.value, (e) => (Y(), X("option", {
 						key: e.id,
 						value: e.id
-					}, z(e.name ?? "/"), 9, Lm))), 128))], 512), [[
-						ma,
+					}, z(e.name ?? "/"), 9, Hm))), 128))], 512), [[
+						ha,
 						o.value,
 						void 0,
 						{ number: !0 }
@@ -9945,7 +9963,7 @@ var Am = {
 						type: "text",
 						maxlength: "255"
 					}, null, 512), [[$, l.value]])]),
-					Z("label", Rm, [Z("span", null, z(x.value.resourceDescription), 1), K(Z("textarea", {
+					Z("label", Um, [Z("span", null, z(x.value.resourceDescription), 1), K(Z("textarea", {
 						"onUpdate:modelValue": t[2] ||= (e) => u.value = e,
 						maxlength: "4096",
 						rows: "2"
@@ -9953,25 +9971,25 @@ var Am = {
 					Z("label", null, [K(Z("input", {
 						"onUpdate:modelValue": t[3] ||= (e) => f.value = e,
 						type: "checkbox"
-					}, null, 512), [[fa, f.value]]), Yr(" " + z(x.value.publishImages), 1)]),
-					Z("div", zm, [Z("span", null, z(x.value.tags), 1), (Y(!0), X(J, null, q(c.value, (e) => (Y(), X("label", { key: e.id }, [K(Z("input", {
+					}, null, 512), [[pa, f.value]]), Yr(" " + z(x.value.publishImages), 1)]),
+					Z("div", Wm, [Z("span", null, z(x.value.tags), 1), (Y(!0), X(J, null, q(c.value, (e) => (Y(), X("label", { key: e.id }, [K(Z("input", {
 						"onUpdate:modelValue": t[4] ||= (e) => d.value = e,
 						type: "checkbox",
 						value: e.id
-					}, null, 8, Bm), [[fa, d.value]]), Yr(" " + z(e.name), 1)]))), 128))])
-				], 8, Fm),
+					}, null, 8, Gm), [[pa, d.value]]), Yr(" " + z(e.name), 1)]))), 128))])
+				], 8, Bm),
 				Z("label", {
 					class: oe(["drop-zone", { "drag-active": r.value }]),
-					onDragenter: t[5] ||= xa((e) => r.value = !0, ["prevent"]),
-					onDragover: t[6] ||= xa((e) => r.value = !0, ["prevent"]),
-					onDragleave: t[7] ||= xa((e) => r.value = !1, ["prevent"]),
-					onDrop: xa(D, ["prevent"])
+					onDragenter: t[5] ||= Sa((e) => r.value = !0, ["prevent"]),
+					onDragover: t[6] ||= Sa((e) => r.value = !0, ["prevent"]),
+					onDragleave: t[7] ||= Sa((e) => r.value = !1, ["prevent"]),
+					onDrop: Sa(D, ["prevent"])
 				}, [
 					t[10] ||= Z("span", {
 						class: "drop-glyph",
 						"aria-hidden": "true"
 					}, "+", -1),
-					Z("span", Vm, [Z("strong", null, z(x.value.choose), 1), Z("span", null, z(x.value.paste), 1)]),
+					Z("span", Km, [Z("strong", null, z(x.value.choose), 1), Z("span", null, z(x.value.paste), 1)]),
 					Z("input", {
 						ref_key: "input",
 						ref: a,
@@ -9980,11 +9998,11 @@ var Am = {
 						"aria-label": x.value.choose,
 						disabled: o.value === null,
 						onChange: ne
-					}, null, 40, Hm)
+					}, null, 40, qm)
 				], 34),
 				Z("form", {
 					class: "upload-metadata",
-					onSubmit: xa(E, ["prevent"])
+					onSubmit: Sa(E, ["prevent"])
 				}, [
 					Z("label", null, [Z("span", null, z(x.value.textName), 1), K(Z("input", {
 						"onUpdate:modelValue": t[8] ||= (e) => p.value = e,
@@ -9993,92 +10011,92 @@ var Am = {
 						maxlength: "255",
 						pattern: ".*\\.txt",
 						disabled: S.value || o.value === null
-					}, null, 8, Um), [[$, p.value]])]),
-					Z("label", Wm, [Z("span", null, z(x.value.textBody), 1), K(Z("textarea", {
+					}, null, 8, Jm), [[$, p.value]])]),
+					Z("label", Ym, [Z("span", null, z(x.value.textBody), 1), K(Z("textarea", {
 						"onUpdate:modelValue": t[9] ||= (e) => m.value = e,
 						rows: "4",
 						maxlength: "1048576",
 						disabled: S.value || o.value === null
-					}, null, 8, Gm), [[$, m.value]])]),
+					}, null, 8, Xm), [[$, m.value]])]),
 					Z("button", {
 						class: "button button-secondary",
 						type: "submit",
 						disabled: S.value || o.value === null
-					}, z(x.value.createText), 9, Km)
+					}, z(x.value.createText), 9, Zm)
 				], 32),
-				i.value.length ? (Y(), X("header", qm, [Z("strong", null, z(x.value.queue), 1), C.value ? (Y(), X("button", {
+				i.value.length ? (Y(), X("header", Qm, [Z("strong", null, z(x.value.queue), 1), C.value ? (Y(), X("button", {
 					key: 0,
 					class: "button button-quiet",
 					type: "button",
 					disabled: S.value,
 					onClick: re
-				}, z(x.value.clear), 9, Jm)) : Q("", !0)])) : (Y(), X("p", Ym, z(x.value.empty), 1)),
-				i.value.length ? (Y(), X("ul", Xm, [(Y(!0), X(J, null, q(i.value, (e) => (Y(), X("li", {
+				}, z(x.value.clear), 9, $m)) : Q("", !0)])) : (Y(), X("p", eh, z(x.value.empty), 1)),
+				i.value.length ? (Y(), X("ul", th, [(Y(!0), X(J, null, q(i.value, (e) => (Y(), X("li", {
 					key: e.id,
 					"data-state": e.state
 				}, [
-					Z("div", Qm, [Z("strong", null, z(e.file.name), 1), Z("span", null, z(ee(e.file.size)) + " / " + z(s.value.find((t) => t.id === e.metadata.folderID)?.name ?? "/"), 1)]),
+					Z("div", rh, [Z("strong", null, z(e.file.name), 1), Z("span", null, z(ee(e.file.size)) + " / " + z(s.value.find((t) => t.id === e.metadata.folderID)?.name ?? "/"), 1)]),
 					e.state === "uploading" || e.state === "processing" ? (Y(), X("progress", {
 						key: 0,
 						max: "100",
 						value: e.progress ?? void 0,
 						"aria-label": w(x.value.progress, { name: e.file.name })
-					}, null, 8, $m)) : Q("", !0),
-					Z("p", eh, z(ie(e)), 1),
-					e.state === "failed" || e.state === "unknown" ? (Y(), X("p", th, z(F(e)), 1)) : Q("", !0),
-					Z("div", nh, [
+					}, null, 8, ih)) : Q("", !0),
+					Z("p", ah, z(ie(e)), 1),
+					e.state === "failed" || e.state === "unknown" ? (Y(), X("p", oh, z(F(e)), 1)) : Q("", !0),
+					Z("div", sh, [
 						e.state === "failed" ? (Y(), X("button", {
 							key: 0,
 							class: "button button-secondary",
 							type: "button",
 							onClick: (t) => M(e)
-						}, z(x.value.retry), 9, rh)) : Q("", !0),
+						}, z(x.value.retry), 9, ch)) : Q("", !0),
 						e.state === "unknown" && e.resourceID !== null ? (Y(), X("button", {
 							key: 1,
 							class: "button button-secondary",
 							type: "button",
 							onClick: (t) => N(e)
-						}, z(x.value.recheck), 9, ih)) : Q("", !0),
+						}, z(x.value.recheck), 9, lh)) : Q("", !0),
 						e.state === "succeeded" || e.state === "failed" || e.state === "unknown" ? (Y(), X("button", {
 							key: 2,
 							class: "button button-quiet",
 							type: "button",
 							onClick: (t) => P(e)
-						}, z(x.value.remove), 9, ah)) : Q("", !0)
+						}, z(x.value.remove), 9, uh)) : Q("", !0)
 					]),
-					e.imageURL ? (Y(), X("div", oh, [(Y(!0), X(J, null, q(Object.entries(zt(jo)(e.imageURL, e.file.name)), (t) => (Y(), X("button", {
+					e.imageURL ? (Y(), X("div", dh, [(Y(!0), X(J, null, q(Object.entries(zt(Io)(e.imageURL, e.file.name)), (t) => (Y(), X("button", {
 						key: t[0],
 						class: "button button-quiet",
 						type: "button",
-						onClick: (n) => zt(Ao)(t[1]).then((n) => e.copyState = n ? t[0] : "failed")
-					}, z(e.copyState === t[0] ? x.value.copied : e.copyState === "failed" ? x.value.copyFailed : t[0] === "url" ? x.value.copyURL : t[0] === "markdown" ? x.value.copyMarkdown : t[0] === "html" ? x.value.copyHTML : x.value.copyBBCode), 9, sh))), 128))])) : Q("", !0),
-					e.imageURL ? (Y(), Br(ko, {
+						onClick: (n) => zt(Fo)(t[1]).then((n) => e.copyState = n ? t[0] : "failed")
+					}, z(e.copyState === t[0] ? x.value.copied : e.copyState === "failed" ? x.value.copyFailed : t[0] === "url" ? x.value.copyURL : t[0] === "markdown" ? x.value.copyMarkdown : t[0] === "html" ? x.value.copyHTML : x.value.copyBBCode), 9, fh))), 128))])) : Q("", !0),
+					e.imageURL ? (Y(), Br(Po, {
 						key: 3,
 						url: e.imageURL,
 						label: x.value.qr
 					}, null, 8, ["url", "label"])) : Q("", !0)
-				], 8, Zm))), 128))])) : Q("", !0)
+				], 8, nh))), 128))])) : Q("", !0)
 			])
 		]));
 	}
-}), uh = {
+}), hh = {
 	class: "usage-panel",
 	"aria-labelledby": "usage-title"
-}, dh = { class: "usage-heading" }, fh = { class: "sequence" }, ph = { id: "usage-title" }, mh = ["disabled"], hh = {
+}, gh = { class: "usage-heading" }, _h = { class: "sequence" }, vh = { id: "usage-title" }, yh = ["disabled"], bh = {
 	key: 0,
 	class: "status-line",
 	role: "status"
-}, gh = {
+}, xh = {
 	key: 1,
 	class: "status-line error",
 	role: "alert"
-}, _h = {
+}, Sh = {
 	key: 2,
 	class: "usage-grid"
-}, vh = { class: "usage-card" }, yh = ["value"], bh = { class: "usage-card" }, xh = ["value"], Sh = { class: "usage-card usage-card-accent" }, Ch = /* @__PURE__ */ Cn({
+}, Ch = { class: "usage-card" }, wh = ["value"], Th = { class: "usage-card" }, Eh = ["value"], Dh = { class: "usage-card usage-card-accent" }, Oh = /* @__PURE__ */ Cn({
 	__name: "UsagePanel",
 	setup(e) {
-		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G(!1), a = /* @__PURE__ */ G(null), o = yi(() => t.value === "en" ? {
+		let t = /* @__PURE__ */ G(document.documentElement.lang === "en" ? "en" : "zh-CN"), n = /* @__PURE__ */ G(!1), r = /* @__PURE__ */ G(!1), i = /* @__PURE__ */ G(!1), a = /* @__PURE__ */ G(null), o = bi(() => t.value === "en" ? {
 			eyebrow: "Account capacity",
 			title: "Usage at a glance",
 			refresh: "Refresh",
@@ -10104,7 +10122,7 @@ var Am = {
 			reserved: "预留",
 			files: "个文件",
 			noLimit: "不限速"
-		}), s = yi(() => a.value ? $a(a.value.storage.committed_bytes, a.value.storage.reserved_bytes, a.value.storage.limit_bytes) : null), c = yi(() => a.value ? $a(a.value.monthly_egress.committed_bytes, a.value.monthly_egress.reserved_bytes, a.value.monthly_egress.limit_bytes) : null), l = (e) => eo(e, t.value), u = (e) => e === 0 ? o.value.unlimited : l(e);
+		}), s = bi(() => a.value ? io(a.value.storage.committed_bytes, a.value.storage.reserved_bytes, a.value.storage.limit_bytes) : null), c = bi(() => a.value ? io(a.value.monthly_egress.committed_bytes, a.value.monthly_egress.reserved_bytes, a.value.monthly_egress.limit_bytes) : null), l = (e) => ao(e, t.value), u = (e) => e === 0 ? o.value.unlimited : l(e);
 		async function d() {
 			if (n.value && !r.value) {
 				r.value = !0, i.value = !1;
@@ -10114,7 +10132,7 @@ var Am = {
 						headers: { Accept: "application/json" }
 					});
 					if (!e.ok) throw Error("usage request failed");
-					a.value = Za(await e.json());
+					a.value = no(await e.json());
 				} catch {
 					a.value = null, i.value = !0;
 				} finally {
@@ -10135,54 +10153,54 @@ var Am = {
 			window.addEventListener("gfs:session", f), window.addEventListener("gfs:locale", p), window.addEventListener("gfs:resources-changed", m), document.getElementById("app-view")?.hidden === !1 && (n.value = !0, d());
 		}), Pn(() => {
 			window.removeEventListener("gfs:session", f), window.removeEventListener("gfs:locale", p), window.removeEventListener("gfs:resources-changed", m);
-		}), (e, t) => (Y(), X("section", uh, [
-			Z("header", dh, [Z("div", null, [Z("p", fh, z(o.value.eyebrow), 1), Z("h2", ph, z(o.value.title), 1)]), Z("button", {
+		}), (e, t) => (Y(), X("section", hh, [
+			Z("header", gh, [Z("div", null, [Z("p", _h, z(o.value.eyebrow), 1), Z("h2", vh, z(o.value.title), 1)]), Z("button", {
 				class: "button button-quiet",
 				type: "button",
 				disabled: r.value,
 				onClick: d
-			}, z(o.value.refresh), 9, mh)]),
-			r.value && !a.value ? (Y(), X("p", hh, z(o.value.loading), 1)) : Q("", !0),
-			i.value ? (Y(), X("p", gh, z(o.value.error), 1)) : Q("", !0),
-			a.value ? (Y(), X("div", _h, [
-				Z("article", vh, [
+			}, z(o.value.refresh), 9, yh)]),
+			r.value && !a.value ? (Y(), X("p", bh, z(o.value.loading), 1)) : Q("", !0),
+			i.value ? (Y(), X("p", xh, z(o.value.error), 1)) : Q("", !0),
+			a.value ? (Y(), X("div", Sh, [
+				Z("article", Ch, [
 					Z("h3", null, z(o.value.storage), 1),
 					Z("strong", null, z(l(a.value.storage.committed_bytes)) + " / " + z(u(a.value.storage.limit_bytes)), 1),
 					s.value === null ? Q("", !0) : (Y(), X("progress", {
 						key: 0,
 						value: s.value,
 						max: "100"
-					}, z(s.value) + "%", 9, yh)),
+					}, z(s.value) + "%", 9, wh)),
 					Z("p", null, z(a.value.storage.committed_count) + " " + z(o.value.files) + " · " + z(l(a.value.storage.reserved_bytes)) + " " + z(o.value.reserved), 1)
 				]),
-				Z("article", bh, [
+				Z("article", Th, [
 					Z("h3", null, z(o.value.transfer), 1),
 					Z("strong", null, z(l(a.value.monthly_egress.committed_bytes)) + " / " + z(u(a.value.monthly_egress.limit_bytes)), 1),
 					c.value === null ? Q("", !0) : (Y(), X("progress", {
 						key: 0,
 						value: c.value,
 						max: "100"
-					}, z(c.value) + "%", 9, xh)),
+					}, z(c.value) + "%", 9, Eh)),
 					Z("p", null, z(l(a.value.monthly_egress.reserved_bytes)) + " " + z(o.value.reserved), 1)
 				]),
-				Z("article", Sh, [Z("h3", null, z(o.value.bandwidth), 1), Z("strong", null, z(a.value.effective_download_bandwidth_bps === 0 ? o.value.noLimit : l(a.value.effective_download_bandwidth_bps) + "/s"), 1)])
+				Z("article", Dh, [Z("h3", null, z(o.value.bandwidth), 1), Z("strong", null, z(a.value.effective_download_bandwidth_bps === 0 ? o.value.noLimit : l(a.value.effective_download_bandwidth_bps) + "/s"), 1)])
 			])) : Q("", !0)
 		]));
 	}
-}), wh = document.getElementById("upload-app"), Th = document.getElementById("auth-app");
-Th && Ta(ja).mount(Th), window.dispatchEvent(new Event("gfs:auth-ready")), wh && Ta(lh).mount(wh);
-var Eh = document.getElementById("library-app");
-Eh && Ta(tf).mount(Eh);
-var Dh = document.getElementById("usage-app");
-Dh && Ta(Ch).mount(Dh);
-var Oh = document.getElementById("token-app");
-Oh && Ta(ym).mount(Oh);
-var kh = document.getElementById("recycle-app");
-kh && Ta(_f).mount(kh);
-var Ah = document.getElementById("share-app");
-Ah && Ta(Hp).mount(Ah);
-var jh = document.getElementById("admin-app");
-jh && Ta(au).mount(jh);
-var Mh = document.getElementById("public-app");
-Mh && /^\/s\/gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(location.pathname) ? Ta(fp).mount(Mh) : Mh && (location.pathname === "/" || /^\/r\/[A-Za-z0-9_-]{43}$/.test(location.pathname)) && Ta(Ss).mount(Mh);
+}), kh = document.getElementById("upload-app"), Ah = document.getElementById("auth-app");
+Ah && Ea(Ia).mount(Ah), window.dispatchEvent(new Event("gfs:auth-ready")), kh && Ea(mh).mount(kh);
+var jh = document.getElementById("library-app");
+jh && Ea(sf).mount(jh);
+var Mh = document.getElementById("usage-app");
+Mh && Ea(Oh).mount(Mh);
+var Nh = document.getElementById("token-app");
+Nh && Ea(wm).mount(Nh);
+var Ph = document.getElementById("recycle-app");
+Ph && Ea(Sf).mount(Ph);
+var Fh = document.getElementById("share-app");
+Fh && Ea(qp).mount(Fh);
+var Ih = document.getElementById("admin-app");
+Ih && Ea(uu).mount(Ih);
+var Lh = document.getElementById("public-app");
+Lh && /^\/s\/gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(location.pathname) ? Ea(_p).mount(Lh) : Lh && (location.pathname === "/" || /^\/r\/[A-Za-z0-9_-]{43}$/.test(location.pathname)) && Ea(Ds).mount(Lh);
 //#endregion
