@@ -1,11 +1,31 @@
 <script setup lang="ts">
-import { nextTick, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 
 const setupBusy = ref(false), setupLocked = ref(false), rechecking = ref(false), loginBusy = ref(false);
 const setupButton = ref<HTMLButtonElement | null>(null), loginButton = ref<HTMLButtonElement | null>(null);
 const setupUsername = ref<HTMLInputElement | null>(null), setupPassword = ref<HTMLInputElement | null>(null);
 const setupConfirm = ref<HTMLInputElement | null>(null), setupToken = ref<HTMLInputElement | null>(null);
 const username = ref<HTMLInputElement | null>(null), password = ref<HTMLInputElement | null>(null);
+const setupView = ref<HTMLElement | null>(null), loginView = ref<HTMLElement | null>(null);
+const view = ref<"setup" | "login" | "app" | "public" | "loading">("loading");
+function logout() { void window.gfsAuthAPI.logout(); }
+function onView(event: Event) {
+  const next = (event as CustomEvent<{ view?: typeof view.value }>).detail?.view;
+  if (!next || !["setup", "login", "app", "public"].includes(next)) return;
+  view.value = next;
+  const loading = document.getElementById("setup-loading"), workspace = document.getElementById("app-view");
+  if (loading) loading.hidden = true;
+  if (setupView.value) setupView.value.hidden = next !== "setup";
+  if (loginView.value) loginView.value.hidden = next !== "login";
+  if (workspace) workspace.hidden = next !== "app";
+  if (next === "login" && password.value) password.value.value = "";
+}
+onMounted(() => {
+  window.addEventListener("gfs:auth-view", onView);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("gfs:auth-view", onView);
+});
 function clearSetup() {
   for (const field of [setupUsername, setupPassword, setupConfirm, setupToken]) if (field.value) field.value.value = "";
 }
@@ -72,7 +92,10 @@ async function submitLogin() {
 </script>
 
 <template>
-  <main id="setup-view" class="setup-shell" hidden>
+  <Teleport to=".account-block">
+    <button id="logout-button" class="button button-quiet" type="button" data-i18n="account.logout" @click="logout">退出登录</button>
+  </Teleport>
+  <main id="setup-view" ref="setupView" class="setup-shell" :hidden="view !== 'setup'">
     <section class="setup-aside" aria-labelledby="setup-title">
       <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">GFS</span><span class="brand-name" data-i18n="brand.name">文件中转台</span></div>
       <div class="setup-statement"><p class="eyebrow" data-i18n="setup.eyebrow">一次性初始化</p><h1 id="setup-title"><span data-i18n="setup.titleLine1">创建首个</span><br><span data-i18n="setup.titleLine2">管理空间</span></h1><p data-i18n="setup.description">创建初始管理员账户。数据库、监听器、TLS、代理和密钥设置仍由运维人员控制。</p></div>
@@ -92,7 +115,7 @@ async function submitLogin() {
       <button id="setup-recheck" class="button button-secondary" type="button" :hidden="!setupLocked" :disabled="rechecking" data-i18n="setup.recheck" @click="recheckSetup">复查安装状态</button>
     </section>
   </main>
-  <main id="login-view" class="login-shell" hidden>
+  <main id="login-view" ref="loginView" class="login-shell" :hidden="view !== 'login'">
     <section class="login-intro" aria-labelledby="login-title">
       <div class="brand-lockup"><span class="brand-mark" aria-hidden="true">GFS</span><span class="brand-name" data-i18n="brand.name">文件中转台</span></div>
       <div class="login-statement"><p class="eyebrow" data-i18n="login.eyebrow">私有文件交换</p><h1 id="login-title"><span data-i18n="login.titleLine1">文件流转</span><br><span data-i18n="login.titleLine2">控制始终在手</span></h1><p data-i18n="login.description">上传任意格式的文件，管理全部资源，并按需创建或撤销分享链接。</p></div>

@@ -17,6 +17,7 @@ interface Window {
     bootstrap(username: string, password: string, secret: string): Promise<void>;
     showLogin(key: string, tone: string): void;
     login(username: string, password: string): Promise<void>;
+    logout(): Promise<void>;
   };
   gfsLibraryAPI: {
     root(): Promise<unknown>;

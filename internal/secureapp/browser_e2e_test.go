@@ -193,7 +193,9 @@ const realBrowserDriver = `(async () => {
     document.querySelector('.admin-override').closest('.admin-card').querySelector('.button-primary').click();
     await wait(() => document.querySelector('.admin-override')?.closest('.admin-card')?.textContent.includes('v2'));
     stage = "logout";
-    document.getElementById("logout-button").click();
+    const logout = document.getElementById("logout-button");
+    logout.focus(); if (document.activeElement !== logout) throw Error("logout keyboard focus unavailable");
+    logout.click();
     await wait(() => document.getElementById("login-view")?.hidden === false && document.getElementById("app-view")?.hidden === true);
     const session = await fetch("/auth/session"); if (session.status !== 401) throw Error("logged-out session still valid");
     document.documentElement.dataset.realBrowserE2e = "passed";

@@ -22,7 +22,7 @@ until mechanical evidence closes all obligations or a remaining legal ambiguity 
 - Files: `internal/webui/assets/vue.js`, `internal/webui/assets/vue.css`
 - Source: `https://www.npmjs.com/package/vue/v/3.5.43`
 - Upstream source: `https://github.com/vuejs/core/tree/v3.5.43`
-- JavaScript bundle SHA-256: `5b3cfe892ee5b0f6e9fd3f0d9d41558b7192c3660e40717eedffeb15bef62384`
+- JavaScript bundle SHA-256: `a13f48d4503377398f6eb572eb5d9157c05c0e25c60de3bcf64539b705744179`
 - CSS bundle SHA-256: `4f3bbf172f795da52a64e011f2a0d4296372cd80a3220b00ced7041d77f7e79c`
 - License: MIT
 - Distribution: Vue runtime compiled into the active embedded public, Share, usage, API Token, upload, recycle-bin, private-library, owner-Publication, administrator and authentication-template slices

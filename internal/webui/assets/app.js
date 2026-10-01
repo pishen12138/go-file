@@ -1055,11 +1055,8 @@ window.addEventListener("gfs:auth-ready", function () {
     state.sessionEpoch++;
     state.authenticated = false;
     state.loggingOut = false;
+    window.dispatchEvent(new CustomEvent("gfs:auth-view", { detail: { view: "setup" } }));
     window.dispatchEvent(new CustomEvent("gfs:session", { detail: { authenticated: false, public: false } }));
-    elements.setupLoading.hidden = true;
-    elements.loginView.hidden = true;
-    elements.appView.hidden = true;
-    elements.setupView.hidden = false;
     setTranslatedStatus(elements.setupStatus, "setup.enterDetails");
   }
 
@@ -1067,14 +1064,10 @@ window.addEventListener("gfs:auth-ready", function () {
     state.sessionEpoch++;
     state.authenticated = false;
     state.loggingOut = false;
+    window.dispatchEvent(new CustomEvent("gfs:auth-view", { detail: { view: "login" } }));
     window.dispatchEvent(new CustomEvent("gfs:session", { detail: { authenticated: false, public: true } }));
     state.accountRole = "";
     delete document.body.dataset.role;
-    elements.setupLoading.hidden = true;
-    elements.setupView.hidden = true;
-    elements.appView.hidden = true;
-    elements.loginView.hidden = false;
-    elements.password.value = "";
     setStatus(elements.workspaceStatus, "");
     hideHTTPListenerControl();
     if (messageKey) {
@@ -1093,10 +1086,7 @@ window.addEventListener("gfs:auth-ready", function () {
     state.accountRole = user.role;
     document.body.dataset.role = user.role;
     elements.accountName.textContent = user.username;
-    elements.setupLoading.hidden = true;
-    elements.setupView.hidden = true;
-    elements.loginView.hidden = true;
-    elements.appView.hidden = false;
+    window.dispatchEvent(new CustomEvent("gfs:auth-view", { detail: { view: "app" } }));
     setStatus(elements.loginStatus, "");
     window.dispatchEvent(new CustomEvent("gfs:session", { detail: { authenticated: true, public: false, role: user.role } }));
   }
@@ -1276,6 +1266,22 @@ window.addEventListener("gfs:auth-ready", function () {
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: username, password: password }) });
       showApp(extractUser(payload));
       await loadHTTPListenerControl();
+    },
+    logout: async function () {
+      if (!state.authenticated || state.loggingOut || state.tokenBusy || state.uploadBusy || state.recycleBusy || state.libraryBusy || state.resourceBusy || state.adminBusy) return;
+      state.loggingOut = true;
+      updateLogoutButton();
+      try {
+        await api("/auth/logout", { method: "POST" });
+        showLogin("");
+        elements.username.focus();
+      } catch (error) {
+        if (error instanceof APIError && error.status === 401) showLogin("", "error", "login.sessionEnded");
+        else reportError(error, elements.workspaceStatus);
+      } finally {
+        state.loggingOut = false;
+        updateLogoutButton();
+      }
     }
   });
 
@@ -1288,28 +1294,6 @@ window.addEventListener("gfs:auth-ready", function () {
   }
   window.addEventListener("gfs:locale-request", function (event) {
     applyLocale(event.detail && event.detail.locale);
-  });
-
-  elements.logoutButton.addEventListener("click", async function () {
-    if (state.tokenBusy || state.uploadBusy || state.recycleBusy || state.libraryBusy || state.resourceBusy) {
-      return;
-    }
-    state.loggingOut = true;
-    updateLogoutButton();
-    try {
-      await api("/auth/logout", { method: "POST" });
-      showLogin("");
-      elements.username.focus();
-    } catch (error) {
-      if (error instanceof APIError && error.status === 401) {
-        showLogin("", "error", "login.sessionEnded");
-      } else {
-        reportError(error, elements.workspaceStatus);
-      }
-    } finally {
-      state.loggingOut = false;
-      updateLogoutButton();
-    }
   });
 
   elements.httpListenerForm.addEventListener("submit", async function (event) {
@@ -1369,12 +1353,12 @@ window.addEventListener("gfs:auth-ready", function () {
 
   async function initialize() {
     if (/^\/s\/gfs_v2_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(location.pathname)) {
-      elements.setupLoading.hidden = true;
+      window.dispatchEvent(new CustomEvent("gfs:auth-view", { detail: { view: "public" } }));
       elements.skipLink.hidden = true;
       return;
     }
     if (/^\/r\/[A-Za-z0-9_-]{43}$/.test(location.pathname)) {
-      elements.setupLoading.hidden = true;
+      window.dispatchEvent(new CustomEvent("gfs:auth-view", { detail: { view: "public" } }));
       return;
     }
     try {
