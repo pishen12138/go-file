@@ -47,6 +47,7 @@ type sqliteIntegrationStack struct {
 	foreignManager  *authn.Manager
 	handler         http.Handler
 	intakeRoot      string
+	intakeService   *intake.Service
 	bootstrapSecret []byte
 }
 
@@ -1028,7 +1029,7 @@ func newSQLiteIntegrationStackForHost(t *testing.T, httpAccessFull, hstsEnabled 
 		t.Fatalf("secureapp.New() error = %v", err)
 	}
 	return sqliteIntegrationStack{
-		db: db, manager: manager, foreignManager: foreignManager, handler: handler, intakeRoot: root,
+		db: db, manager: manager, foreignManager: foreignManager, handler: handler, intakeRoot: root, intakeService: intakeService,
 		bootstrapSecret: append([]byte(nil), bootstrapSecret...),
 	}
 }

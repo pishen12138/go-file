@@ -4,6 +4,7 @@ package secureapp
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"go-file/internal/authn"
+	"go-file/internal/httpsecurity"
 )
 
 // Run with BROWSER_BIN=/usr/bin/chromium go test -tags=browser_e2e ./internal/secureapp -run TestSQLiteChromiumRealServer.
@@ -40,7 +42,23 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	t.Cleanup(func() { _ = listener.Close() })
 	origin := "http://" + listener.Addr().String()
 	var offset atomic.Int64
-	stack := newSQLiteIntegrationStackForHost(t, true, false, listener.Addr().String(), func() time.Time { return time.Now().Add(time.Duration(offset.Load())) })
+	stack := newSQLiteIntegrationStackForHost(t, true, false, listener.Addr().String(), time.Now)
+	limiter, err := newLocalRateLimiter(func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }, defaultRateLimitEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := httpsecurity.NewHostPolicy(httpsecurity.HostPolicyAllowlist, []string{listener.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := httpsecurity.NewTrustedProxyEvaluator(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack.handler, err = New(Options{Auth: stack.manager, Intake: stack.intakeService, HostPolicy: policy, TrustedProxyEvaluator: proxy, RateLimiter: limiter, RequestIDRandom: rand.Reader, MaxUploadBytes: sqliteIntegrationMaxFile, HTTPAccessFull: true, Ready: stack.intakeService.CheckReady})
+	if err != nil {
+		t.Fatal(err)
+	}
 	secret := base64.RawURLEncoding.EncodeToString(stack.bootstrapSecret)
 	image := base64.StdEncoding.EncodeToString(sqliteP7PNG(t))
 	var runtimeOnce sync.Once
@@ -115,6 +133,19 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	var memberCount, overrideVersion int
 	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.policy_version), 0) FROM m1_users u JOIN m3_user_group_memberships m ON m.user_id = u.id JOIN m3_groups g ON g.id = m.group_id JOIN m3_user_policy_overrides p ON p.user_id = u.id WHERE u.username = 'real-e2e-user' AND g.name = 'real-e2e-group'`).Scan(&memberCount, &overrideVersion); err != nil || memberCount != 1 || overrideVersion != 2 {
 		t.Fatalf("persisted admin policy: members=%d version=%d err=%v", memberCount, overrideVersion, err)
+	}
+	var folderCount, taggedCount, restoredCount, revokedCount, downloads int
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_folders WHERE name = 'real-e2e-folder' AND status = 'active'`).Scan(&folderCount); err != nil || folderCount != 1 {
+		t.Fatalf("persisted folder: count=%d err=%v", folderCount, err)
+	}
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources r JOIN m4_resource_tags rt ON rt.resource_id = r.id JOIN m4_tags tag ON tag.id = rt.tag_id JOIN m4_folders folder ON folder.id = r.folder_id WHERE r.name = 'real-e2e-note.txt' AND tag.name = 'real-e2e-tag' AND folder.name = 'real-e2e-folder'`).Scan(&taggedCount); err != nil || taggedCount != 1 {
+		t.Fatalf("persisted tagged resource: count=%d err=%v", taggedCount, err)
+	}
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources WHERE name = 'real-e2e-note.txt' AND state = 'active' AND recycled_at IS NULL`).Scan(&restoredCount); err != nil || restoredCount != 1 {
+		t.Fatalf("restored resource: count=%d err=%v", restoredCount, err)
+	}
+	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.consumed_downloads), 0) FROM m6_shares s JOIN m6_share_download_policies p ON p.share_id = s.id JOIN m4_folders folder ON folder.id = s.folder_id WHERE folder.name = 'real-e2e-folder' AND s.revoked_at IS NOT NULL`).Scan(&revokedCount, &downloads); err != nil || revokedCount != 1 || downloads != 1 {
+		t.Fatalf("revoked folder Share: count=%d downloads=%d err=%v", revokedCount, downloads, err)
 	}
 	if _, err := stack.manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("real browser audit chain: %v", err)
@@ -192,6 +223,69 @@ const realBrowserDriver = `(async () => {
     const policy = document.querySelector('.admin-override select'); policy.value = 'false'; policy.dispatchEvent(new Event('change', { bubbles: true }));
     document.querySelector('.admin-override').closest('.admin-card').querySelector('.button-primary').click();
     await wait(() => document.querySelector('.admin-override')?.closest('.admin-card')?.textContent.includes('v2'));
+    stage = "folder and tag";
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    const library = document.querySelector('.library-panel');
+    await wait(() => library.querySelector('.library-folders form input:not(:disabled)') && !document.getElementById('refresh-button').disabled);
+    fillAdmin(library.querySelector('.library-folders form input'), 'real-e2e-folder');
+    library.querySelector('.library-folders form').requestSubmit();
+    await wait(() => [...library.querySelectorAll('.folder-grid strong')].some(x => x.textContent === 'real-e2e-folder'));
+    fillAdmin(library.querySelector('.tag-manager form input'), 'real-e2e-tag');
+    library.querySelector('.tag-manager form').requestSubmit();
+    await wait(() => [...library.querySelectorAll('.tag-manager li span')].some(x => x.textContent === 'real-e2e-tag'));
+    stage = "upload into folder";
+    [...library.querySelectorAll('.folder-grid button')].find(x => x.textContent.includes('real-e2e-folder')).click();
+    await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-folder' && !document.getElementById('refresh-button').disabled && [...upload.querySelectorAll('.upload-metadata select option')].some(x => x.textContent === 'real-e2e-folder'));
+    const destination = upload.querySelector('.upload-metadata select');
+    destination.value = [...destination.options].find(x => x.textContent === 'real-e2e-folder').value;
+    destination.dispatchEvent(new Event('change', { bubbles: true }));
+    const tag = [...upload.querySelectorAll('.upload-tags label')].find(x => x.textContent.includes('real-e2e-tag'));
+    if (!tag) throw Error('created tag missing from upload metadata');
+    tag.querySelector('input').click();
+    const textForm = upload.querySelector('form.upload-metadata');
+    fillAdmin(textForm.querySelector('input'), 'real-e2e-note.txt');
+    fillAdmin(textForm.querySelector('textarea'), 'real browser folder share');
+    textForm.requestSubmit();
+    await wait(() => [...upload.querySelectorAll('.upload-list > li[data-state="succeeded"] strong')].some(x => x.textContent === 'real-e2e-note.txt'));
+    await wait(() => [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt'));
+    const note = [...library.querySelectorAll('#resource-list > li')].find(x => x.querySelector('.resource-identity strong')?.textContent === 'real-e2e-note.txt');
+    if (!note.querySelector('.resource-facts').textContent.includes('real-e2e-tag')) throw Error('uploaded tag missing from library');
+    stage = "folder share";
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    library.querySelector('.library-current > button').click();
+    const dialog = document.querySelector('.share-manager-dialog');
+    await wait(() => dialog.open && !dialog.querySelector('.share-manager-form button').disabled);
+    dialog.querySelector('.share-manager-form').requestSubmit();
+    await wait(() => dialog.querySelector('.share-manager-capability output'));
+    const detail = dialog.querySelector('.share-manager-capability output').textContent;
+    const shareID = dialog.querySelector('.share-manager-list li.current strong')?.textContent.match(/#(\d+)/)?.[1];
+    if (!shareID || !detail.startsWith(location.origin + '/s/gfs_v2_')) throw Error('folder Share capability missing');
+    stage = "anonymous folder share";
+    const sharePage = await fetch(detail, { credentials: 'omit' });
+    if (sharePage.status !== 200 || !(await sharePage.text()).includes('id="public-app"')) throw Error('anonymous Share page unavailable');
+    const metadata = await fetch(detail + '/metadata', { credentials: 'omit' });
+    if (metadata.status !== 200 || (await metadata.json()).share?.target_type !== 'folder') throw Error('anonymous folder metadata unavailable: ' + metadata.status);
+    const entries = await fetch(detail + '/entries?limit=50', { credentials: 'omit' });
+    const entry = entries.status === 200 && (await entries.json()).files.find(x => x.name === 'real-e2e-note.txt');
+    if (!entry) throw Error('anonymous folder entry unavailable');
+    const direct = new URL(entry.download_url, location.origin).href;
+    const downloaded = await fetch(direct, { credentials: 'omit' });
+    if (downloaded.status !== 200 || await downloaded.text() !== 'real browser folder share') throw Error('anonymous folder direct download failed: ' + downloaded.status);
+    stage = "revoke folder share";
+    const issued = dialog.querySelector('.share-manager-list li.current');
+    issued.querySelector('.button-danger').click(); issued.querySelector('.button-danger').click();
+    await wait(() => dialog.querySelector('.share-manager-list li.current .share-manager-state')?.dataset.state === 'revoked');
+    if ((await fetch(detail + '/metadata', { credentials: 'omit', cache: 'no-store' })).status !== 404) throw Error('revoked folder Share remains available');
+    dialog.querySelector('.share-manager-header .icon-button').click();
+    stage = "recycle and restore";
+    note.querySelector('.resource-actions .button-danger').click(); note.querySelector('.resource-actions .button-danger').click();
+    await wait(() => ![...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt'));
+    const recycle = document.querySelector('.recycle-panel');
+    await wait(() => [...recycle.querySelectorAll('.recycle-list .recycle-name strong')].some(x => x.textContent === 'real-e2e-note.txt'));
+    const recycled = [...recycle.querySelectorAll('.recycle-list li')].find(x => x.querySelector('.recycle-name strong')?.textContent === 'real-e2e-note.txt');
+    recycled.querySelector('.recycle-actions .button-secondary').click();
+    await wait(() => ![...recycle.querySelectorAll('.recycle-list .recycle-name strong')].some(x => x.textContent === 'real-e2e-note.txt'));
+    await wait(() => [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     stage = "logout";
     const logout = document.getElementById("logout-button");
     logout.focus(); if (document.activeElement !== logout) throw Error("logout keyboard focus unavailable");
