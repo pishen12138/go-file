@@ -33,7 +33,7 @@ V1 同时服务三类核心场景：
 |---|---|
 | 公开资源展示 | 匿名访问公开主页，搜索、筛选、预览和下载公开资源 |
 | 私密文件分享 | 通过高熵链接分享文件或文件夹，并提供详情页和无需登录的直接下载链接 |
-| 图片托管 | 网页拖拽或粘贴图片，或通过 PicGo、Typora、curl 上传并取得稳定图片直链 |
+| 图片托管 | 网页拖拽或粘贴图片，或通过面向 PicGo、Typora、curl 的 scoped API Token 接口上传并取得稳定图片直链；真实客户端验收可跳过 |
 
 ## 产品原则
 
@@ -281,7 +281,7 @@ V1 可安全 inline 或生成缩略图的格式仅为：
 - 复制原图 URL、Markdown、HTML 和 BBCode。
 - 二维码。
 
-外部 API 优先兼容 PicGo、Typora 和 curl。上传必须使用 V1 `gfp_v2_` scoped API Token。API Token 只有同时具备 `publish:public` scope 且用户当前策略允许公开发布时，才能直接生成公开图片链接。历史 `gfp_v1_` Token 不迁移、不兼容，也不能继续访问旧上传路由。
+外部 API 优先兼容 PicGo、Typora 和 curl，并提供接入示例；这些客户端的真实上传验收不是 V1 发布必过项，可跳过，不得把未执行记录为通过。上传必须使用 V1 `gfp_v2_` scoped API Token。API Token 只有同时具备 `publish:public` scope 且用户当前策略允许公开发布时，才能直接生成公开图片链接。历史 `gfp_v1_` Token 不迁移、不兼容，也不能继续访问旧上传路由。
 
 ## 安装和运维
 
@@ -336,7 +336,7 @@ V1 不包含：
 - 存储配额和月度流量不能被并发绕过。
 - 全局、组和用户带宽限制符合配置。
 - 回收站恢复和到期物理清理可重试且正确释放空间。
-- PicGo、Typora 和 curl 上传通过。
+- 网页图片上传与 scoped API Token 图片上传合同通过；PicGo、Typora、curl 真实客户端上传可跳过，不作为 V1 发布门禁。
 - SQLite 和 MySQL 8.4 语义一致。
 - 具备测试环境的目标平台完成对应 Compose、systemd、数据库和 Transport 验证；没有测试环境的平台保持“未测试”。
 - HTTP 和 HTTPS 功能一致，HTTP 明确提示明文风险。

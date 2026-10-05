@@ -409,7 +409,7 @@ OpenAPI 对每个 P2 operation 显式列出适用状态，不使用 `default`。
 
 ## P3 Publication 和公开读取 API
 
-本节与 `docs/openapi-v1.yaml` 共同冻结 P3/v9 Publication surface；P1 和 P2 的 method、path、认证、分页、请求和响应 schema 均保持不变。合同不构成前端、生成 client 或正式宿主验收已完成的证明。P7-B1/B2 已新增独立图片上传和原子 `publish=true`；PicGo/Typora 真实客户端映射仍待验收，且不能向冻结的 P2 `POST /api/v1/uploads/files` 增加字段、Header、query 或 multipart part。
+本节与 `docs/openapi-v1.yaml` 共同冻结 P3/v9 Publication surface；P1 和 P2 的 method、path、认证、分页、请求和响应 schema 均保持不变。合同不构成前端、生成 client 或正式宿主验收已完成的证明。P7-B1/B2 已新增独立图片上传和原子 `publish=true`；PicGo/Typora/curl 真实客户端上传验收可跳过，不属于 V1 发布必过项，未执行不得标为通过；不能向冻结的 P2 `POST /api/v1/uploads/files` 增加字段、Header、query 或 multipart part。
 
 P3 的 JSON ID 继续使用正 JSON `int64` number。`publicationID` path 参数是 `1..9223372036854775807` 内无正号、无前导零的规范正十进制。`publicID` 精确为 43 个无 padding base64url 字符，字符集固定为 `[A-Za-z0-9_-]`。所有 P3 query 都拒绝未知参数、重复参数、无效 UTF-8 和错误编码；JSON 继续拒绝未知字段、重复 key、错误类型和尾随内容。未定义请求字段的 action POST 必须是零字节正文；`{}`、`null`、空白和任意其他正文均返回 `400 invalid_request`。
 
