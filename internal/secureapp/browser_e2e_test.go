@@ -64,6 +64,8 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	}
 	secret := base64.RawURLEncoding.EncodeToString(stack.bootstrapSecret)
 	image := base64.StdEncoding.EncodeToString(sqliteP7PNG(t))
+	var uncertainTracking, uncertainArmed atomic.Bool
+	var uncertainPosts atomic.Int64
 	var shareMu sync.RWMutex
 	var sharePath string
 	shareProfile := filepath.Join(t.TempDir(), "share-chromium")
@@ -100,6 +102,12 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 			return
 		}
 		if r.URL.Path == driverPath {
+			if r.URL.RawQuery == "arm-uncertain=1" {
+				uncertainTracking.Store(true)
+				uncertainArmed.Store(true)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			if r.URL.RawQuery == "probe=1" && r.Method == http.MethodPost {
 				body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512))
 				if err != nil {
@@ -157,6 +165,20 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 			_, _ = w.Write([]byte(page))
 			return
 		}
+		if r.URL.Path == "/api/v1/groups" && r.Method == http.MethodPost && uncertainTracking.Load() {
+			uncertainPosts.Add(1)
+			if uncertainArmed.Swap(false) {
+				recorder := httptest.NewRecorder()
+				stack.handler.ServeHTTP(recorder, r)
+				if recorder.Code != http.StatusCreated {
+					t.Errorf("uncertain group creation returned %d: %s", recorder.Code, recorder.Body.String())
+				}
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(recorder.Code)
+				_, _ = io.WriteString(w, "response unavailable after commit")
+				return
+			}
+		}
 		stack.handler.ServeHTTP(w, r)
 		if r.URL.Path == "/bootstrap" && r.Method == http.MethodPost {
 			runtimeOnce.Do(func() {
@@ -187,6 +209,10 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	var memberCount, overrideVersion int
 	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.policy_version), 0) FROM m1_users u JOIN m3_user_group_memberships m ON m.user_id = u.id JOIN m3_groups g ON g.id = m.group_id JOIN m3_user_policy_overrides p ON p.user_id = u.id WHERE u.username = 'real-e2e-user' AND g.name = 'real-e2e-renamed' AND g.policy_version = 2`).Scan(&memberCount, &overrideVersion); err != nil || memberCount != 1 || overrideVersion != 2 {
 		t.Fatalf("persisted admin policy: members=%d version=%d err=%v", memberCount, overrideVersion, err)
+	}
+	var uncertainGroups int
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m3_groups WHERE name = 'real-e2e-uncertain'`).Scan(&uncertainGroups); err != nil || uncertainGroups != 1 || uncertainPosts.Load() != 1 || uncertainArmed.Load() {
+		t.Fatalf("uncertain group creation: groups=%d posts=%d armed=%t err=%v", uncertainGroups, uncertainPosts.Load(), uncertainArmed.Load(), err)
 	}
 	var folderCount, childCount, taggedCount, restoredCount, revokedCount, downloads, maxDownloads, reserved, attempts int
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_folders WHERE name = 'real-e2e-folder' AND status = 'active'`).Scan(&folderCount); err != nil || folderCount != 1 {
@@ -323,6 +349,17 @@ const realBrowserDriver = `(async () => {
     if (groupRow.querySelector('strong')?.textContent !== 'real-e2e-group') throw Error('stale group write applied');
     document.querySelector('.admin-heading button').click();
     await wait(() => [...document.querySelectorAll('.admin-group-row')].some(x => x.querySelector('strong')?.textContent === 'real-e2e-renamed' && x.querySelector('.admin-inline input')?.value === 'real-e2e-renamed'));
+    stage = 'uncertain group creation';
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    if ((await fetch('/assets/real-browser-driver.js?arm-uncertain=1')).status !== 204) throw Error('could not arm uncertain response');
+    fillAdmin(forms[1].querySelector('input'), 'real-e2e-uncertain'); forms[1].requestSubmit();
+    await wait(() => document.querySelector('.admin-heading + [role="status"]')?.textContent.includes('操作结果不确定'));
+    if (!document.querySelector('.admin-controls').disabled) throw Error('uncertain creation did not block writes');
+    forms[1].requestSubmit();
+    document.querySelector('.admin-heading button').click();
+    await wait(() => [...document.querySelectorAll('.admin-group-row strong')].some(x => x.textContent === 'real-e2e-uncertain'));
+    if (!document.querySelector('.admin-controls').disabled || !document.querySelector('.admin-heading + [role="status"]')?.textContent.includes('操作结果不确定')) throw Error('read-only refresh cleared uncertain write lock');
+    forms[1].requestSubmit();
     stage = "folder and tag";
     await fetch('/assets/real-browser-driver.js?advance=1');
     const library = document.querySelector('.library-panel');

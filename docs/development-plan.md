@@ -392,7 +392,9 @@ Session/视图/退出交互收口（2026-10-01）：`AuthShell.vue` 接管安装
 
 Share 下载上限真实浏览器验证（2026-10-05）：上述真实 HTTP/SQLite 文件夹 Share 设置 `max_downloads=1`；匿名 `HEAD` 不消耗次数，首个 `GET` 返回准确文本正文，第二次 `GET` 返回 404。SQLite 持久账本确认上限1、已消耗1、预留0和一次 transfer attempt，撤销后详情及 metadata 均 404。测试的认证/全站请求限速时钟单独推进以补充令牌，authn 数据库时钟与 runtime fence 仍用真实时间。Debian 13 普通用户 Chromium 桌面/移动、Linux/CGO 全仓 test/vet 与 mock 冒烟通过；到期及并发限制的真实浏览器路径仍待扩展，原有 HTTP/双库 proof 不视为同一正式候选验收。
 
-1. 全面组件行为、桌面/移动端、键盘和基本可访问性验证，以及真实服务端完整产品 E2E（管理员不确定结果/延迟旧响应、Share 到期与并发下载限制、Folder/Tag/回收站更完整状态路径）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。共享 Session/CSRF、epoch、写入忙锁与退出请求继续保持单一权威，不以表单及视图迁移冒称全部认证控制器响应式迁移。
+管理员创建结果不确定真实浏览器验证（2026-10-05）：隔离测试代理让真实 HTTP/SQLite `POST /api/v1/groups` 完成提交后仅将一次 201 JSON 响应替换成格式错误的 201；桌面/移动 Chromium 确认 Vue 提示“操作结果不确定”并阻止重发，管理员只读刷新可见已创建 Group 但不解除创建写入锁。SQLite 仅有一个目标 Group，代理累计仅一次目标创建 POST；仅修改 opt-in 测试夹具，未变更生产协议或安全边界。
+
+1. 全面组件行为、桌面/移动端、键盘和基本可访问性验证，以及真实服务端完整产品 E2E（管理员延迟旧响应及其他不确定结果、Share 到期与并发下载限制、Folder/Tag/回收站更完整状态路径）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。共享 Session/CSRF、epoch、写入忙锁与退出请求继续保持单一权威，不以表单及视图迁移冒称全部认证控制器响应式迁移。
 
 已完成切片（2026-09-29）：Session 图片上传→同事务发布→匿名原图完成真实 SQLite/HTTP 回归；修复提交后 Session 读取资源与 Publication 被误拒绝造成 `commit_unknown` 的问题。安全文本资源新增 Session-only `POST /api/v1/uploads/text` 和 Vue 创建表单，UTF-8 Blob 经 intake reservation/commit 与审计 replay 绑定到 `kind=text`。真实 SQLite/HTTP 覆盖 CSRF/Bearer/非法字节、公开附件及私密 Share 附件、篡改 kind 拒绝；Oracle MySQL 8.4 OFF/ON 均通过文本 kind/审计回放 proof。Node 44 项、Vite、npm audit、Debian Linux/CGO 全仓 test/vet 和 Chromium mock 浏览器通过；不代表正式同一候选或真实完整产品 E2E。
 
