@@ -386,7 +386,9 @@ Session/视图/退出交互收口（2026-10-01）：`AuthShell.vue` 接管安装
 
 真实浏览器产品路径扩展（2026-10-01）：Debian 13 普通用户 Chromium 连实际 HTTP/SQLite 服务端的双窗口回归新增 Folder/Tag 创建、带标签文本定向上传、文件夹 Share 创建、无 Cookie 的匿名详情/metadata/entries 和直链正文、撤销后 404、回收与恢复；以 SQLite Folder/Tag/Resource/Share 计数和审计链复核。测试用限速器独立时钟补充 Session 令牌，运行 fence 和数据库仍用真实时间。当前 Linux/CGO 全仓 test/vet、mock Chromium 和 opt-in 真实双窗口通过；匿名详情页只检查服务端页面响应，尚未在独立顶层导航验证 Vue 渲染。完整产品 E2E 和候选验收仍未完成。
 
-1. 全面组件行为、桌面/移动端、键盘和基本可访问性验证，以及真实服务端完整产品 E2E（管理员治理异常/会话切换、Share 匿名页顶层渲染/目录导航与下载限制、Folder/Tag/回收站更完整状态路径）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。共享 Session/CSRF、epoch、写入忙锁与退出请求继续保持单一权威，不以表单及视图迁移冒称全部认证控制器响应式迁移。
+匿名 Share 顶层页面验证（2026-10-05）：扩展同一 opt-in 真实 HTTP/SQLite Chromium 测试，在独立无 Cookie 浏览器 profile 顶层导航文件夹 Share，验证 `ShareDetail.vue` 渲染根目录文件、子目录文件以及返回父目录；核对新建子目录资源的 SQLite 父子归属。保留服务端 `frame-ancestors 'none'`，仅测试服务端在成功页面注入同源驱动，不改产品资产或匿名授权。Debian 13 普通用户系统 sandbox Chromium 的 1280×900/390×844 双窗口与 Linux/CGO 全仓 test/vet、原有 mock 冒烟均通过；管理员异常/会话切换、基本可访问性系统验证及下载限制等仍属 P8 余项。
+
+1. 全面组件行为、桌面/移动端、键盘和基本可访问性验证，以及真实服务端完整产品 E2E（管理员治理异常/会话切换、Share 下载次数限制/到期、Folder/Tag/回收站更完整状态路径）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。共享 Session/CSRF、epoch、写入忙锁与退出请求继续保持单一权威，不以表单及视图迁移冒称全部认证控制器响应式迁移。
 
 已完成切片（2026-09-29）：Session 图片上传→同事务发布→匿名原图完成真实 SQLite/HTTP 回归；修复提交后 Session 读取资源与 Publication 被误拒绝造成 `commit_unknown` 的问题。安全文本资源新增 Session-only `POST /api/v1/uploads/text` 和 Vue 创建表单，UTF-8 Blob 经 intake reservation/commit 与审计 replay 绑定到 `kind=text`。真实 SQLite/HTTP 覆盖 CSRF/Bearer/非法字节、公开附件及私密 Share 附件、篡改 kind 拒绝；Oracle MySQL 8.4 OFF/ON 均通过文本 kind/审计回放 proof。Node 44 项、Vite、npm audit、Debian Linux/CGO 全仓 test/vet 和 Chromium mock 浏览器通过；不代表正式同一候选或真实完整产品 E2E。
 

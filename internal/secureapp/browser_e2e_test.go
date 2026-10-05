@@ -7,9 +7,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,6 +63,9 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	}
 	secret := base64.RawURLEncoding.EncodeToString(stack.bootstrapSecret)
 	image := base64.StdEncoding.EncodeToString(sqliteP7PNG(t))
+	var shareMu sync.RWMutex
+	var sharePath string
+	shareProfile := filepath.Join(t.TempDir(), "share-chromium")
 	var runtimeOnce sync.Once
 	runtime := make(chan struct {
 		lease *authn.RuntimeLease
@@ -77,7 +82,48 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	})
 	const driverPath = "/assets/real-browser-driver.js"
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/assets/share-browser-start" {
+			shareMu.RLock()
+			path := sharePath
+			shareMu.RUnlock()
+			if path == "" {
+				http.NotFound(w, r)
+				return
+			}
+			http.Redirect(w, r, path, http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/assets/share-browser-driver.js" {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			_, _ = io.WriteString(w, shareBrowserDriver)
+			return
+		}
 		if r.URL.Path == driverPath {
+			if r.URL.RawQuery == "probe=1" && r.Method == http.MethodPost {
+				body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512))
+				if err != nil {
+					http.Error(w, "invalid probe URL", http.StatusBadRequest)
+					return
+				}
+				detail, err := url.Parse(string(body))
+				if err != nil || detail.Scheme != "http" || detail.Host != listener.Addr().String() || detail.RawQuery != "" || detail.Fragment != "" || len(strings.Split(detail.Path, "/")) != 3 || !strings.HasPrefix(detail.Path, "/s/gfs_v2_") {
+					http.Error(w, "invalid probe URL", http.StatusBadRequest)
+					return
+				}
+				shareMu.Lock()
+				sharePath = detail.Path
+				shareMu.Unlock()
+				probeCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(probeCtx, browser, "--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=20000", "--window-size="+size, "--user-data-dir="+shareProfile, "--dump-dom", origin+"/assets/share-browser-start")
+				output, err := cmd.CombinedOutput()
+				if err != nil || !strings.Contains(string(output), `data-share-browser-e2e="passed"`) {
+					http.Error(w, "anonymous Share browser: "+browserShareMarker(output), http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			if r.URL.RawQuery == "advance=1" {
 				offset.Add(int64(time.Minute))
 				w.WriteHeader(http.StatusNoContent)
@@ -87,7 +133,7 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 			_, _ = w.Write([]byte(fmt.Sprintf(realBrowserDriver, secret, image)))
 			return
 		}
-		if r.URL.Path == "/" {
+		if r.URL.Path == "/" || isShareV2PageRoute(r) {
 			recorder := httptest.NewRecorder()
 			stack.handler.ServeHTTP(recorder, r)
 			for key, values := range recorder.Header() {
@@ -99,7 +145,14 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 				}
 			}
 			w.WriteHeader(recorder.Code)
-			page := strings.Replace(string(recorder.Body.Bytes()), "</body>", `<script src="`+driverPath+`"></script></body>`, 1)
+			page := string(recorder.Body.Bytes())
+			if recorder.Code == http.StatusOK {
+				script := driverPath
+				if r.URL.Path != "/" {
+					script = "/assets/share-browser-driver.js"
+				}
+				page = strings.Replace(page, "</body>", `<script src="`+script+`"></script></body>`, 1)
+			}
 			_, _ = w.Write([]byte(page))
 			return
 		}
@@ -134,9 +187,12 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.policy_version), 0) FROM m1_users u JOIN m3_user_group_memberships m ON m.user_id = u.id JOIN m3_groups g ON g.id = m.group_id JOIN m3_user_policy_overrides p ON p.user_id = u.id WHERE u.username = 'real-e2e-user' AND g.name = 'real-e2e-group'`).Scan(&memberCount, &overrideVersion); err != nil || memberCount != 1 || overrideVersion != 2 {
 		t.Fatalf("persisted admin policy: members=%d version=%d err=%v", memberCount, overrideVersion, err)
 	}
-	var folderCount, taggedCount, restoredCount, revokedCount, downloads int
+	var folderCount, childCount, taggedCount, restoredCount, revokedCount, downloads int
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_folders WHERE name = 'real-e2e-folder' AND status = 'active'`).Scan(&folderCount); err != nil || folderCount != 1 {
 		t.Fatalf("persisted folder: count=%d err=%v", folderCount, err)
+	}
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources r JOIN m4_folders child ON child.id = r.folder_id JOIN m4_folders parent ON parent.id = child.parent_folder_id WHERE r.name = 'real-e2e-child.txt' AND child.name = 'real-e2e-child' AND parent.name = 'real-e2e-folder'`).Scan(&childCount); err != nil || childCount != 1 {
+		t.Fatalf("persisted nested resource: count=%d err=%v", childCount, err)
 	}
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources r JOIN m4_resource_tags rt ON rt.resource_id = r.id JOIN m4_tags tag ON tag.id = rt.tag_id JOIN m4_folders folder ON folder.id = r.folder_id WHERE r.name = 'real-e2e-note.txt' AND tag.name = 'real-e2e-tag' AND folder.name = 'real-e2e-folder'`).Scan(&taggedCount); err != nil || taggedCount != 1 {
 		t.Fatalf("persisted tagged resource: count=%d err=%v", taggedCount, err)
@@ -163,6 +219,38 @@ func browserMarker(output []byte) string {
 	}
 	return value
 }
+
+func browserShareMarker(output []byte) string {
+	_, value, found := strings.Cut(string(output), `data-share-browser-e2e="`)
+	if !found {
+		return "no marker"
+	}
+	value, _, _ = strings.Cut(value, `"`)
+	if len(value) > 150 {
+		value = value[:150]
+	}
+	return value
+}
+
+const shareBrowserDriver = `(async () => {
+  const wait = async (check) => { for (let i = 0; i < 400; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 50)); } throw Error('browser timeout'); };
+  let stage = 'root';
+  try {
+    if (document.cookie || document.getElementById('app-view')?.hidden !== true) throw Error('anonymous browser leaked a session');
+    await wait(() => document.querySelector('.share-page .share-file strong')?.textContent === 'real-e2e-note.txt');
+    if (document.querySelector('#share-title')?.textContent !== 'real-e2e-folder' || document.querySelector('.share-page [aria-label="分享内容"]') === null) throw Error('folder Share page did not render');
+    stage = 'child';
+    const child = [...document.querySelectorAll('.share-page .share-folder')].find(x => x.querySelector('strong')?.textContent === 'real-e2e-child');
+    if (!child) throw Error('child folder missing');
+    child.focus(); if (document.activeElement !== child) throw Error('child folder cannot receive keyboard focus');
+    child.click();
+    await wait(() => document.querySelector('.share-page .share-file strong')?.textContent === 'real-e2e-child.txt');
+    stage = 'parent';
+    document.querySelector('.share-page .share-parent').click();
+    await wait(() => document.querySelector('.share-page .share-file strong')?.textContent === 'real-e2e-note.txt');
+    document.documentElement.dataset.shareBrowserE2e = 'passed';
+  } catch (error) { document.documentElement.dataset.shareBrowserE2e = stage + ': ' + error.message; }
+})();`
 
 const realBrowserDriver = `(async () => {
   const wait = async (check) => { for (let i = 0; i < 400; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 50)); } throw Error("browser timeout"); };
@@ -250,6 +338,21 @@ const realBrowserDriver = `(async () => {
     await wait(() => [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     const note = [...library.querySelectorAll('#resource-list > li')].find(x => x.querySelector('.resource-identity strong')?.textContent === 'real-e2e-note.txt');
     if (!note.querySelector('.resource-facts').textContent.includes('real-e2e-tag')) throw Error('uploaded tag missing from library');
+    stage = 'child folder';
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    fillAdmin(library.querySelector('.library-folders form input'), 'real-e2e-child');
+    library.querySelector('.library-folders form').requestSubmit();
+    await wait(() => [...library.querySelectorAll('.folder-grid strong')].some(x => x.textContent === 'real-e2e-child'));
+    [...library.querySelectorAll('.folder-grid button')].find(x => x.textContent.includes('real-e2e-child')).click();
+    await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-child' && !document.getElementById('refresh-button').disabled);
+    const childForm = upload.querySelector('form.upload-metadata');
+    fillAdmin(childForm.querySelector('input'), 'real-e2e-child.txt');
+    fillAdmin(childForm.querySelector('textarea'), 'nested browser share');
+    childForm.requestSubmit();
+    await wait(() => [...upload.querySelectorAll('.upload-list > li[data-state="succeeded"] strong')].some(x => x.textContent === 'real-e2e-child.txt'));
+    await wait(() => [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-child.txt'));
+    library.querySelector('.library-trail button:nth-child(2)').click();
+    await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-folder' && [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt') && !document.getElementById('refresh-button').disabled);
     stage = "folder share";
     await fetch('/assets/real-browser-driver.js?advance=1');
     library.querySelector('.library-current > button').click();
@@ -271,14 +374,19 @@ const realBrowserDriver = `(async () => {
     const direct = new URL(entry.download_url, location.origin).href;
     const downloaded = await fetch(direct, { credentials: 'omit' });
     if (downloaded.status !== 200 || await downloaded.text() !== 'real browser folder share') throw Error('anonymous folder direct download failed: ' + downloaded.status);
+    stage = 'top-level anonymous browser';
+    const probe = await fetch('/assets/real-browser-driver.js?probe=1', { method: 'POST', body: detail });
+    if (probe.status !== 204) throw Error('top-level anonymous Share page failed: ' + (await probe.text()).slice(0, 180));
     stage = "revoke folder share";
     const issued = dialog.querySelector('.share-manager-list li.current');
     issued.querySelector('.button-danger').click(); issued.querySelector('.button-danger').click();
     await wait(() => dialog.querySelector('.share-manager-list li.current .share-manager-state')?.dataset.state === 'revoked');
+    if ((await fetch(detail, { credentials: 'omit', cache: 'no-store' })).status !== 404) throw Error('revoked folder Share page remains available');
     if ((await fetch(detail + '/metadata', { credentials: 'omit', cache: 'no-store' })).status !== 404) throw Error('revoked folder Share remains available');
     dialog.querySelector('.share-manager-header .icon-button').click();
     stage = "recycle and restore";
-    note.querySelector('.resource-actions .button-danger').click(); note.querySelector('.resource-actions .button-danger').click();
+    const currentNote = [...library.querySelectorAll('#resource-list > li')].find(x => x.querySelector('.resource-identity strong')?.textContent === 'real-e2e-note.txt');
+    currentNote.querySelector('.resource-actions .button-danger').click(); currentNote.querySelector('.resource-actions .button-danger').click();
     await wait(() => ![...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     const recycle = document.querySelector('.recycle-panel');
     await wait(() => [...recycle.querySelectorAll('.recycle-list .recycle-name strong')].some(x => x.textContent === 'real-e2e-note.txt'));
