@@ -45,7 +45,8 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	origin := "http://" + listener.Addr().String()
 	var offset atomic.Int64
 	stack := newSQLiteIntegrationStackForHost(t, true, false, listener.Addr().String(), time.Now)
-	limiter, err := newLocalRateLimiter(func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }, defaultRateLimitEntries)
+	requestClock := func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	limiter, err := newLocalRateLimiter(requestClock, defaultRateLimitEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stack.handler, err = New(Options{Auth: stack.manager, Intake: stack.intakeService, HostPolicy: policy, TrustedProxyEvaluator: proxy, RateLimiter: limiter, RequestIDRandom: rand.Reader, MaxUploadBytes: sqliteIntegrationMaxFile, HTTPAccessFull: true, Ready: stack.intakeService.CheckReady})
+	stack.handler, err = New(Options{Auth: stack.manager, Intake: stack.intakeService, HostPolicy: policy, TrustedProxyEvaluator: proxy, RateLimiter: limiter, Clock: requestClock, RequestIDRandom: rand.Reader, MaxUploadBytes: sqliteIntegrationMaxFile, HTTPAccessFull: true, Ready: stack.intakeService.CheckReady})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +188,7 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.policy_version), 0) FROM m1_users u JOIN m3_user_group_memberships m ON m.user_id = u.id JOIN m3_groups g ON g.id = m.group_id JOIN m3_user_policy_overrides p ON p.user_id = u.id WHERE u.username = 'real-e2e-user' AND g.name = 'real-e2e-renamed' AND g.policy_version = 2`).Scan(&memberCount, &overrideVersion); err != nil || memberCount != 1 || overrideVersion != 2 {
 		t.Fatalf("persisted admin policy: members=%d version=%d err=%v", memberCount, overrideVersion, err)
 	}
-	var folderCount, childCount, taggedCount, restoredCount, revokedCount, downloads int
+	var folderCount, childCount, taggedCount, restoredCount, revokedCount, downloads, maxDownloads, reserved, attempts int
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_folders WHERE name = 'real-e2e-folder' AND status = 'active'`).Scan(&folderCount); err != nil || folderCount != 1 {
 		t.Fatalf("persisted folder: count=%d err=%v", folderCount, err)
 	}
@@ -200,8 +201,8 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources WHERE name = 'real-e2e-note.txt' AND state = 'active' AND recycled_at IS NULL`).Scan(&restoredCount); err != nil || restoredCount != 1 {
 		t.Fatalf("restored resource: count=%d err=%v", restoredCount, err)
 	}
-	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.consumed_downloads), 0) FROM m6_shares s JOIN m6_share_download_policies p ON p.share_id = s.id JOIN m4_folders folder ON folder.id = s.folder_id WHERE folder.name = 'real-e2e-folder' AND s.revoked_at IS NOT NULL`).Scan(&revokedCount, &downloads); err != nil || revokedCount != 1 || downloads != 1 {
-		t.Fatalf("revoked folder Share: count=%d downloads=%d err=%v", revokedCount, downloads, err)
+	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.consumed_downloads), 0), COALESCE(MAX(p.max_downloads), 0), COALESCE(MAX(p.reserved_downloads), 0), (SELECT COUNT(*) FROM m6_transfer_attempts a JOIN m6_shares s2 ON s2.id = a.share_id JOIN m4_folders f2 ON f2.id = s2.folder_id WHERE f2.name = 'real-e2e-folder') FROM m6_shares s JOIN m6_share_download_policies p ON p.share_id = s.id JOIN m4_folders folder ON folder.id = s.folder_id WHERE folder.name = 'real-e2e-folder' AND s.revoked_at IS NOT NULL`).Scan(&revokedCount, &downloads, &maxDownloads, &reserved, &attempts); err != nil || revokedCount != 1 || downloads != 1 || maxDownloads != 1 || reserved != 0 || attempts != 1 {
+		t.Fatalf("revoked folder Share: count=%d downloads=%d max=%d reserved=%d attempts=%d err=%v", revokedCount, downloads, maxDownloads, reserved, attempts, err)
 	}
 	if _, err := stack.manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("real browser audit chain: %v", err)
@@ -369,6 +370,8 @@ const realBrowserDriver = `(async () => {
     library.querySelector('.library-current > button').click();
     const dialog = document.querySelector('.share-manager-dialog');
     await wait(() => dialog.open && !dialog.querySelector('.share-manager-form button').disabled);
+    const maxDownloads = dialog.querySelector('[name="share-max-downloads"]');
+    fillAdmin(maxDownloads, '1');
     dialog.querySelector('.share-manager-form').requestSubmit();
     await wait(() => dialog.querySelector('.share-manager-capability output'));
     const detail = dialog.querySelector('.share-manager-capability output').textContent;
@@ -383,8 +386,12 @@ const realBrowserDriver = `(async () => {
     const entry = entries.status === 200 && (await entries.json()).files.find(x => x.name === 'real-e2e-note.txt');
     if (!entry) throw Error('anonymous folder entry unavailable');
     const direct = new URL(entry.download_url, location.origin).href;
+    const head = await fetch(direct, { method: 'HEAD', credentials: 'omit' });
+    if (head.status !== 200 || (await head.text()).length !== 0) throw Error('anonymous folder HEAD unavailable: ' + head.status);
     const downloaded = await fetch(direct, { credentials: 'omit' });
     if (downloaded.status !== 200 || await downloaded.text() !== 'real browser folder share') throw Error('anonymous folder direct download failed: ' + downloaded.status);
+    const exhausted = await fetch(direct, { credentials: 'omit', cache: 'no-store' });
+    if (exhausted.status !== 404) throw Error('folder Share limit exceeded: ' + exhausted.status);
     stage = 'top-level anonymous browser';
     const probe = await fetch('/assets/real-browser-driver.js?probe=1', { method: 'POST', body: detail });
     if (probe.status !== 204) throw Error('top-level anonymous Share page failed: ' + (await probe.text()).slice(0, 180));

@@ -390,7 +390,9 @@ Session/视图/退出交互收口（2026-10-01）：`AuthShell.vue` 接管安装
 
 管理员冲突与会话切换真实浏览器验证（2026-10-05）：同一隔离 HTTP/SQLite Chromium 桌面/移动回归让管理员创建 Group/User/override 后以另一次实际 Session 请求推进 Group policy version，再从旧 Vue 草稿提交，确认 409 冲突且未覆盖服务端值；刷新取回新版本与草稿。退出管理员后以普通用户重新登录，验证管理区不出现，管理 API 返回 403；SQLite membership/Group version、override v2 和完整审计链复查仍通过。Debian Linux/CGO 全仓 test/vet、mock Chromium 与真实服务端双窗口通过；尚未覆盖管理员结果不确定/旧请求延迟回写的真实网络路径。
 
-1. 全面组件行为、桌面/移动端、键盘和基本可访问性验证，以及真实服务端完整产品 E2E（管理员不确定结果/延迟旧响应、Share 下载次数限制/到期、Folder/Tag/回收站更完整状态路径）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。共享 Session/CSRF、epoch、写入忙锁与退出请求继续保持单一权威，不以表单及视图迁移冒称全部认证控制器响应式迁移。
+Share 下载上限真实浏览器验证（2026-10-05）：上述真实 HTTP/SQLite 文件夹 Share 设置 `max_downloads=1`；匿名 `HEAD` 不消耗次数，首个 `GET` 返回准确文本正文，第二次 `GET` 返回 404。SQLite 持久账本确认上限1、已消耗1、预留0和一次 transfer attempt，撤销后详情及 metadata 均 404。测试的认证/全站请求限速时钟单独推进以补充令牌，authn 数据库时钟与 runtime fence 仍用真实时间。Debian 13 普通用户 Chromium 桌面/移动、Linux/CGO 全仓 test/vet 与 mock 冒烟通过；到期及并发限制的真实浏览器路径仍待扩展，原有 HTTP/双库 proof 不视为同一正式候选验收。
+
+1. 全面组件行为、桌面/移动端、键盘和基本可访问性验证，以及真实服务端完整产品 E2E（管理员不确定结果/延迟旧响应、Share 到期与并发下载限制、Folder/Tag/回收站更完整状态路径）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。共享 Session/CSRF、epoch、写入忙锁与退出请求继续保持单一权威，不以表单及视图迁移冒称全部认证控制器响应式迁移。
 
 已完成切片（2026-09-29）：Session 图片上传→同事务发布→匿名原图完成真实 SQLite/HTTP 回归；修复提交后 Session 读取资源与 Publication 被误拒绝造成 `commit_unknown` 的问题。安全文本资源新增 Session-only `POST /api/v1/uploads/text` 和 Vue 创建表单，UTF-8 Blob 经 intake reservation/commit 与审计 replay 绑定到 `kind=text`。真实 SQLite/HTTP 覆盖 CSRF/Bearer/非法字节、公开附件及私密 Share 附件、篡改 kind 拒绝；Oracle MySQL 8.4 OFF/ON 均通过文本 kind/审计回放 proof。Node 44 项、Vite、npm audit、Debian Linux/CGO 全仓 test/vet 和 Chromium mock 浏览器通过；不代表正式同一候选或真实完整产品 E2E。
 
