@@ -184,7 +184,7 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 		t.Fatalf("real browser E2E marker: %q", browserMarker(output))
 	}
 	var memberCount, overrideVersion int
-	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.policy_version), 0) FROM m1_users u JOIN m3_user_group_memberships m ON m.user_id = u.id JOIN m3_groups g ON g.id = m.group_id JOIN m3_user_policy_overrides p ON p.user_id = u.id WHERE u.username = 'real-e2e-user' AND g.name = 'real-e2e-group'`).Scan(&memberCount, &overrideVersion); err != nil || memberCount != 1 || overrideVersion != 2 {
+	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.policy_version), 0) FROM m1_users u JOIN m3_user_group_memberships m ON m.user_id = u.id JOIN m3_groups g ON g.id = m.group_id JOIN m3_user_policy_overrides p ON p.user_id = u.id WHERE u.username = 'real-e2e-user' AND g.name = 'real-e2e-renamed' AND g.policy_version = 2`).Scan(&memberCount, &overrideVersion); err != nil || memberCount != 1 || overrideVersion != 2 {
 		t.Fatalf("persisted admin policy: members=%d version=%d err=%v", memberCount, overrideVersion, err)
 	}
 	var folderCount, childCount, taggedCount, restoredCount, revokedCount, downloads int
@@ -308,9 +308,20 @@ const realBrowserDriver = `(async () => {
     user.querySelector('.button-secondary').click();
     await wait(() => document.querySelector('.admin-override'));
     stage = "policy override";
-    const policy = document.querySelector('.admin-override select'); policy.value = 'false'; policy.dispatchEvent(new Event('change', { bubbles: true }));
+    const policy = document.querySelectorAll('.admin-override select')[1]; policy.value = 'false'; policy.dispatchEvent(new Event('change', { bubbles: true }));
     document.querySelector('.admin-override').closest('.admin-card').querySelector('.button-primary').click();
     await wait(() => document.querySelector('.admin-override')?.closest('.admin-card')?.textContent.includes('v2'));
+    stage = 'stale group conflict';
+    const groupRow = [...document.querySelectorAll('.admin-group-row')].find(x => x.querySelector('strong')?.textContent === 'real-e2e-group');
+    const latest = await window.gfsAdminAPI.getGroup(Number(groupID));
+    if (latest.group?.policy_version !== 1) throw Error('unexpected group version before conflict');
+    const replaced = await window.gfsAdminAPI.replaceGroup(Number(groupID), { expected_policy_version: 1, name: 'real-e2e-renamed', status: latest.group.status, capabilities: latest.group.capabilities, numeric_limits: latest.group.numeric_limits });
+    if (replaced.group?.policy_version !== 2 || replaced.group?.name !== 'real-e2e-renamed') throw Error('external group update not applied');
+    fillAdmin(groupRow.querySelector('.admin-inline input'), 'stale-browser-write'); groupRow.requestSubmit();
+    await wait(() => document.querySelector('.admin-heading + [role="status"]')?.textContent.includes('数据已变化'));
+    if (groupRow.querySelector('strong')?.textContent !== 'real-e2e-group') throw Error('stale group write applied');
+    document.querySelector('.admin-heading button').click();
+    await wait(() => [...document.querySelectorAll('.admin-group-row')].some(x => x.querySelector('strong')?.textContent === 'real-e2e-renamed' && x.querySelector('.admin-inline input')?.value === 'real-e2e-renamed'));
     stage = "folder and tag";
     await fetch('/assets/real-browser-driver.js?advance=1');
     const library = document.querySelector('.library-panel');
@@ -400,6 +411,13 @@ const realBrowserDriver = `(async () => {
     logout.click();
     await wait(() => document.getElementById("login-view")?.hidden === false && document.getElementById("app-view")?.hidden === true);
     const session = await fetch("/auth/session"); if (session.status !== 401) throw Error("logged-out session still valid");
+    stage = 'ordinary user session';
+    fill('username', 'real-e2e-user'); fill('password', 'real-e2e-password'); document.getElementById('login-form').requestSubmit();
+    await wait(() => document.getElementById('app-view')?.hidden === false && document.getElementById('account-name')?.textContent === 'real-e2e-user');
+    if (document.querySelector('.admin-panel')) throw Error('administrator controls leaked into ordinary session');
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    const forbidden = await fetch('/api/v1/groups?limit=20');
+    if (forbidden.status !== 403) throw Error('ordinary session accessed administrator groups: ' + forbidden.status);
     document.documentElement.dataset.realBrowserE2e = "passed";
   } catch (error) { document.documentElement.dataset.realBrowserE2e = stage + ": " + error.message + ": " + (document.querySelector('.admin-panel')?.querySelector('[role="status"]')?.textContent || '').slice(0, 80); }
 })();`
