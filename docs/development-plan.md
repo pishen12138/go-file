@@ -18,7 +18,7 @@
 - 嵌入式中英文原生前端。
 - Docker Compose 和 Linux 构建基础。
 
-当前开发源码包含 P1/v7 用户组和策略、P2/v8 Blob/Resource/Folder/Tag/单文件上传、P3/v9 Publication、P4/v10 Share v2、P5/v11 存储配额、P5/v12 流量与统计、P6/v13 回收与物理清理、P7-A/v14 Derivative、P7-B 图片上传/公开 inline，以及 P8/v15 搜索索引设置。P1–P7 主要后端切片已有 SQLite/MySQL 开发验证，仍须正式候选验收。P8 已建立固定 Node/npm、Vue 3、TypeScript、Vite 源码和锁文件，以固定资产嵌入 Go：账户用量、公开目录/详情、匿名 Share 浏览、API Token、多文件上传、回收站、Folder/Resource/Tag、owner Publication/Share、管理员 User/Group/override、全站 Resource/Publication 治理与统计及索引设置；登录/安装表单、视图可见性和退出按钮交互已迁入 Vue，共享 Session/CSRF 与退出请求保持 `app.js` 单一权威。公开类型/发布者筛选、公开/私有三视图、安全私有图片预览、批量资源操作、Session 图片及安全文本创建、robots/sitemap、私有资源创建日期/公开状态筛选、公开文件名和标签展示、图片详情预览与二维码已有开发验证。完整产品 E2E 和全面键盘/可访问性验证尚未完成，详见 P8 剩余清单。不确定写入只做目标绑定复查、不自动重发。Debian 13 有开发证据；Ubuntu 上固定 MySQL proof 仅证明数据库语义，不代表 Ubuntu 24.04 完整候选宿主验收。Debian 12、Ubuntu 24.04 当前完整候选和其他宿主/架构仍未验收；Windows/macOS 不纳入运行兼容性测试。P7 curl 真实客户端验证已通过，PicGo/Typora 按用户决定延期，动画 WebP 不进入 V1 图片路径并继续 fail-closed。P9 部署恢复和 P10 同一候选验收仍待完成；生产、公网和发布继续 `NO-GO`。
+当前开发源码包含 P1/v7 用户组和策略、P2/v8 Blob/Resource/Folder/Tag/单文件上传、P3/v9 Publication、P4/v10 Share v2、P5/v11 存储配额、P5/v12 流量与统计、P6/v13 回收与物理清理、P7-A/v14 Derivative、P7-B 图片上传/公开 inline，以及 P8/v15 搜索索引设置。P1–P7 主要后端切片已有 SQLite/MySQL 开发验证，仍须正式候选验收。P8 已建立固定 Node/npm、Vue 3、TypeScript、Vite 源码和锁文件，以固定资产嵌入 Go：账户用量、公开目录/详情、匿名 Share 浏览、API Token、多文件上传、回收站、Folder/Resource/Tag、owner Publication/Share、管理员 User/Group/override、全站 Resource/Publication 治理与统计及索引设置；登录/安装表单、视图可见性和退出按钮交互已迁入 Vue，共享 Session/CSRF 与退出请求保持 `app.js` 单一权威。公开类型/发布者筛选、公开/私有三视图、安全私有图片预览、批量资源操作、Session 图片及安全文本创建、robots/sitemap、私有资源创建日期/公开状态筛选、公开文件名和标签展示、图片详情预览与二维码已有开发验证。完整产品 E2E 和全面键盘/可访问性验证尚未完成，详见 P8 剩余清单。不确定写入只做目标绑定复查、不自动重发。Debian 13 有开发证据；Ubuntu 上固定 MySQL proof 仅证明数据库语义，不代表 Ubuntu 24.04 完整候选宿主验收。Debian 12、Ubuntu 24.04 当前完整候选和其他宿主/架构仍未验收；Windows/macOS 不纳入运行兼容性测试。P7 curl 真实客户端验证已通过；PicGo、Typora、curl 的真实客户端上传验收均不是 V1 发布必过项，可跳过且不得把未运行记为通过。动画 WebP 不进入 V1 图片路径并继续 fail-closed。P9 部署恢复和 P10 同一候选验收仍待完成；生产、公网和发布继续 `NO-GO`。
 
 ## 实施原则
 
@@ -290,7 +290,7 @@ Schema 方向：v13。
 
 ## P7：图片处理和图床 API
 
-P7-A 已完成并验证 PNG 缩略图、Derivative quota、Share thumbnail serving 和多 Blob purge。P7-B1/B2 已在 Debian 13 Linux/CGO 和 Oracle MySQL 8.4 `partial_revokes=OFF/ON` 完成开发验证：JPEG、PNG、GIF 和静态 WebP 的有界真实字节解码与 PNG 缩略图、经 intake 审计绑定的公开图片 inline/CORS/ETag/`304`、免 `X-File-Size` 的 `/api/v1/uploads/images`，以及 `publish=true` 同事务 Resource/Publication 提交。动画 WebP 不属于 V1 图片支持范围并继续 fail-closed；curl 真实客户端验收已通过，PicGo/Typora 按用户决定延期，正式候选 proof 仍未完成，因此 P7 整体未达完成条件。
+P7-A 已完成并验证 PNG 缩略图、Derivative quota、Share thumbnail serving 和多 Blob purge。P7-B1/B2 已在 Debian 13 Linux/CGO 和 Oracle MySQL 8.4 `partial_revokes=OFF/ON` 完成开发验证：JPEG、PNG、GIF 和静态 WebP 的有界真实字节解码与 PNG 缩略图、经 intake 审计绑定的公开图片 inline/CORS/ETag/`304`、免 `X-File-Size` 的 `/api/v1/uploads/images`，以及 `publish=true` 同事务 Resource/Publication 提交。动画 WebP 不属于 V1 图片支持范围并继续 fail-closed；curl 已有真实客户端开发验证，PicGo/Typora 未验收，三者真实客户端验证均不再阻断 V1；正式候选图片/API 合同 proof 仍未完成，因此 P7 整体未达完成条件。
 
 后端：
 
@@ -301,7 +301,7 @@ P7-A 已完成并验证 PNG 缩略图、Derivative quota、Share thumbnail servi
 - `/api/v1/uploads/images`。
 - `upload:image` 和 `publish:public` scope。
 
-兼容：
+外部客户端接入示例（真实客户端验收可跳过）：
 
 - PicGo 自定义 Web Uploader。
 - Typora 通过 PicGo。
@@ -394,7 +394,13 @@ Share 下载上限真实浏览器验证（2026-10-05）：上述真实 HTTP/SQLi
 
 管理员创建结果不确定真实浏览器验证（2026-10-05）：隔离测试代理让真实 HTTP/SQLite `POST /api/v1/groups` 完成提交后仅将一次 201 JSON 响应替换成格式错误的 201；桌面/移动 Chromium 确认 Vue 提示“操作结果不确定”并阻止重发，管理员只读刷新可见已创建 Group 但不解除创建写入锁。SQLite 仅有一个目标 Group，代理累计仅一次目标创建 POST；仅修改 opt-in 测试夹具，未变更生产协议或安全边界。
 
-1. 全面组件行为、桌面/移动端、键盘和基本可访问性验证，以及真实服务端完整产品 E2E（管理员延迟旧响应及其他不确定结果、Share 到期与并发下载限制、Folder/Tag/回收站更完整状态路径）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。共享 Session/CSRF、epoch、写入忙锁与退出请求继续保持单一权威，不以表单及视图迁移冒称全部认证控制器响应式迁移。
+旧管理员读取响应真实浏览器验证（2026-10-05）：隔离测试代理先从真实 HTTP/SQLite 服务端取得旧管理员 `GET /api/v1/groups` 的 200，然后暂扣响应；浏览器真实退出管理员并登录普通用户后才显式放行。桌面/移动 Chromium 验证旧会话 `gfsAdminAPI` Promise 被拒绝、普通用户页面不出现管理区且管理 API 返回 403。此证据证明跨重新登录的共享 Session epoch 隔离，尚不证明旧 Vue 管理列表请求回写边界；后者仍待单独验证。
+
+Share 到期真实浏览器验证（2026-10-05）：同一隔离真实 HTTP/SQLite 服务中的 Vue 创建第二个短期文件夹 Share；匿名 metadata 和目录在有效期内可读，测试夹具以 SQLite 保存的实际 `expires_at` 等待真实服务器时钟越过边界，再核对详情、metadata、entries 和文件直链均为 404。数据库复核该 Share 未撤销且确已到期；不推进 Session 时钟或运行租约，不把浏览器虚拟时间误当服务器时间。
+
+Share 并发和基础键盘语义点检（2026-10-05）：第二个短期文件夹 Share 在有效期内用匿名并发 `GET` 争抢 `max_downloads=1`；测试 HTTP 夹具等待两个 GET 都到达才放行进入真实服务端，一个获得正确正文、另一个为 404；SQLite 确认该 Share consumed=1、reserved=0、一次 transfer attempt。桌面/移动真实 Chromium 还核对匿名文件直链的可访问名称与焦点、管理员区域标题关联、Share 原生 dialog 标题和输入 label 关联及关闭键焦点。已有 authn 层并发 admission 事务测试；浏览器点检不等于全站键盘和系统性可访问性验收。以上均为 Debian 13 开发验证，未代替正式双库同一候选生命周期验收。
+
+1. 全面组件行为、桌面/移动端、键盘和基本可访问性验证，以及真实服务端完整产品 E2E（管理员旧 Vue 列表延迟回写及其他不确定结果、Folder/Tag/回收站更完整状态路径）。新增读取/筛选数据库语义继续同步验证 SQLite/MySQL 8.4。共享 Session/CSRF、epoch、写入忙锁与退出请求继续保持单一权威，不以表单及视图迁移冒称全部认证控制器响应式迁移。
 
 已完成切片（2026-09-29）：Session 图片上传→同事务发布→匿名原图完成真实 SQLite/HTTP 回归；修复提交后 Session 读取资源与 Publication 被误拒绝造成 `commit_unknown` 的问题。安全文本资源新增 Session-only `POST /api/v1/uploads/text` 和 Vue 创建表单，UTF-8 Blob 经 intake reservation/commit 与审计 replay 绑定到 `kind=text`。真实 SQLite/HTTP 覆盖 CSRF/Bearer/非法字节、公开附件及私密 Share 附件、篡改 kind 拒绝；Oracle MySQL 8.4 OFF/ON 均通过文本 kind/审计回放 proof。Node 44 项、Vite、npm audit、Debian Linux/CGO 全仓 test/vet 和 Chromium mock 浏览器通过；不代表正式同一候选或真实完整产品 E2E。
 
@@ -439,7 +445,7 @@ Share 下载上限真实浏览器验证（2026-10-05）：上述真实 HTTP/SQLi
 - Share 详情和下载工具直链。
 - 严格次数、存储配额、月度流量和带宽。
 - Folder、Tag、回收站和图片。
-- curl 真实客户端；PicGo、Typora 按当前延期决定在正式候选前复核范围与验收时点。
+- scoped API Token 图片上传、`publish=true` 与图床直链合同；PicGo、Typora、curl 真实客户端上传验收可跳过，不作为发布必过项，未执行仍记为未测试。
 - 管理员用户组和策略。
 
 ### 平台

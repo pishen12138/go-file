@@ -66,6 +66,14 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	image := base64.StdEncoding.EncodeToString(sqliteP7PNG(t))
 	var uncertainTracking, uncertainArmed atomic.Bool
 	var uncertainPosts atomic.Int64
+	var delayedArmed atomic.Bool
+	delayedRelease := make(chan struct{})
+	var delayedStatus atomic.Int64
+	var delayedDelivered atomic.Bool
+	var delayedRelogin atomic.Bool
+	var concurrentArmed atomic.Bool
+	var concurrentRequests atomic.Int64
+	concurrentRelease := make(chan struct{})
 	var shareMu sync.RWMutex
 	var sharePath string
 	shareProfile := filepath.Join(t.TempDir(), "share-chromium")
@@ -102,6 +110,46 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 			return
 		}
 		if r.URL.Path == driverPath {
+			if r.URL.RawQuery == "release-delayed=1" {
+				if delayedStatus.Load() != http.StatusOK || delayedRelogin.Swap(true) {
+					http.Error(w, "old response not ready", http.StatusConflict)
+					return
+				}
+				close(delayedRelease)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if r.URL.RawQuery == "arm-concurrent=1" {
+				concurrentArmed.Store(true)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if r.URL.RawQuery == "wait-share-expiry=1" {
+				var expires int64
+				if err := stack.db.QueryRowContext(r.Context(), `SELECT s.expires_at FROM m6_shares s JOIN m4_folders f ON f.id = s.folder_id WHERE f.name = 'real-e2e-folder' AND s.revoked_at IS NULL ORDER BY s.id DESC LIMIT 1`).Scan(&expires); err != nil {
+					http.Error(w, "expiry unavailable", http.StatusConflict)
+					return
+				}
+				wait := time.Until(time.UnixMicro(expires).Add(100 * time.Millisecond))
+				if wait > 8*time.Second {
+					http.Error(w, "expiry too far away", http.StatusConflict)
+					return
+				}
+				if wait > 0 {
+					select {
+					case <-time.After(wait):
+					case <-r.Context().Done():
+						return
+					}
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if r.URL.RawQuery == "arm-delayed=1" {
+				delayedArmed.Store(true)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			if r.URL.RawQuery == "arm-uncertain=1" {
 				uncertainTracking.Store(true)
 				uncertainArmed.Store(true)
@@ -165,6 +213,25 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 			_, _ = w.Write([]byte(page))
 			return
 		}
+		if r.URL.Path == "/api/v1/groups" && r.Method == http.MethodGet && delayedArmed.Swap(false) {
+			recorder := httptest.NewRecorder()
+			stack.handler.ServeHTTP(recorder, r)
+			delayedStatus.Store(int64(recorder.Code))
+			select {
+			case <-delayedRelease:
+			case <-r.Context().Done():
+				return
+			}
+			for key, values := range recorder.Header() {
+				for _, value := range values {
+					w.Header().Add(key, value)
+				}
+			}
+			w.WriteHeader(recorder.Code)
+			_, _ = w.Write(recorder.Body.Bytes())
+			delayedDelivered.Store(true)
+			return
+		}
 		if r.URL.Path == "/api/v1/groups" && r.Method == http.MethodPost && uncertainTracking.Load() {
 			uncertainPosts.Add(1)
 			if uncertainArmed.Swap(false) {
@@ -177,6 +244,22 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 				w.WriteHeader(recorder.Code)
 				_, _ = io.WriteString(w, "response unavailable after commit")
 				return
+			}
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/s/gfs_v2_") && strings.HasSuffix(r.URL.Path, "/download") && concurrentArmed.Load() {
+			switch concurrentRequests.Add(1) {
+			case 1:
+				select {
+				case <-concurrentRelease:
+				case <-time.After(3 * time.Second):
+					http.Error(w, "second download did not arrive", http.StatusGatewayTimeout)
+					return
+				case <-r.Context().Done():
+					return
+				}
+			case 2:
+				concurrentArmed.Store(false)
+				close(concurrentRelease)
 			}
 		}
 		stack.handler.ServeHTTP(w, r)
@@ -201,7 +284,7 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	cmd := exec.CommandContext(ctx, browser, "--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run", "--no-default-browser-check", "--virtual-time-budget=30000", "--window-size="+size, "--user-data-dir="+profile, "--dump-dom", origin)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("Chromium: %v (timeout=%v, marker=%q, output end=%q)", err, ctx.Err(), browserMarker(output), string(output[max(0, len(output)-1500):]))
+		t.Fatalf("Chromium: %v (timeout=%v, delayed status=%d relogin=%t delivered=%t, marker=%q, output end=%q)", err, ctx.Err(), delayedStatus.Load(), delayedRelogin.Load(), delayedDelivered.Load(), browserMarker(output), string(output[max(0, len(output)-1500):]))
 	}
 	if !strings.Contains(string(output), `data-real-browser-e2e="passed"`) {
 		t.Fatalf("real browser E2E marker: %q", browserMarker(output))
@@ -214,7 +297,13 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m3_groups WHERE name = 'real-e2e-uncertain'`).Scan(&uncertainGroups); err != nil || uncertainGroups != 1 || uncertainPosts.Load() != 1 || uncertainArmed.Load() {
 		t.Fatalf("uncertain group creation: groups=%d posts=%d armed=%t err=%v", uncertainGroups, uncertainPosts.Load(), uncertainArmed.Load(), err)
 	}
-	var folderCount, childCount, taggedCount, restoredCount, revokedCount, downloads, maxDownloads, reserved, attempts int
+	if delayedStatus.Load() != http.StatusOK || delayedArmed.Load() || !delayedRelogin.Load() || !delayedDelivered.Load() {
+		t.Fatalf("delayed old administrator response: status=%d armed=%t relogin=%t delivered=%t", delayedStatus.Load(), delayedArmed.Load(), delayedRelogin.Load(), delayedDelivered.Load())
+	}
+	if concurrentArmed.Load() || concurrentRequests.Load() != 2 {
+		t.Fatalf("concurrent folder Share barrier: armed=%t requests=%d", concurrentArmed.Load(), concurrentRequests.Load())
+	}
+	var folderCount, childCount, taggedCount, restoredCount, revokedCount, downloads, maxDownloads, reserved, attempts, expiredCount int
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_folders WHERE name = 'real-e2e-folder' AND status = 'active'`).Scan(&folderCount); err != nil || folderCount != 1 {
 		t.Fatalf("persisted folder: count=%d err=%v", folderCount, err)
 	}
@@ -227,8 +316,12 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources WHERE name = 'real-e2e-note.txt' AND state = 'active' AND recycled_at IS NULL`).Scan(&restoredCount); err != nil || restoredCount != 1 {
 		t.Fatalf("restored resource: count=%d err=%v", restoredCount, err)
 	}
-	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.consumed_downloads), 0), COALESCE(MAX(p.max_downloads), 0), COALESCE(MAX(p.reserved_downloads), 0), (SELECT COUNT(*) FROM m6_transfer_attempts a JOIN m6_shares s2 ON s2.id = a.share_id JOIN m4_folders f2 ON f2.id = s2.folder_id WHERE f2.name = 'real-e2e-folder') FROM m6_shares s JOIN m6_share_download_policies p ON p.share_id = s.id JOIN m4_folders folder ON folder.id = s.folder_id WHERE folder.name = 'real-e2e-folder' AND s.revoked_at IS NOT NULL`).Scan(&revokedCount, &downloads, &maxDownloads, &reserved, &attempts); err != nil || revokedCount != 1 || downloads != 1 || maxDownloads != 1 || reserved != 0 || attempts != 1 {
+	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.consumed_downloads), 0), COALESCE(MAX(p.max_downloads), 0), COALESCE(MAX(p.reserved_downloads), 0), (SELECT COUNT(*) FROM m6_transfer_attempts a JOIN m6_shares s2 ON s2.id = a.share_id JOIN m4_folders f2 ON f2.id = s2.folder_id WHERE f2.name = 'real-e2e-folder' AND s2.revoked_at IS NOT NULL) FROM m6_shares s JOIN m6_share_download_policies p ON p.share_id = s.id JOIN m4_folders folder ON folder.id = s.folder_id WHERE folder.name = 'real-e2e-folder' AND s.revoked_at IS NOT NULL`).Scan(&revokedCount, &downloads, &maxDownloads, &reserved, &attempts); err != nil || revokedCount != 1 || downloads != 1 || maxDownloads != 1 || reserved != 0 || attempts != 1 {
 		t.Fatalf("revoked folder Share: count=%d downloads=%d max=%d reserved=%d attempts=%d err=%v", revokedCount, downloads, maxDownloads, reserved, attempts, err)
+	}
+	var expiredConsumed, expiredReserved, expiredAttempts int
+	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.consumed_downloads), 0), COALESCE(MAX(p.reserved_downloads), 0), (SELECT COUNT(*) FROM m6_transfer_attempts a JOIN m6_shares s2 ON s2.id = a.share_id WHERE s2.folder_id = f.id AND s2.revoked_at IS NULL) FROM m6_shares s JOIN m4_folders f ON f.id = s.folder_id JOIN m6_share_download_policies p ON p.share_id = s.id WHERE f.name = 'real-e2e-folder' AND s.revoked_at IS NULL AND s.expires_at <= ? AND p.max_downloads = 1`, time.Now().UnixMicro()).Scan(&expiredCount, &expiredConsumed, &expiredReserved, &expiredAttempts); err != nil || expiredCount != 1 || expiredConsumed != 1 || expiredReserved != 0 || expiredAttempts != 1 {
+		t.Fatalf("expired folder Share: count=%d consumed=%d reserved=%d attempts=%d err=%v", expiredCount, expiredConsumed, expiredReserved, expiredAttempts, err)
 	}
 	if _, err := stack.manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("real browser audit chain: %v", err)
@@ -266,6 +359,9 @@ const shareBrowserDriver = `(async () => {
     if (document.cookie || document.getElementById('app-view')?.hidden !== true) throw Error('anonymous browser leaked a session');
     await wait(() => document.querySelector('.share-page .share-file strong')?.textContent === 'real-e2e-note.txt');
     if (document.querySelector('#share-title')?.textContent !== 'real-e2e-folder' || document.querySelector('.share-page [aria-label="分享内容"]') === null) throw Error('folder Share page did not render');
+    const download = document.querySelector('.share-page .share-file a[href*="/download"]');
+    if (!download?.getAttribute('aria-label')?.includes('real-e2e-note.txt') || download.tabIndex < 0) throw Error('anonymous download link has no keyboard name');
+    download.focus(); if (document.activeElement !== download) throw Error('anonymous download link cannot receive focus');
     stage = 'child';
     const child = [...document.querySelectorAll('.share-page .share-folder')].find(x => x.querySelector('strong')?.textContent === 'real-e2e-child');
     if (!child) throw Error('child folder missing');
@@ -281,6 +377,11 @@ const shareBrowserDriver = `(async () => {
 
 const realBrowserDriver = `(async () => {
   const wait = async (check) => { for (let i = 0; i < 400; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 50)); } throw Error("browser timeout"); };
+  const waitDOM = (check) => new Promise(resolve => {
+    if (check()) { resolve(); return; }
+    const observer = new MutationObserver(() => { if (check()) { observer.disconnect(); resolve(); } });
+    observer.observe(document.documentElement, { attributes: true, childList: true, characterData: true, subtree: true });
+  });
   const fill = (id, value) => { const field = document.getElementById(id); field.value = value; field.dispatchEvent(new Event("input", { bubbles: true })); };
   const fillAdmin = (field, value) => { field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); };
   let stage = "setup";
@@ -296,6 +397,7 @@ const realBrowserDriver = `(async () => {
     stage = "workspace";
     await wait(() => document.getElementById("app-view")?.hidden === false && document.querySelector(".admin-panel"));
     if (document.getElementById("password").value || document.getElementById("setup-token").value) throw Error("credentials retained");
+    if (document.querySelector('.admin-panel').getAttribute('aria-labelledby') !== 'admin-title' || !document.getElementById('admin-title')) throw Error('administrator region has no accessible heading');
     const resources = document.querySelector(".admin-resources");
     await wait(() => resources && !resources.textContent.includes("正在读取"));
     stage = "publish image";
@@ -407,6 +509,9 @@ const realBrowserDriver = `(async () => {
     library.querySelector('.library-current > button').click();
     const dialog = document.querySelector('.share-manager-dialog');
     await wait(() => dialog.open && !dialog.querySelector('.share-manager-form button').disabled);
+    if (dialog.getAttribute('aria-labelledby') !== 'share-manager-title' || !dialog.querySelector('#share-manager-title') || !dialog.querySelector('[name="share-expiry"]')?.closest('label') || !dialog.querySelector('[name="share-max-downloads"]')?.closest('label')) throw Error('Share dialog has missing accessible names');
+    const closeShare = dialog.querySelector('.share-manager-header .icon-button');
+    closeShare.focus(); if (document.activeElement !== closeShare) throw Error('Share dialog close cannot receive keyboard focus');
     const maxDownloads = dialog.querySelector('[name="share-max-downloads"]');
     fillAdmin(maxDownloads, '1');
     dialog.querySelector('.share-manager-form').requestSubmit();
@@ -438,6 +543,32 @@ const realBrowserDriver = `(async () => {
     await wait(() => dialog.querySelector('.share-manager-list li.current .share-manager-state')?.dataset.state === 'revoked');
     if ((await fetch(detail, { credentials: 'omit', cache: 'no-store' })).status !== 404) throw Error('revoked folder Share page remains available');
     if ((await fetch(detail + '/metadata', { credentials: 'omit', cache: 'no-store' })).status !== 404) throw Error('revoked folder Share remains available');
+    stage = 'expired folder share';
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    const expiryInput = dialog.querySelector('[name="share-expiry"]');
+    const expiry = new Date(Date.now() + 5000);
+    expiryInput.value = new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    expiryInput.dispatchEvent(new Event('input', { bubbles: true }));
+    fillAdmin(maxDownloads, '1');
+    dialog.querySelector('.share-manager-form').requestSubmit();
+    await wait(() => { const url = dialog.querySelector('.share-manager-capability output')?.textContent; return url?.startsWith(location.origin + '/s/gfs_v2_') && url !== detail; });
+    const expiredDetail = dialog.querySelector('.share-manager-capability output').textContent;
+    if (expiredDetail === detail) throw Error('expired Share reused revoked token');
+    const freshMeta = await fetch(expiredDetail + '/metadata', { credentials: 'omit', cache: 'no-store' });
+    if (freshMeta.status !== 200) throw Error('short-lived Share did not become active: ' + freshMeta.status);
+    const freshEntries = await fetch(expiredDetail + '/entries?limit=50', { credentials: 'omit', cache: 'no-store' });
+    const freshEntry = freshEntries.status === 200 && (await freshEntries.json()).files.find(x => x.name === 'real-e2e-note.txt');
+    if (!freshEntry) throw Error('short-lived Share entry missing');
+    stage = 'concurrent folder share downloads';
+    if ((await fetch('/assets/real-browser-driver.js?arm-concurrent=1')).status !== 204) throw Error('could not arm concurrent downloads');
+    const competing = await Promise.all([0, 1].map(() => fetch(new URL(freshEntry.download_url, location.origin).href, { credentials: 'omit', cache: 'no-store' }).then(async response => ({ status: response.status, body: await response.text() }))));
+    if (competing.filter(x => x.status === 200 && x.body === 'real browser folder share').length !== 1 || competing.filter(x => x.status === 404).length !== 1) throw Error('concurrent Share limit: ' + competing.map(x => x.status).join(','));
+    stage = 'expired folder share';
+    if ((await fetch('/assets/real-browser-driver.js?wait-share-expiry=1')).status !== 204) throw Error('server did not reach Share expiry');
+    for (const [route, path] of [['page', expiredDetail], ['metadata', expiredDetail + '/metadata'], ['entries', expiredDetail + '/entries?limit=50'], ['download', new URL(freshEntry.download_url, location.origin).href]]) {
+      const response = await fetch(path, { credentials: 'omit', cache: 'no-store' });
+      if (response.status !== 404) throw Error('expired Share ' + route + ' still available: ' + response.status);
+    }
     dialog.querySelector('.share-manager-header .icon-button').click();
     stage = "recycle and restore";
     const currentNote = [...library.querySelectorAll('#resource-list > li')].find(x => x.querySelector('.resource-identity strong')?.textContent === 'real-e2e-note.txt');
@@ -450,15 +581,22 @@ const realBrowserDriver = `(async () => {
     await wait(() => ![...recycle.querySelectorAll('.recycle-list .recycle-name strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     await wait(() => [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     stage = "logout";
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    if ((await fetch('/assets/real-browser-driver.js?arm-delayed=1')).status !== 204) throw Error('could not arm delayed response');
+    const oldRead = window.gfsAdminAPI.listGroups(null).then(() => 'accepted', () => 'rejected');
     const logout = document.getElementById("logout-button");
     logout.focus(); if (document.activeElement !== logout) throw Error("logout keyboard focus unavailable");
     logout.click();
-    await wait(() => document.getElementById("login-view")?.hidden === false && document.getElementById("app-view")?.hidden === true);
+    await waitDOM(() => document.getElementById("login-view")?.hidden === false && document.getElementById("app-view")?.hidden === true);
     const session = await fetch("/auth/session"); if (session.status !== 401) throw Error("logged-out session still valid");
     stage = 'ordinary user session';
     fill('username', 'real-e2e-user'); fill('password', 'real-e2e-password'); document.getElementById('login-form').requestSubmit();
-    await wait(() => document.getElementById('app-view')?.hidden === false && document.getElementById('account-name')?.textContent === 'real-e2e-user');
+    await waitDOM(() => document.getElementById('app-view')?.hidden === false && document.getElementById('account-name')?.textContent === 'real-e2e-user');
     if (document.querySelector('.admin-panel')) throw Error('administrator controls leaked into ordinary session');
+    stage = 'delayed old administrator response';
+    if ((await fetch('/assets/real-browser-driver.js?release-delayed=1')).status !== 204) throw Error('old response release failed');
+    if (await oldRead !== 'rejected') throw Error('old administrator response was accepted in ordinary session');
+    if (document.querySelector('.admin-panel') || document.getElementById('account-name')?.textContent !== 'real-e2e-user' || document.getElementById('app-view')?.hidden) throw Error('old administrator response rewrote ordinary session');
     await fetch('/assets/real-browser-driver.js?advance=1');
     const forbidden = await fetch('/api/v1/groups?limit=20');
     if (forbidden.status !== 403) throw Error('ordinary session accessed administrator groups: ' + forbidden.status);
