@@ -47,7 +47,7 @@ const helpText = `Usage:
   gfp install [--config ABS] [--admin-username USER --admin-password-file ABS]
 
 Offline operator commands:
-  gfp operator restore-rebind [--config ABS]
+  gfp operator restore-rebind USER [--password-file ABS] [--config ABS]
   gfp operator legacy-seal USER [--password-file ABS] [--config ABS]
   gfp operator resource-authority-inspect [--config ABS]
 	gfp operator resource-authority-transition DIGEST [--config ABS]
@@ -157,6 +157,7 @@ func parseOperatorCommand(args []string) (command, error) {
 	switch args[0] {
 	case "restore-rebind":
 		kind = commandRestoreRebind
+		operandCount = 1
 	case "legacy-seal":
 		kind = commandLegacySeal
 		operandCount = 1
@@ -195,7 +196,7 @@ func parseOperatorCommand(args []string) (command, error) {
 		}
 		remaining = remaining[1:]
 	}
-	if kind == commandLegacySeal && len(remaining) >= 2 && remaining[0] == "--password-file" {
+	if (kind == commandLegacySeal || kind == commandRestoreRebind) && len(remaining) >= 2 && remaining[0] == "--password-file" {
 		if !canonicalAbsolutePath(remaining[1]) {
 			return command{}, invalidConfig("command")
 		}

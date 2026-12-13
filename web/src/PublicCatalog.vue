@@ -33,12 +33,14 @@ const text = computed(() => locale.value === "en" ? {
   eyebrow: "Public exchange", title: "Published resources", intro: "Browse files deliberately published for anonymous access.",
   search: "Search name, title, description, tags or publisher", tag: "Filter by tag", filterPublisher: "Exact publisher name", allTypes: "All types", file: "Files", image: "Images", text: "Text", type: "Resource type", reset: "Reset filters", invalid: "Check the filter text and length.", submit: "Search", more: "Load more", latest: "Latest", views: "Most viewed", downloads: "Most downloaded",
   loading: "Loading public resources...", error: "Public resources are unavailable.", empty: "No matching publications.",
+  detailTitle: "Resource details", detailError: "This resource is unavailable.", retry: "Retry", size: "Size", viewCount: "Views", downloadCount: "Downloads",
   publisher: "Published by", download: "Download", back: "Back to public resources", viewsLabel: "views", downloadsLabel: "downloads"
 } : {
    view: "视图", list: "列表", card: "卡片", gallery: "图片画廊", previewFailed: "图片预览不可用。", galleryHint: "画廊使用图片筛选；原图请求计入下载和流量。", copied: "已复制", copyFailed: "复制失败", url: "原图 URL", detailUrl: "复制详情链接", rawUrl: "复制原图链接", qr: "详情链接二维码", filename: "文件名", tags: "标签", markdown: "Markdown", html: "HTML", bbcode: "BBCode",
   eyebrow: "公开交换", title: "公开资源", intro: "浏览用户明确发布、允许匿名访问的文件。",
   search: "搜索文件名、标题、描述、标签或发布者", tag: "按标签筛选", filterPublisher: "精确发布者名称", allTypes: "全部类型", file: "普通文件", image: "图片", text: "文本", type: "资源类型", reset: "重置筛选", invalid: "请检查筛选文本及长度。", submit: "搜索", more: "加载更多", latest: "最新发布", views: "最多浏览", downloads: "最多下载",
   loading: "正在加载公开资源...", error: "暂时无法读取公开资源。", empty: "没有匹配的公开资源。",
+  detailTitle: "资源详情", detailError: "暂时无法读取此资源。", retry: "重试", size: "大小", viewCount: "浏览量", downloadCount: "下载量",
   publisher: "发布者", download: "下载", back: "返回公开资源", viewsLabel: "次浏览", downloadsLabel: "次下载"
 });
 
@@ -67,17 +69,21 @@ async function copyPath(kind: "detailUrl" | "rawUrl") {
   detailCopyState.value = await copyText(new URL(kind === "detailUrl" ? detail.value.detail_path : detail.value.raw_path, location.origin).toString()) ? kind : "failed";
 }
 
-async function load(reset = true) {
+async function load(reset = true, nextView = view.value) {
   if (loading.value || !reset && !nextCursor.value) return;
   let values = { ...applied };
   if (reset && !detailID) {
     values = { limit: "24", sort: sort.value };
-    for (const [key, value] of Object.entries({ q: query.value, tag: tag.value, type: view.value === "gallery" ? "image" : type.value, publisher: publisher.value })) if (value.trim()) values[key] = value.trim();
+    for (const [key, value] of Object.entries({ q: query.value, tag: tag.value, type: nextView === "gallery" ? "image" : type.value, publisher: publisher.value })) if (value.trim()) values[key] = value.trim();
   }
   if (!reset && nextCursor.value) values.cursor = nextCursor.value;
   let encoded = "";
   try { encoded = publicationQuery(values); } catch { invalid.value = true; return; }
-  if (reset) { applied = values; items.value = []; nextCursor.value = null; }
+  if (reset) {
+    view.value = nextView;
+    if (nextView === "gallery") type.value = "image";
+    applied = values; items.value = []; nextCursor.value = null;
+  }
   const epoch = ++requestEpoch;
   loading.value = true;
   failed.value = false; invalid.value = false;
@@ -107,9 +113,9 @@ async function load(reset = true) {
 
 function setView(next: typeof view.value) {
   if (loading.value) return;
+  if (next === "gallery" && (applied.type !== "image" || failed.value && !items.value.length)) return void load(true, next);
   view.value = next;
   if (next === "gallery") type.value = "image";
-  if (next === "gallery" && applied.type !== "image") { type.value = "image"; void load(); }
 }
 
 function resetFilters() { query.value = ""; tag.value = ""; type.value = ""; publisher.value = ""; sort.value = "latest"; if (view.value === "gallery") view.value = "card"; void load(); }
@@ -133,13 +139,21 @@ onBeforeUnmount(() => {
       <a class="public-wordmark" href="/" aria-label="GFS">GFS</a>
       <div>
         <p class="sequence">{{ text.eyebrow }}</p>
-        <h1>{{ detail?.title || text.title }}</h1>
-        <p>{{ detail?.description || text.intro }}</p>
-        <a v-if="!detail" class="public-login-link" href="#login-view">{{ locale === "en" ? "Manage files" : "管理文件" }}</a>
+        <h1>{{ detailID ? detail?.title || detail?.name || text.detailTitle : text.title }}</h1>
+        <p v-if="!detailID || detail?.description">{{ detailID ? detail?.description : text.intro }}</p>
+        <a v-if="!detailID" class="public-login-link" href="#login-view">{{ locale === "en" ? "Manage files" : "管理文件" }}</a>
       </div>
     </header>
 
-    <article v-if="detail" class="public-detail">
+    <section v-if="detailID && !detail">
+      <a class="public-back" href="/">{{ text.back }}</a>
+      <p v-if="loading" role="status">{{ text.loading }}</p>
+      <template v-else-if="failed">
+        <p class="status-line error" role="alert">{{ text.detailError }}</p>
+        <button type="button" class="button button-secondary" @click="load()">{{ text.retry }}</button>
+      </template>
+    </section>
+    <article v-else-if="detail" class="public-detail">
       <a class="public-back" href="/">{{ text.back }}</a>
       <div class="public-detail-main">
         <p>{{ text.publisher }} <strong>{{ detail.publisher }}</strong> · {{ date(detail.published_at) }}</p>
@@ -148,14 +162,15 @@ onBeforeUnmount(() => {
         <div class="public-tags"><span v-for="tag in detail.tags" :key="tag">{{ tag }}</span></div>
       </div>
       <dl class="public-facts">
-        <div><dt>Size</dt><dd>{{ formatBytes(detail.size_bytes, locale) }}</dd></div>
-        <div><dt>Views</dt><dd>{{ detail.view_count }} {{ text.viewsLabel }}</dd></div>
-        <div><dt>Downloads</dt><dd>{{ detail.download_count }} {{ text.downloadsLabel }}</dd></div>
+        <div><dt>{{ text.size }}</dt><dd>{{ formatBytes(detail.size_bytes, locale) }}</dd></div>
+        <div><dt>{{ text.viewCount }}</dt><dd>{{ detail.view_count }} {{ text.viewsLabel }}</dd></div>
+        <div><dt>{{ text.downloadCount }}</dt><dd>{{ detail.download_count }} {{ text.downloadsLabel }}</dd></div>
       </dl>
       <a class="button button-primary public-download" :href="detail.raw_path">{{ text.download }}</a>
-      <div class="public-link-tools"><button v-for="kind in ['detailUrl', 'rawUrl'] as const" :key="kind" class="button button-quiet" type="button" @click="copyPath(kind)">{{ detailCopyState === kind ? text.copied : detailCopyState === 'failed' ? text.copyFailed : text[kind] }}</button></div>
+      <div class="public-link-tools"><button v-for="kind in ['detailUrl', 'rawUrl'] as const" :key="kind" class="button button-quiet" type="button" @click="copyPath(kind)">{{ text[kind] }}<span v-if="detailCopyState === kind"> · {{ text.copied }}</span></button></div>
       <QRCode :url="detailURL" :label="text.qr" />
-      <div v-if="detail.type === 'image'" class="public-link-tools" :aria-label="text.url"><button v-for="kind in ['markdown', 'html', 'bbcode'] as const" :key="kind" class="button button-quiet" type="button" @click="copyDetail(kind)">{{ detailCopyState === kind ? text.copied : detailCopyState === 'failed' ? text.copyFailed : text[kind] }}</button></div>
+      <div v-if="detail.type === 'image'" class="public-link-tools" :aria-label="text.url"><button v-for="kind in ['markdown', 'html', 'bbcode'] as const" :key="kind" class="button button-quiet" type="button" @click="copyDetail(kind)">{{ text[kind] }}<span v-if="detailCopyState === kind"> · {{ text.copied }}</span></button></div>
+      <span v-if="detailCopyState === 'failed'" role="alert">{{ text.copyFailed }}</span>
     </article>
 
     <template v-else>

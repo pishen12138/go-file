@@ -567,7 +567,7 @@ func TestRestoreFinalizationRevokesShareV2AndPublicationAuthority(t *testing.T) 
 		t.Fatalf("LookupRestoreArtifact() = %+v, %v, found=%v", record, err, found)
 	}
 	prepareAndCommitRestoreArtifact(t, store, record, record.PriorIdentity)
-	if err := maintenance.FinalizeRestore(ctx); err != nil {
+	if err := maintenance.FinalizeRestore(ctx, "admin", []byte("new recovery password for restore")); err != nil {
 		t.Fatalf("FinalizeRestore() error = %v", err)
 	}
 	if err := maintenance.VerifyRestoreComplete(ctx); err != nil {

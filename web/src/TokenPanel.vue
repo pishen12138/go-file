@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { copyText } from "./linkTools";
 import { parseTokenCreation, parseTokenPage, parseTokenRevocation, tokenScopes, type APIToken, type TokenScope } from "./tokens";
 
 const locale = ref(document.documentElement.lang === "en" ? "en" : "zh-CN");
@@ -15,7 +16,7 @@ const expiry = ref("");
 const selectedScopes = ref<TokenScope[]>(["upload:file"]);
 const secret = ref("");
 const secretTokenID = ref<number | null>(null);
-const copied = ref(false);
+const copied = ref<boolean | null>(null);
 const confirmingID = ref<number | null>(null);
 const errorKind = ref<"general" | "scope" | "expiry" | "permission" | null>(null);
 const secretPanel = ref<HTMLElement | null>(null);
@@ -53,7 +54,7 @@ function resetForm() {
 function clearSecret() {
   secret.value = "";
   secretTokenID.value = null;
-  copied.value = false;
+  copied.value = null;
 }
 
 function clearAll() {
@@ -164,28 +165,7 @@ async function copySecret() {
   if (!secret.value) return;
   const value = secret.value;
   const tokenID = secretTokenID.value;
-  let success = false;
-  if (navigator.clipboard) {
-    try {
-      await navigator.clipboard.writeText(value);
-      success = true;
-    } catch {
-      success = false;
-    }
-  }
-  if (!success) {
-    const field = document.createElement("textarea");
-    field.value = value;
-    field.className = "token-copy-field";
-    field.setAttribute("readonly", "");
-    document.body.append(field);
-    try {
-      field.select();
-      success = document.execCommand("copy");
-    } finally {
-      field.remove();
-    }
-  }
+  const success = await copyText(value);
   if (secret.value === value && secretTokenID.value === tokenID) copied.value = success;
 }
 
@@ -275,6 +255,7 @@ onBeforeUnmount(() => {
       <div>
         <p id="token-secret-title" class="one-time-label">{{ text.secretTitle }}</p>
         <output>{{ secret }}</output>
+        <p v-if="copied === false" role="alert">{{ locale === 'en' ? 'Copy failed. Select the token and copy manually.' : '复制失败，请选中 Token 手动复制。' }}</p>
       </div>
       <div class="token-actions">
         <button class="button button-secondary" type="button" @click="copySecret">{{ copied ? text.copied : text.copy }}</button>

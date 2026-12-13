@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import {
   parseShareCreation, parseShareEntries, parseShareMetadata, parseSharePage, parseSharePolicy, parseShareRevocation,
   shareEntriesQuery, shareTokenFromPath
@@ -7,6 +7,7 @@ import {
 
 const token = `gfs_v2_${"A".repeat(43)}`;
 const origin = "https://files.example";
+beforeEach((t) => t.mock.method(Date, "now", () => Date.parse("2026-09-28T00:00:00Z")));
 const resource = {
   target_type: "resource", target_id: 7, name: "photo.png", sharer_display_name: "Alice",
   created_at: "2026-09-22T00:00:00Z", expires_at: "2026-09-23T00:00:00Z", page_views: 2,
@@ -60,6 +61,16 @@ test("parses exact owner pages and binds keyset pagination", () => {
   assert.throws(() => parseSharePage({ shares: [older, managed], has_more: true, next_before_id: 12 }), /invalid share management/);
   assert.throws(() => parseSharePage({ shares: [managed], has_more: true, next_before_id: 11 }), /invalid share management/);
   assert.throws(() => parseSharePage({ shares: [{ ...managed, expires_at: "2026-02-30T00:00:00Z" }], has_more: false, next_before_id: null }), /invalid share management/);
+});
+
+test("binds active and expired Share status to the clock", (t) => {
+  const page = (share) => ({ shares: [share], has_more: false, next_before_id: null });
+  assert.equal(parseSharePage(page(managed)).shares[0].status, "active");
+  const expired = { ...managed, status: "expired", remaining_downloads: 0 };
+  assert.throws(() => parseSharePage(page(expired)), /invalid share management/);
+  t.mock.method(Date, "now", () => Date.parse(managed.expires_at));
+  assert.throws(() => parseSharePage(page(managed)), /invalid share management/);
+  assert.equal(parseSharePage(page(expired)).shares[0].status, "expired");
 });
 
 test("binds one-time creation URLs and revoke IDs", () => {

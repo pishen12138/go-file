@@ -1,0 +1,25 @@
+version: 1
+transport:
+  mode: direct-https
+  listen_address: "0.0.0.0:3443"
+  tls_cert_file: "/etc/go-file-platform/tls.crt"
+  tls_key_file: "/etc/go-file-platform/secrets/tls.key"
+  http_access: disabled
+database:
+  dialect: mysql
+  mysql_dsn_file: "/etc/go-file-platform/mysql.dsn"
+  mysql_ca_file: "/etc/go-file-platform/mysql/ca.pem"
+storage:
+  intake_root: "/var/lib/go-file-platform/intake"
+  max_upload_bytes: 1073741824
+security:
+  host_policy: allowlist
+  allowed_hosts:
+    - "files.example.invalid:3443"
+  session_hmac_key_file: "/etc/go-file-platform/secrets/session.key"
+  token_hmac_key_file: "/etc/go-file-platform/secrets/token.key"
+  audit_hmac_key_file: "/etc/go-file-platform/secrets/audit.key"
+  csrf_hmac_key_file: "/etc/go-file-platform/secrets/csrf.key"
+  share_hmac_key_file: "/etc/go-file-platform/secrets/share.key"
+  session_idle_timeout_seconds: 1800
+  session_absolute_timeout_seconds: 86400

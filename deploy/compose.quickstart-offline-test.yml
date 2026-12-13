@@ -1,0 +1,5 @@
+services:
+  quickstart-init:
+    pull_policy: never
+  app:
+    pull_policy: never

@@ -1,14 +1,15 @@
-# Go 1.26.7 License and Patent Grant
+# Go 1.26.12 License and Patent Grant
 
 The Go standard library is compiled into application binaries. The following
-texts are from the pinned Go 1.26.7 toolchain.
+texts are from the pinned Go 1.26.12 toolchain.
 
 ## License
 
 Copyright 2009 The Go Authors.
 
 Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
+modification, are permitted provided that the following conditions are
+met:
 
    * Redistributions of source code must retain the above copyright
 notice, this list of conditions and the following disclaimer.
@@ -44,9 +45,9 @@ transfer and otherwise run, modify and propagate the contents of this
 implementation of Go, where such license applies only to those patent
 claims, both currently owned or controlled by Google and acquired in
 the future, licensable by Google that are necessarily infringed by this
-implementation of Go. This grant does not include claims that would be
+implementation of Go.  This grant does not include claims that would be
 infringed only as a consequence of further modification of this
-implementation. If you or your agent or exclusive licensee institute or
+implementation.  If you or your agent or exclusive licensee institute or
 order or agree to the institution of patent litigation against any
 entity (including a cross-claim or counterclaim in a lawsuit) alleging
 that this implementation of Go or any code incorporated within this

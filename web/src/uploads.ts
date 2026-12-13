@@ -98,6 +98,6 @@ export function uploadError(error: unknown): { status: number; code: string; res
   return {
     status: value && Number.isInteger(value.status) ? Number(value.status) : 0,
     code: value && typeof value.code === "string" ? value.code : "",
-    resourceID: positive(resourceID) ? resourceID : null
+    resourceID: value?.status === 500 && value.code === "commit_unknown" && positive(resourceID) ? resourceID : null
   };
 }

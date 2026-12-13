@@ -82,6 +82,8 @@ test("formats image links with an escaped filename", () => {
   assert.equal(links.url, "https://files.example/u/A/image.png");
   assert.equal(links.html, `<img src="https://files.example/u/A/image.png" alt="a&quot;&lt;&amp;].png">`);
   assert.equal(links.bbcode, "[img]https://files.example/u/A/image.png[/img]");
+  const url = "https://files.example/u/A/%5Bdraft.png";
+  assert.equal(imageLinkSet(url, "[draft.png").markdown, `![\\[draft.png](${url})`);
 });
 
 test("batch keeps partial success, binds targets and stops on uncertain results without retry", async () => {

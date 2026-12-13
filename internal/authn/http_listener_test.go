@@ -524,7 +524,7 @@ func TestRestoreForcesEnabledHTTPListenerDisabled(t *testing.T) {
 	if err := maintenance.BeginRestore(context.Background()); err != nil {
 		t.Fatalf("BeginRestore() error = %v", err)
 	}
-	if err := maintenance.FinalizeRestore(context.Background()); err != nil {
+	if err := maintenance.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); err != nil {
 		t.Fatalf("FinalizeRestore() error = %v", err)
 	}
 	state, err := environment.manager.EnsureHTTPListenerControl(context.Background())

@@ -863,6 +863,20 @@ func restoreArtifactSelect(dialect migrate.Dialect) string {
 	return columns
 }
 
+func restoreArtifactSelectAll(dialect migrate.Dialect) string {
+	columns := restoreArtifactSelect(dialect)
+	columns = strings.Replace(columns, "r.owner_id, r.status", "COALESCE(r.owner_id, parent.owner_user_id), CASE WHEN r.id IS NULL THEN 'derivative' ELSE r.status END", 1)
+	return columns
+}
+
+const restoreArtifactFromAll = ` FROM m1_upload_intakes i
+	LEFT JOIN m2_resources r ON r.id = i.id
+	LEFT JOIN m4_blobs b ON b.id = i.id
+	LEFT JOIN resource_derivatives d ON d.blob_id = b.id
+	LEFT JOIN m4_resources parent ON parent.id = d.resource_id`
+
+const restoreArtifactLive = ` AND (b.id IS NULL OR b.state = 'accounted')`
+
 func verifyRestoreProjection(ctx context.Context, query rowQueryer) error {
 	var missing, unexplained, duplicateIdentities int64
 	derivativeActive, err := derivativeSchemaActiveTx(ctx, query)
@@ -908,15 +922,25 @@ func (store *intakeStore) ListRestoreArtifacts(ctx context.Context, afterStorage
 	if err := store.manager.verifyShareProjectionTx(ctx, tx); err != nil {
 		return nil, err
 	}
+	derivatives, err := derivativeSchemaActiveTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	columns, from := restoreArtifactSelect(store.manager.dialect), ` FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id`
+	if derivatives {
+		columns, from = restoreArtifactSelectAll(store.manager.dialect), restoreArtifactFromAll
+	}
 	arguments := make([]interface{}, 0, 2)
 	where := `i.status = 'staged' AND i.artifact_expected = '1'`
+	if derivatives {
+		where += restoreArtifactLive
+	}
 	if afterStorageKey != "" {
 		where += ` AND i.storage_key > ?`
 		arguments = append(arguments, afterStorageKey)
 	}
 	arguments = append(arguments, intake.RecoveryBatchSize)
-	rows, err := tx.QueryContext(ctx, `SELECT `+restoreArtifactSelect(store.manager.dialect)+`
-		FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id WHERE `+where+` ORDER BY i.storage_key LIMIT ?`, arguments...)
+	rows, err := tx.QueryContext(ctx, `SELECT `+columns+from+` WHERE `+where+` ORDER BY i.storage_key LIMIT ?`, arguments...)
 	if err != nil {
 		return nil, ErrInternal
 	}
@@ -937,10 +961,7 @@ func (store *intakeStore) ListRestoreArtifacts(ctx context.Context, afterStorage
 		return nil, ErrInternal
 	}
 	for _, record := range records {
-		if err := store.manager.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
-			return nil, err
-		}
-		if err := store.manager.verifyResourceArtifactAuthorityTx(ctx, tx, record); err != nil {
+		if err := store.manager.verifyRestoreArtifactAuthorityTx(ctx, tx, record); err != nil {
 			return nil, err
 		}
 	}
@@ -965,8 +986,19 @@ func (store *intakeStore) LookupRestoreArtifact(ctx context.Context, storageKey 
 	if err := store.manager.verifyShareProjectionTx(ctx, tx); err != nil {
 		return intake.RestoreArtifactRecord{}, false, err
 	}
-	row := tx.QueryRowContext(ctx, `SELECT `+restoreArtifactSelect(store.manager.dialect)+`
-		FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id WHERE i.storage_key = ? AND i.status = 'staged' AND i.artifact_expected = '1'`, storageKey)
+	derivatives, err := derivativeSchemaActiveTx(ctx, tx)
+	if err != nil {
+		return intake.RestoreArtifactRecord{}, false, err
+	}
+	columns, from := restoreArtifactSelect(store.manager.dialect), ` FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id`
+	if derivatives {
+		columns, from = restoreArtifactSelectAll(store.manager.dialect), restoreArtifactFromAll
+	}
+	where := `i.storage_key = ? AND i.status = 'staged' AND i.artifact_expected = '1'`
+	if derivatives {
+		where += restoreArtifactLive
+	}
+	row := tx.QueryRowContext(ctx, `SELECT `+columns+from+` WHERE `+where, storageKey)
 	record, err := scanRestoreArtifact(row)
 	if err == sql.ErrNoRows {
 		return intake.RestoreArtifactRecord{}, false, nil
@@ -974,10 +1006,7 @@ func (store *intakeStore) LookupRestoreArtifact(ctx context.Context, storageKey 
 	if err != nil {
 		return intake.RestoreArtifactRecord{}, false, err
 	}
-	if err := store.manager.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
-		return intake.RestoreArtifactRecord{}, false, err
-	}
-	if err := store.manager.verifyResourceArtifactAuthorityTx(ctx, tx, record); err != nil {
+	if err := store.manager.verifyRestoreArtifactAuthorityTx(ctx, tx, record); err != nil {
 		return intake.RestoreArtifactRecord{}, false, err
 	}
 	return record, true, nil
@@ -1005,6 +1034,7 @@ func scanRestoreArtifact(scanner restoreArtifactScanner) (intake.RestoreArtifact
 	if identity.Valid {
 		record.PriorIdentity = identity.String
 	}
+	record.Derivative = resourceStatus == "derivative"
 	record.Size = expectedSize
 	record.SHA256 = hex.EncodeToString(checksum)
 	var reserveObject map[string]interface{}
@@ -1029,6 +1059,14 @@ func scanRestoreArtifact(scanner restoreArtifactScanner) (intake.RestoreArtifact
 	legacyAdoption := resourceAction.Valid && resourceAction.String == "resource.adopt"
 	reserveValid := reserveAudits == 1 && reserveActor.Valid && reserveActor.Int64 == record.OwnerID && reserveDecoded && reserveFieldsOK && reserveOwner == record.OwnerID && reserveSize == record.Size
 	quotaValid := activeQuotas == 0 && releasedQuotas == 1
+	resourceValidForArtifact := !record.Derivative && resourceOwner == record.OwnerID && (resourceStatus == ResourceStatusActive || resourceStatus == ResourceStatusDeleted) &&
+		(resourceStatus == ResourceStatusActive && deleteAudits == restoreAudits || resourceStatus == ResourceStatusDeleted && deleteAudits == restoreAudits+1) &&
+		resourceAudits == 1 && resourceAction.Valid && auditReasonIn(resourceAction.String, "resource.create", "resource.adopt") &&
+		resourceActor.Valid && resourceActor.Int64 == record.OwnerID && resourceValid && resourceFieldsOK && resourceOwnerOK && resourceOwnerValue == record.OwnerID &&
+		resourceSizeOK && resourceSize == record.Size && resourceSHAOK && resourceSHA == record.SHA256
+	if record.Derivative {
+		resourceValidForArtifact = resourceOwner == record.OwnerID && resourceAudits == 0 && deleteAudits == 0 && restoreAudits == 0
+	}
 	if legacyAdoption {
 		reserveValid = reserveAudits == 0 || reserveValid
 		quotaValid = activeQuotas == 0 && (releasedQuotas == 0 || releasedQuotas == 1)
@@ -1037,22 +1075,75 @@ func scanRestoreArtifact(scanner restoreArtifactScanner) (intake.RestoreArtifact
 		return intake.RestoreArtifactRecord{}, ErrAuditIntegrity
 	}
 	_, artifactKeyErr := validateStorageKey(record.ArtifactID)
-	if record.ResourceID <= 0 || record.OwnerID <= 0 || resourceOwner != record.OwnerID ||
-		(resourceStatus != ResourceStatusActive && resourceStatus != ResourceStatusDeleted) ||
-		(resourceStatus == ResourceStatusActive && deleteAudits != restoreAudits) || (resourceStatus == ResourceStatusDeleted && deleteAudits != restoreAudits+1) ||
+	if record.ResourceID <= 0 || record.OwnerID <= 0 || !resourceValidForArtifact ||
 		artifactKeyErr != nil || record.ArtifactID == record.StorageKey ||
 		identity.Valid && !validArtifactIdentity(identity.String) || expectedSize < 0 || receivedSize != expectedSize || len(checksum) != 32 ||
 		!reserveValid ||
 		commitAudits != 1 || !commitActor.Valid || commitActor.Int64 != record.OwnerID || !commitValid || !auditExactFields(commitObject, "durability", "owner_id", "sha256", "size") ||
 		!commitOwnerOK || commitOwner != record.OwnerID || !commitSizeOK || commitSize != record.Size || !commitSHAOK || commitSHA != record.SHA256 || !durabilityOK ||
 		!auditReasonIn(commitDurability, string(intake.DurabilityFileAndDirectorySynced), string(intake.DurabilityFileSyncedDirectoryUnsupported)) ||
-		failureAudits != 0 || recoveryAudits != 0 || !quotaValid ||
-		resourceAudits != 1 || !resourceAction.Valid || !auditReasonIn(resourceAction.String, "resource.create", "resource.adopt") ||
-		!resourceActor.Valid || resourceActor.Int64 != record.OwnerID || !resourceValid || !resourceFieldsOK || !resourceOwnerOK || resourceOwnerValue != record.OwnerID ||
-		!resourceSizeOK || resourceSize != record.Size || !resourceSHAOK || resourceSHA != record.SHA256 {
+		failureAudits != 0 || recoveryAudits != 0 || !quotaValid {
 		return intake.RestoreArtifactRecord{}, ErrAuditIntegrity
 	}
 	return record, nil
+}
+
+func (m *Manager) verifyRestoreArtifactAuthorityTx(ctx context.Context, tx *sql.Tx, record intake.RestoreArtifactRecord) error {
+	if record.Derivative {
+		return m.verifyDerivativeRestoreAuthorityTx(ctx, tx, record)
+	}
+	if err := m.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
+		return err
+	}
+	return m.verifyResourceArtifactAuthorityTx(ctx, tx, record)
+}
+
+func (m *Manager) verifyDerivativeRestoreAuthorityTx(ctx context.Context, tx *sql.Tx, record intake.RestoreArtifactRecord) error {
+	var count int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_upload_intakes i
+		JOIN m4_blobs b ON b.id = i.id AND b.source_intake_id = i.id
+		JOIN resource_derivatives d ON d.blob_id = b.id
+		JOIN m4_resources r ON r.id = d.resource_id
+		JOIN storage_quota_objects o ON o.target_type = 'derivative' AND o.target_id = d.id
+		JOIN storage_quota_reservations q ON q.purpose = 'derivative' AND q.subject_id = i.id
+		WHERE i.id = ? AND i.user_id = ? AND i.status = 'staged' AND i.artifact_expected = '1'
+		AND b.owner_user_id = i.user_id AND r.owner_user_id = i.user_id AND b.storage_key = i.storage_key
+		AND b.artifact_id = i.artifact_id AND b.artifact_identity = i.artifact_identity
+		AND b.size_bytes = i.received_size AND b.sha256 = i.content_sha256 AND b.state = 'accounted'
+		AND b.declared_mime = 'image/png' AND b.detected_mime = 'image/png'
+		AND o.user_id = i.user_id AND o.charged_bytes = i.received_size AND o.charged_count = 0 AND o.state = 'accounted'
+		AND q.user_id = i.user_id AND q.reserved_bytes = i.received_size AND q.reserved_count = 0 AND q.state = 'committed'`, record.ResourceID, record.OwnerID).Scan(&count); err != nil || count != 1 {
+		return ErrAuditIntegrity
+	}
+	metadata, _, err := m.readIntakeReservationMetadataAudit(ctx, tx, record.StorageKey, record.OwnerID, record.Size)
+	if err != nil || metadata.Derivative == nil {
+		return ErrAuditIntegrity
+	}
+	var resourceID, version, width, height int64
+	var kind string
+	if err := tx.QueryRowContext(ctx, `SELECT resource_id, kind, generator_version, width, height FROM resource_derivatives WHERE blob_id = ?`, record.ResourceID).Scan(&resourceID, &kind, &version, &width, &height); err != nil ||
+		resourceID != metadata.Derivative.ResourceID || kind != metadata.Derivative.Kind || version != metadata.Derivative.GeneratorVersion || width != metadata.Derivative.Width || height != metadata.Derivative.Height {
+		return ErrAuditIntegrity
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE target_type = 'upload' AND target_id = ? AND action IN ('upload.reserved', 'upload.committed') ORDER BY event_id`, record.StorageKey)
+	if err != nil {
+		return ErrInternal
+	}
+	count = 0
+	for rows.Next() {
+		if _, _, _, err := m.verifyAuditEventRow(rows); err != nil {
+			_ = rows.Close()
+			return ErrAuditIntegrity
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil || rows.Close() != nil || count != 2 {
+		return ErrAuditIntegrity
+	}
+	if _, _, err := m.restoreArtifactHistoryTx(ctx, tx, record); err != nil {
+		return err
+	}
+	return nil
 }
 
 // VerifyCommittedResourceProjection authenticates every live Resource/intake
@@ -1324,16 +1415,24 @@ func (m *Manager) verifyResourceArtifactAuthorityModeTx(ctx context.Context, tx 
 	if err != nil || projection.restoreRecord() != record {
 		return ErrAuditIntegrity
 	}
+	restores, initialIdentity, err := m.restoreArtifactHistoryTx(ctx, tx, record)
+	if err != nil {
+		return err
+	}
+	return m.verifyResourceLifecycleReplayTx(ctx, tx, projection, initialIdentity, restores, deleteAuthority)
+}
+
+func (m *Manager) restoreArtifactHistoryTx(ctx context.Context, tx *sql.Tx, record intake.RestoreArtifactRecord) ([]restoredResourceIdentity, string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE target_type = 'upload' AND target_id = ? AND action = 'upload.restore_rebind' ORDER BY event_id`, record.StorageKey)
 	if err != nil {
-		return ErrInternal
+		return nil, "", ErrInternal
 	}
 	restores := make([]restoredResourceIdentity, 0)
 	for rows.Next() {
 		eventID, _, _, event, err := m.verifyStoredAuditEventRow(rows)
 		if err != nil {
 			_ = rows.Close()
-			return ErrAuditIntegrity
+			return nil, "", ErrAuditIntegrity
 		}
 		if event.ActorUserID != nil || event.AuthMethod != AuthMethodSystem || event.Metadata.Source != SourceCLI ||
 			event.Metadata.RequestID != "operator-restore-rebind" || event.Event.TargetType != "upload" ||
@@ -1341,7 +1440,7 @@ func (m *Manager) verifyResourceArtifactAuthorityModeTx(ctx context.Context, tx 
 			!auditExactFields(event.Event.Before, "artifact_identity", "prepare_event_id") ||
 			!auditExactFields(event.Event.After, "artifact_id", "artifact_identity", "marker_restored", "owner_id", "resource_id", "sha256", "size") {
 			_ = rows.Close()
-			return ErrAuditIntegrity
+			return nil, "", ErrAuditIntegrity
 		}
 		priorIdentity, priorOK := auditStringField(event.Event.Before, "artifact_identity")
 		artifactID, artifactOK := auditStringField(event.Event.After, "artifact_id")
@@ -1354,28 +1453,28 @@ func (m *Manager) verifyResourceArtifactAuthorityModeTx(ctx context.Context, tx 
 			!artifactOK || artifactID != record.ArtifactID || !ownerOK || ownerID != record.OwnerID || !resourceOK || resourceID != record.ResourceID ||
 			!sizeOK || size != record.Size || !shaOK || sha256 != record.SHA256 {
 			_ = rows.Close()
-			return ErrAuditIntegrity
+			return nil, "", ErrAuditIntegrity
 		}
 		restores = append(restores, restoredResourceIdentity{eventID: eventID, priorIdentity: priorIdentity, newIdentity: identity})
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return ErrInternal
+		return nil, "", ErrInternal
 	}
 	if err := rows.Close(); err != nil {
-		return ErrInternal
+		return nil, "", ErrInternal
 	}
 	if len(restores) != 0 && restores[len(restores)-1].newIdentity != record.PriorIdentity {
-		return ErrAuditIntegrity
+		return nil, "", ErrAuditIntegrity
 	}
 	initialIdentity := record.PriorIdentity
 	if len(restores) != 0 {
 		initialIdentity = restores[0].priorIdentity
 	}
 	if !validArtifactIdentity(initialIdentity) {
-		return ErrAuditIntegrity
+		return nil, "", ErrAuditIntegrity
 	}
-	return m.verifyResourceLifecycleReplayTx(ctx, tx, projection, initialIdentity, restores, deleteAuthority)
+	return restores, initialIdentity, nil
 }
 
 // verifyResourceLifecycleReplayTx authenticates the resource state machine at
@@ -1409,6 +1508,12 @@ func (m *Manager) verifyResourceLifecycleReplayTx(ctx context.Context, tx *sql.T
 		return ErrAuditIntegrity
 	}
 	lifecycle := events[0]
+	if authorized == nil {
+		authorized, err = m.lifecycleAuthoritiesTx(ctx, tx, events, projection.OwnerID, 0)
+		if err != nil {
+			return err
+		}
+	}
 	for _, restore := range restores {
 		if restore.eventID <= lifecycle.id {
 			return ErrAuditIntegrity
@@ -1735,7 +1840,18 @@ func (store *intakeStore) restoreRecordTx(ctx context.Context, tx *sql.Tx, stora
 	if err := store.manager.verifyShareProjectionTx(ctx, tx); err != nil {
 		return intake.RestoreArtifactRecord{}, err
 	}
-	query := `SELECT ` + restoreArtifactSelect(store.manager.dialect) + ` FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id WHERE i.storage_key = ? AND i.status = 'staged' AND i.artifact_expected = '1'`
+	derivatives, err := derivativeSchemaActiveTx(ctx, tx)
+	if err != nil {
+		return intake.RestoreArtifactRecord{}, err
+	}
+	columns, from := restoreArtifactSelect(store.manager.dialect), ` FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id`
+	if derivatives {
+		columns, from = restoreArtifactSelectAll(store.manager.dialect), restoreArtifactFromAll
+	}
+	query := `SELECT ` + columns + from + ` WHERE i.storage_key = ? AND i.status = 'staged' AND i.artifact_expected = '1'`
+	if derivatives {
+		query += restoreArtifactLive
+	}
 	if lock && store.manager.dialect == migrate.MySQL {
 		query += ` FOR UPDATE`
 	}
@@ -1743,10 +1859,7 @@ func (store *intakeStore) restoreRecordTx(ctx context.Context, tx *sql.Tx, stora
 	if err != nil {
 		return intake.RestoreArtifactRecord{}, err
 	}
-	if err := store.manager.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
-		return intake.RestoreArtifactRecord{}, err
-	}
-	if err := store.manager.verifyResourceArtifactAuthorityTx(ctx, tx, record); err != nil {
+	if err := store.manager.verifyRestoreArtifactAuthorityTx(ctx, tx, record); err != nil {
 		return intake.RestoreArtifactRecord{}, err
 	}
 	return record, nil
@@ -1911,9 +2024,19 @@ func (m *Manager) verifyCurrentRestoreArtifactsTx(ctx context.Context, tx *sql.T
 	if err := verifyRestoreProjection(ctx, tx); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+restoreArtifactSelect(m.dialect)+`
-		FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id
-		WHERE i.status = 'staged' AND i.artifact_expected = '1' ORDER BY i.storage_key`)
+	derivatives, err := derivativeSchemaActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	columns, from := restoreArtifactSelect(m.dialect), ` FROM m1_upload_intakes i JOIN m2_resources r ON r.id = i.id`
+	if derivatives {
+		columns, from = restoreArtifactSelectAll(m.dialect), restoreArtifactFromAll
+	}
+	where := `i.status = 'staged' AND i.artifact_expected = '1'`
+	if derivatives {
+		where += restoreArtifactLive
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+columns+from+` WHERE `+where+` ORDER BY i.storage_key`)
 	if err != nil {
 		return ErrInternal
 	}
@@ -1934,10 +2057,7 @@ func (m *Manager) verifyCurrentRestoreArtifactsTx(ctx context.Context, tx *sql.T
 		return ErrInternal
 	}
 	for _, record := range records {
-		if err := m.verifyResourceAuditRowsTx(ctx, tx, record); err != nil {
-			return err
-		}
-		if err := m.verifyResourceArtifactAuthorityTx(ctx, tx, record); err != nil {
+		if err := m.verifyRestoreArtifactAuthorityTx(ctx, tx, record); err != nil {
 			return err
 		}
 		if _, found, err := currentRestoreCommittedBinding(ctx, m, tx, record); err != nil {
@@ -2056,16 +2176,22 @@ func (store *intakeStore) CommitRestoreArtifact(ctx context.Context, binding int
 	}
 	var contentProjection resourceProjection
 	if contentActive {
-		contentProjection, err = store.manager.readResourceProjectionTx(ctx, tx, binding.ResourceID)
-		if err != nil {
-			return err
-		}
-		if contentProjection.OwnerID != binding.OwnerID || contentProjection.ArtifactIdentity.String != binding.PriorIdentity ||
-			!contentProjection.ArtifactIdentity.Valid {
-			return ErrAuditIntegrity
-		}
-		if err := verifyContentAuthorityBlobTx(ctx, tx, contentProjection, store.manager); err != nil {
-			return err
+		if binding.Derivative {
+			if err := store.manager.verifyDerivativeRestoreAuthorityTx(ctx, tx, durable); err != nil {
+				return err
+			}
+		} else {
+			contentProjection, err = store.manager.readResourceProjectionTx(ctx, tx, binding.ResourceID)
+			if err != nil {
+				return err
+			}
+			if contentProjection.OwnerID != binding.OwnerID || contentProjection.ArtifactIdentity.String != binding.PriorIdentity ||
+				!contentProjection.ArtifactIdentity.Valid {
+				return ErrAuditIntegrity
+			}
+			if err := verifyContentAuthorityBlobTx(ctx, tx, contentProjection, store.manager); err != nil {
+				return err
+			}
 		}
 	}
 	var auditHeadID int64
@@ -2085,8 +2211,14 @@ func (store *intakeStore) CommitRestoreArtifact(ctx context.Context, binding int
 		return ErrInternal
 	}
 	if contentActive {
-		if err := updateContentAuthorityBlobIdentityTx(ctx, tx, contentProjection, binding.PriorIdentity, binding.NewIdentity); err != nil {
-			return err
+		if binding.Derivative {
+			if err := updateDerivativeRestoreIdentityTx(ctx, tx, binding, checksum); err != nil {
+				return err
+			}
+		} else {
+			if err := updateContentAuthorityBlobIdentityTx(ctx, tx, contentProjection, binding.PriorIdentity, binding.NewIdentity); err != nil {
+				return err
+			}
 		}
 	}
 	if err := store.manager.appendAuditTx(ctx, tx, store.manager.now(), restoreCommitAuditRecord(binding)); err != nil {
@@ -2103,6 +2235,34 @@ func (store *intakeStore) CommitRestoreArtifact(ctx context.Context, binding int
 	return intake.ErrRestoreRebindUnknown
 }
 
+func updateDerivativeRestoreIdentityTx(ctx context.Context, tx *sql.Tx, binding intake.RestoreArtifactBinding, checksum []byte) error {
+	if binding.PriorIdentity == binding.NewIdentity {
+		return nil
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE m4_blobs SET artifact_identity = ? WHERE id = ? AND owner_user_id = ? AND source_intake_id = ? AND storage_key = ? AND artifact_id = ? AND artifact_identity = ? AND size_bytes = ? AND sha256 = ? AND state = 'accounted'`,
+		binding.NewIdentity, binding.ResourceID, binding.OwnerID, binding.ResourceID, binding.StorageKey, binding.ArtifactID, binding.PriorIdentity, binding.Size, checksum)
+	if err != nil {
+		return ErrInternal
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		return ErrAuditIntegrity
+	}
+	var jobCount, matchingJobs int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN state = 'pending' AND claim_id IS NULL AND claim_expires_at IS NULL AND expected_artifact_identity = ? THEN 1 ELSE 0 END), 0) FROM purge_jobs WHERE blob_id = ?`, binding.PriorIdentity, binding.ResourceID).Scan(&jobCount, &matchingJobs); err != nil || jobCount > 1 || jobCount != matchingJobs {
+		return ErrAuditIntegrity
+	}
+	if jobCount == 1 {
+		result, err = tx.ExecContext(ctx, `UPDATE purge_jobs SET expected_artifact_identity = ? WHERE blob_id = ? AND state = 'pending' AND claim_id IS NULL AND claim_expires_at IS NULL AND expected_artifact_identity = ?`, binding.NewIdentity, binding.ResourceID, binding.PriorIdentity)
+		if err != nil {
+			return ErrInternal
+		}
+		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+			return ErrAuditIntegrity
+		}
+	}
+	return nil
+}
+
 func verifyRestoreCommit(ctx context.Context, manager *Manager, query rowQueryer, binding intake.RestoreArtifactBinding, checksum []byte) error {
 	var rowCount int64
 	if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_upload_intakes WHERE id = ? AND user_id = ? AND storage_key = ? AND artifact_id = ? AND status = 'staged' AND artifact_expected = '1' AND expected_size = ? AND received_size = ? AND content_sha256 = ? AND artifact_identity = ?`, binding.ResourceID, binding.OwnerID, binding.StorageKey, binding.ArtifactID, binding.Size, binding.Size, checksum, binding.NewIdentity).Scan(&rowCount); err != nil || rowCount != 1 {
@@ -2117,11 +2277,23 @@ func verifyRestoreCommit(ctx context.Context, manager *Manager, query rowQueryer
 		if err := query.QueryRowContext(ctx, `SELECT content_type FROM m1_upload_intakes WHERE id = ?`, binding.ResourceID).Scan(&declaredMIME); err != nil {
 			return ErrAuditIntegrity
 		}
-		if err := verifyContentAuthorityBlobBinding(ctx, query, manager, binding.ResourceID, binding.OwnerID, binding.Size, binding.StorageKey, binding.ArtifactID, binding.NewIdentity, checksum, declaredMIME); err != nil {
+		if binding.Derivative {
+			var count int64
+			if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM m4_blobs WHERE id = ? AND owner_user_id = ? AND source_intake_id = ? AND storage_key = ? AND artifact_id = ? AND artifact_identity = ? AND size_bytes = ? AND sha256 = ? AND declared_mime = 'image/png' AND detected_mime = 'image/png' AND state = 'accounted'`, binding.ResourceID, binding.OwnerID, binding.ResourceID, binding.StorageKey, binding.ArtifactID, binding.NewIdentity, binding.Size, checksum).Scan(&count); err != nil || count != 1 {
+				return ErrAuditIntegrity
+			}
+		} else if err := verifyContentAuthorityBlobBinding(ctx, query, manager, binding.ResourceID, binding.OwnerID, binding.Size, binding.StorageKey, binding.ArtifactID, binding.NewIdentity, checksum, declaredMIME); err != nil {
 			return err
 		}
-		if err := verifyContentAuthorityResourceBinding(ctx, query, binding.ResourceID); err != nil {
-			return err
+		if binding.Derivative {
+			var count int64
+			if err := query.QueryRowContext(ctx, `SELECT COUNT(*) FROM resource_derivatives d JOIN m4_blobs b ON b.id = d.blob_id WHERE b.id = ? AND b.state = 'accounted'`, binding.ResourceID).Scan(&count); err != nil || count != 1 {
+				return ErrAuditIntegrity
+			}
+		} else {
+			if err := verifyContentAuthorityResourceBinding(ctx, query, binding.ResourceID); err != nil {
+				return err
+			}
 		}
 	}
 	var eventID, count int64

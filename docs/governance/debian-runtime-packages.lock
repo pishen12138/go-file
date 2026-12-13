@@ -1,27 +1,33 @@
 # Debian dynamic runtime package lock
 
 format=debian-runtime-packages/v1
-image=debian:bookworm-slim@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e
-dated_alias=debian:bookworm-20260713-slim
+image=debian:bookworm-slim@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e
+image_created=2026-10-27T00:00:00Z
 platform=linux/amd64
-image_id=sha256:cae69e86e0b024efa293e7ae0c5760d765422473437056e03d7d941fdf24dd8e
-layer=sha256:597c6c618d36213af657a6a8444a5d87801f9a219682b206ad21ccb8f3e57bbd
-layer_compressed_bytes=28232643
+config_digest=sha256:354cdc53abb843ea02e9a72c153b000c290014d8a90aba62897c143710a5667f
+layer=sha256:3c5439d0ae62993af4cc4e21b8c777297e81bc40e200d4633c85a3e0f977a3bc
+layer_compressed_bytes=28247437
 binary_package_count=88
+security_snapshot=https://snapshot.debian.org/archive/debian-security/20261213T000000Z/
+security_index_sha256=c0be3605b94e439c3b5c780c95d309551ecfede2afc521c363d308ef8f2c61f9
+security_index_date=2026-12-12T15:52:39Z
+security_patch_count=19
 source_package_count=63
 inventory_status=RECORDED_NOT_CLOSED
 release_gate=DO_NOT_CLOSE
-docker_cli_status=PROVEN_FAIL
-docker_cli_observation=2026-08-01 docker command was not found in the evidence environment
+docker_cli_status=DEVELOPMENT_INVENTORY_PASS
+docker_cli_observation=2026-11-02 Docker29.7.2 exact-digest loopback cache pull and dpkg inventory; not formal candidate
 candidate_image_build_status=NOT_EXECUTED
 candidate_elf_dynamic_closure_status=NOT_EXECUTED
 candidate_image_sbom_status=NOT_EXECUTED
 candidate_filesystem_ca_absence_status=NOT_EXECUTED
 independent_legal_review_status=NOT_EXECUTED
-registry_layer_extraction_status=PROVEN_FAIL
-registry_layer_extraction_observation=2026-08-01 auth.docker.io and registry-1.docker.io were unreachable from the evidence environment
+registry_manifest_status=VERIFIED_OFFICIAL_ENDPOINT
+development_evidence=gfp-security-1793632898229948500.log
+official_manifest_evidence=gfp-security-inputs-1793633048251068600.jsonl
 
 [evidence]
+# Historical source/license baseline below; current exact package versions come from the development dpkg inventory.
 repo_info_commit=857995decdc769ab0c21e3a1f111f94c6e054192
 repo_info_remote_url=https://raw.githubusercontent.com/docker-library/repo-info/857995decdc769ab0c21e3a1f111f94c6e054192/repos/debian/remote/bookworm-slim.md
 repo_info_remote_sha256=7272a351f2240526f9d417ec4c174061b81aea26c5511236e69baf1196ba62df
@@ -35,21 +41,21 @@ license_index=../legal/LICENSES-DEBIAN-RUNTIME.md
 ca_certificates_package_count=0
 
 [reproduction]
-# These commands are evidence requirements, not records of successful local execution.
-command_1=docker pull --platform=linux/amd64 debian@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e
-command_2=docker image inspect debian@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e
-command_3=docker run --rm --platform=linux/amd64 --entrypoint sh debian@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e -c 'dpkg-query -W -f="\${binary:Package}|\${Version}\n" | LC_ALL=C sort'
-command_4=docker run --rm --platform=linux/amd64 --entrypoint sh debian@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e -c "test ! -e /etc/ssl/certs/ca-certificates.crt && ! dpkg-query -W ca-certificates"
+# Commands 1-4 describe the unpatched base only. Compare [packages] against the final application image.
+command_1=docker pull --platform=linux/amd64 debian@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e
+command_2=docker image inspect debian@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e
+command_3=docker run --rm --platform=linux/amd64 --entrypoint sh debian@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e -c 'dpkg-query -W -f="\${binary:Package}|\${Version}\n" | LC_ALL=C sort'
+command_4=docker run --rm --platform=linux/amd64 --entrypoint sh debian@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e -c "test ! -e /etc/ssl/certs/ca-certificates.crt && ! dpkg-query -W ca-certificates"
 command_5=Build the candidate image and retain readelf -h/-l/-d output, dynamic loader resolution, package SBOM, and final filesystem inventory bound to the candidate digest.
 
 [packages]
 package|version
 adduser|3.134
-apt|2.6.1
+apt|2.6.2
 base-files|12.4+deb12u15
 base-passwd|3.6.1
 bash|5.2.15-2+b13
-bsdutils|1:2.38.1-5+deb12u3
+bsdutils|1:2.38.1-5+deb12u4
 coreutils|9.1-1
 dash|0.5.12-2
 debconf|1.5.82
@@ -66,14 +72,14 @@ gzip|1.12-1
 hostname|3.23+nmu1
 init-system-helpers|1.65.2+deb12u1
 libacl1:amd64|2.3.1-3
-libapt-pkg6.0:amd64|2.6.1
+libapt-pkg6.0:amd64|2.6.2
 libattr1:amd64|1:2.5.1-4
 libaudit-common|1:3.0.9-1
 libaudit1:amd64|1:3.0.9-1
-libblkid1:amd64|2.38.1-5+deb12u3
+libblkid1:amd64|2.38.1-5+deb12u4
 libbz2-1.0:amd64|1.0.8-5+b1
-libc-bin|2.36-9+deb12u14
-libc6:amd64|2.36-9+deb12u14
+libc-bin|2.36-9+deb12u15
+libc6:amd64|2.36-9+deb12u15
 libcap-ng0:amd64|0.8.3-1+b3
 libcap2:amd64|1:2.66-4+deb12u3+b1
 libcom-err2:amd64|1.47.0-2+b2
@@ -90,22 +96,22 @@ libgpg-error0:amd64|1.46-1
 libhogweed6:amd64|3.8.1-2
 libidn2-0:amd64|2.3.3-1+b1
 liblz4-1:amd64|1.9.4-1
-liblzma5:amd64|5.4.1-1+deb12u1
+liblzma5:amd64|5.4.1-1+deb12u2
 libmd0:amd64|1.0.4-2
-libmount1:amd64|2.38.1-5+deb12u3
+libmount1:amd64|2.38.1-5+deb12u4
 libnettle8:amd64|3.8.1-2
 libp11-kit0:amd64|0.24.1-2
-libpam-modules-bin|1.5.2-6+deb12u2
-libpam-modules:amd64|1.5.2-6+deb12u2
-libpam-runtime|1.5.2-6+deb12u2
-libpam0g:amd64|1.5.2-6+deb12u2
-libpcre2-8-0:amd64|10.42-1
+libpam-modules-bin|1.5.2-6+deb12u3
+libpam-modules:amd64|1.5.2-6+deb12u3
+libpam-runtime|1.5.2-6+deb12u3
+libpam0g:amd64|1.5.2-6+deb12u3
+libpcre2-8-0:amd64|10.42-1+deb12u2
 libseccomp2:amd64|2.5.4-1+deb12u1
 libselinux1:amd64|3.4-1+b6
 libsemanage-common|3.4-1
 libsemanage2:amd64|3.4-1+b5
 libsepol2:amd64|3.4-2.1
-libsmartcols1:amd64|2.38.1-5+deb12u3
+libsmartcols1:amd64|2.38.1-5+deb12u4
 libss2:amd64|1.47.0-2+b2
 libstdc++6:amd64|12.2.0-14+deb12u1
 libsystemd0:amd64|252.39-1~deb12u2
@@ -113,22 +119,22 @@ libtasn1-6:amd64|4.19.0-2+deb12u1
 libtinfo6:amd64|6.4-4
 libudev1:amd64|252.39-1~deb12u2
 libunistring2:amd64|1.0-2
-libuuid1:amd64|2.38.1-5+deb12u3
+libuuid1:amd64|2.38.1-5+deb12u4
 libxxhash0:amd64|0.8.1-1
-libzstd1:amd64|1.5.4+dfsg2-5
+libzstd1:amd64|1.5.4+dfsg2-5+deb12u1
 login|1:4.13+dfsg1-1+deb12u2
 logsave|1.47.0-2+b2
 mawk|1.3.4.20200120-3.1
-mount|2.38.1-5+deb12u3
+mount|2.38.1-5+deb12u4
 ncurses-base|6.4-4
 ncurses-bin|6.4-4
 passwd|1:4.13+dfsg1-1+deb12u2
-perl-base|5.36.0-7+deb12u3
+perl-base|5.36.0-7+deb12u4
 sed|4.9-1+deb12u1
 sysvinit-utils|3.06-4
 tar|1.34+dfsg-1.2+deb12u1
-tzdata|2026b-0+deb12u1
+tzdata|2026f-0+deb12u1
 usr-is-merged|37~deb12u1
-util-linux-extra|2.38.1-5+deb12u3
-util-linux|2.38.1-5+deb12u3
-zlib1g:amd64|1:1.2.13.dfsg-1
+util-linux-extra|2.38.1-5+deb12u4
+util-linux|2.38.1-5+deb12u4
+zlib1g:amd64|1:1.2.13.dfsg-1+deb12u1

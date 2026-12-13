@@ -1191,11 +1191,12 @@ func TestRestoreRebindOperatorNeverListensAndLeavesNormalStartupValid(t *testing
 	config.BootstrapSecret = nil
 	listenCalls := 0
 	operatorDependencies := testDependencies()
+	operatorDependencies.ReadHiddenPassword = func() ([]byte, error) { return []byte("new recovery password for restore"), nil }
 	operatorDependencies.Listen = func(string, string) (net.Listener, error) {
 		listenCalls++
 		return nil, errors.New("operator must not listen")
 	}
-	if err := runRestoreRebind(context.Background(), config, operatorDependencies, "linux"); err != nil {
+	if err := runRestoreRebind(context.Background(), config, operatorDependencies, "linux", "admin", ""); err != nil {
 		t.Fatalf("runRestoreRebind() error = %v (cause %v)", err, errors.Unwrap(err))
 	}
 	if listenCalls != 0 {
@@ -1230,7 +1231,7 @@ func TestRestoreRebindRejectsWrongAuthorityKeyBeforeMutation(t *testing.T) {
 				listenCalls++
 				return nil, errors.New("operator must not listen")
 			}
-			err := runRestoreRebind(context.Background(), config, dependencies, "linux")
+			err := runRestoreRebind(context.Background(), config, dependencies, "linux", "admin", "")
 			if !errors.Is(err, authn.ErrAuditIntegrity) || listenCalls != 0 {
 				t.Fatalf("runRestoreRebind(wrong authority key) error = %v (cause %v); listener calls=%d", err, errors.Unwrap(err), listenCalls)
 			}
@@ -1309,16 +1310,17 @@ func TestRestoreRebindRecoversInterruptedUploadBeforeRestoreInterval(t *testing.
 
 	config.BootstrapSecret = nil
 	operatorDependencies := testDependencies()
+	operatorDependencies.ReadHiddenPassword = func() ([]byte, error) { return []byte("new recovery password for restore"), nil }
 	operatorDependencies.Listen = func(string, string) (net.Listener, error) {
 		t.Fatal("operator attempted to listen")
 		return nil, nil
 	}
-	if err := runRestoreRebind(context.Background(), config, operatorDependencies, "linux"); err != nil {
+	if err := runRestoreRebind(context.Background(), config, operatorDependencies, "linux", "admin", ""); err != nil {
 		var startupErr *StartupError
 		if !errors.As(err, &startupErr) || startupErr.Stage != "reconcile interrupted restored uploads" {
 			t.Fatalf("first runRestoreRebind() error = %v (cause %v)", err, errors.Unwrap(err))
 		}
-		if err := runRestoreRebind(context.Background(), config, operatorDependencies, "linux"); err != nil {
+		if err := runRestoreRebind(context.Background(), config, operatorDependencies, "linux", "admin", ""); err != nil {
 			t.Fatalf("rerun after cleanup confirmation error = %v (cause %v)", err, errors.Unwrap(err))
 		}
 	}
@@ -1347,7 +1349,9 @@ func TestRestoreRebindRecoversInterruptedUploadBeforeRestoreInterval(t *testing.
 		t.Fatal(err)
 	}
 
-	if err := runRestoreRebind(context.Background(), config, testDependencies(), "linux"); err != nil {
+	rerunDependencies := testDependencies()
+	rerunDependencies.ReadHiddenPassword = func() ([]byte, error) { return []byte("another recovery password for restore"), nil }
+	if err := runRestoreRebind(context.Background(), config, rerunDependencies, "linux", "admin", ""); err != nil {
 		t.Fatalf("rerun runRestoreRebind() error = %v (cause %v)", err, errors.Unwrap(err))
 	}
 	db = openPreparedDatabase(t, config.DatabaseSource)
@@ -1485,7 +1489,7 @@ func TestRestoreRebindOperatorRejectsZeroClockBeforeOpeningDatabase(t *testing.T
 		t.Fatal("operator attempted to listen")
 		return nil, nil
 	}
-	err := runRestoreRebind(context.Background(), config, dependencies, "linux")
+	err := runRestoreRebind(context.Background(), config, dependencies, "linux", "admin", "")
 	var startupErr *StartupError
 	if !errors.As(err, &startupErr) || startupErr.Stage != "validate dependencies" {
 		t.Fatalf("runRestoreRebind(zero clock) error = %v, want dependency-stage failure", err)

@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +25,7 @@ import (
 
 	"go-file/internal/authn"
 	"go-file/internal/httpsecurity"
+	"go-file/internal/intake"
 )
 
 // Run with BROWSER_BIN=/usr/bin/chromium go test -tags=browser_e2e ./internal/secureapp -run TestSQLiteChromiumRealServer.
@@ -45,8 +48,11 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	origin := "http://" + listener.Addr().String()
 	var offset atomic.Int64
 	stack := newSQLiteIntegrationStackForHost(t, true, false, listener.Addr().String(), time.Now)
-	requestClock := func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
-	limiter, err := newLocalRateLimiter(requestClock, defaultRateLimitEntries)
+	// The 20/min session bucket needs a full window. The 120/min site bucket
+	// shares its clock with cookie issuance, so advance it only half as far.
+	requestClock := func() time.Time { return time.Now().Add(time.Duration(offset.Load()) / 2) }
+	sessionClock := func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	limiter, err := newLocalRateLimiter(sessionClock, defaultRateLimitEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,11 +72,14 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	image := base64.StdEncoding.EncodeToString(sqliteP7PNG(t))
 	var uncertainTracking, uncertainArmed atomic.Bool
 	var uncertainPosts atomic.Int64
+	var tagDeletes atomic.Int64
+	var purgeRequests atomic.Int64
 	var delayedArmed atomic.Bool
 	delayedRelease := make(chan struct{})
 	var delayedStatus atomic.Int64
 	var delayedDelivered atomic.Bool
 	var delayedRelogin atomic.Bool
+	var delayedVueGroup atomic.Bool
 	var concurrentArmed atomic.Bool
 	var concurrentRequests atomic.Int64
 	concurrentRelease := make(chan struct{})
@@ -93,6 +102,12 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	})
 	const driverPath = "/assets/real-browser-driver.js"
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/resources/") && strings.HasSuffix(r.URL.Path, "/purge") {
+			purgeRequests.Add(1)
+		}
+		if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tags/") {
+			tagDeletes.Add(1)
+		}
 		if r.URL.Path == "/assets/share-browser-start" {
 			shareMu.RLock()
 			path := sharePath
@@ -110,6 +125,14 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 			return
 		}
 		if r.URL.Path == driverPath {
+			if r.URL.RawQuery == "purge-requests=1" {
+				fmt.Fprint(w, purgeRequests.Load())
+				return
+			}
+			if r.URL.RawQuery == "tag-deletes=1" {
+				_, _ = fmt.Fprint(w, tagDeletes.Load())
+				return
+			}
 			if r.URL.RawQuery == "release-delayed=1" {
 				if delayedStatus.Load() != http.StatusOK || delayedRelogin.Swap(true) {
 					http.Error(w, "old response not ready", http.StatusConflict)
@@ -217,6 +240,7 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 			recorder := httptest.NewRecorder()
 			stack.handler.ServeHTTP(recorder, r)
 			delayedStatus.Store(int64(recorder.Code))
+			delayedVueGroup.Store(strings.Contains(recorder.Body.String(), "real-e2e-renamed"))
 			select {
 			case <-delayedRelease:
 			case <-r.Context().Done():
@@ -297,20 +321,27 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m3_groups WHERE name = 'real-e2e-uncertain'`).Scan(&uncertainGroups); err != nil || uncertainGroups != 1 || uncertainPosts.Load() != 1 || uncertainArmed.Load() {
 		t.Fatalf("uncertain group creation: groups=%d posts=%d armed=%t err=%v", uncertainGroups, uncertainPosts.Load(), uncertainArmed.Load(), err)
 	}
-	if delayedStatus.Load() != http.StatusOK || delayedArmed.Load() || !delayedRelogin.Load() || !delayedDelivered.Load() {
-		t.Fatalf("delayed old administrator response: status=%d armed=%t relogin=%t delivered=%t", delayedStatus.Load(), delayedArmed.Load(), delayedRelogin.Load(), delayedDelivered.Load())
+	if delayedStatus.Load() != http.StatusOK || delayedArmed.Load() || !delayedRelogin.Load() || !delayedDelivered.Load() || !delayedVueGroup.Load() {
+		t.Fatalf("delayed old administrator response: status=%d armed=%t relogin=%t delivered=%t group=%t", delayedStatus.Load(), delayedArmed.Load(), delayedRelogin.Load(), delayedDelivered.Load(), delayedVueGroup.Load())
 	}
 	if concurrentArmed.Load() || concurrentRequests.Load() != 2 {
 		t.Fatalf("concurrent folder Share barrier: armed=%t requests=%d", concurrentArmed.Load(), concurrentRequests.Load())
 	}
 	var folderCount, childCount, taggedCount, restoredCount, revokedCount, downloads, maxDownloads, reserved, attempts, expiredCount int
+	var deletedTags, remainingLinks int
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_tags WHERE name = 'real-e2e-delete-tag'`).Scan(&deletedTags); err != nil || deletedTags != 0 || tagDeletes.Load() != 1 {
+		t.Fatalf("deleted tag: remaining=%d requests=%d err=%v", deletedTags, tagDeletes.Load(), err)
+	}
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resource_tags rt JOIN m4_resources r ON r.id = rt.resource_id WHERE r.name = 'real-e2e-note.txt'`).Scan(&remainingLinks); err != nil || remainingLinks != 1 {
+		t.Fatalf("remaining resource tags: count=%d err=%v", remainingLinks, err)
+	}
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_folders WHERE name = 'real-e2e-folder' AND status = 'active'`).Scan(&folderCount); err != nil || folderCount != 1 {
 		t.Fatalf("persisted folder: count=%d err=%v", folderCount, err)
 	}
-	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources r JOIN m4_folders child ON child.id = r.folder_id JOIN m4_folders parent ON parent.id = child.parent_folder_id WHERE r.name = 'real-e2e-child.txt' AND child.name = 'real-e2e-child' AND parent.name = 'real-e2e-folder'`).Scan(&childCount); err != nil || childCount != 1 {
-		t.Fatalf("persisted nested resource: count=%d err=%v", childCount, err)
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources r JOIN m4_folders child ON child.id = r.folder_id JOIN m4_folders parent ON parent.id = child.parent_folder_id WHERE r.name = 'real-e2e-child.txt' AND child.name = 'real-e2e-child' AND parent.parent_folder_id IS NULL`).Scan(&childCount); err != nil || childCount != 1 {
+		t.Fatalf("persisted moved child resource: count=%d err=%v", childCount, err)
 	}
-	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources r JOIN m4_resource_tags rt ON rt.resource_id = r.id JOIN m4_tags tag ON tag.id = rt.tag_id JOIN m4_folders folder ON folder.id = r.folder_id WHERE r.name = 'real-e2e-note.txt' AND tag.name = 'real-e2e-tag' AND folder.name = 'real-e2e-folder'`).Scan(&taggedCount); err != nil || taggedCount != 1 {
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources r JOIN m4_resource_tags rt ON rt.resource_id = r.id JOIN m4_tags tag ON tag.id = rt.tag_id JOIN m4_folders folder ON folder.id = r.folder_id WHERE r.name = 'real-e2e-note.txt' AND tag.name = 'real-e2e-tag-renamed' AND folder.name = 'real-e2e-folder'`).Scan(&taggedCount); err != nil || taggedCount != 1 {
 		t.Fatalf("persisted tagged resource: count=%d err=%v", taggedCount, err)
 	}
 	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM m4_resources WHERE name = 'real-e2e-note.txt' AND state = 'active' AND recycled_at IS NULL`).Scan(&restoredCount); err != nil || restoredCount != 1 {
@@ -322,6 +353,42 @@ func testSQLiteChromiumRealServer(t *testing.T, size string) {
 	var expiredConsumed, expiredReserved, expiredAttempts int
 	if err := stack.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(p.consumed_downloads), 0), COALESCE(MAX(p.reserved_downloads), 0), (SELECT COUNT(*) FROM m6_transfer_attempts a JOIN m6_shares s2 ON s2.id = a.share_id WHERE s2.folder_id = f.id AND s2.revoked_at IS NULL) FROM m6_shares s JOIN m4_folders f ON f.id = s.folder_id JOIN m6_share_download_policies p ON p.share_id = s.id WHERE f.name = 'real-e2e-folder' AND s.revoked_at IS NULL AND s.expires_at <= ? AND p.max_downloads = 1`, time.Now().UnixMicro()).Scan(&expiredCount, &expiredConsumed, &expiredReserved, &expiredAttempts); err != nil || expiredCount != 1 || expiredConsumed != 1 || expiredReserved != 0 || expiredAttempts != 1 {
 		t.Fatalf("expired folder Share: count=%d consumed=%d reserved=%d attempts=%d err=%v", expiredCount, expiredConsumed, expiredReserved, expiredAttempts, err)
+	}
+	// The HTTP fixture has no scheduler: drive the real purge authority/storage
+	// explicitly, keeping request acceptance distinct from physical completion.
+	purgeCtx := context.Background()
+	claim, err := stack.manager.ClaimPurgeJob(purgeCtx, time.Minute)
+	if err != nil || purgeRequests.Load() != 1 {
+		t.Fatalf("browser purge claim: %+v requests=%d err=%v", claim, purgeRequests.Load(), err)
+	}
+	var name, chargeState string
+	var bytesBefore, countBefore, bytesAfter, countAfter int64
+	if err := stack.db.QueryRow(`SELECT r.name, o.state, a.committed_bytes, a.committed_count FROM m4_resources r JOIN storage_quota_objects o ON o.target_type = 'resource' AND o.target_id = r.id JOIN storage_quota_accounts a ON a.user_id = r.owner_user_id WHERE r.id = ?`, claim.ResourceID).Scan(&name, &chargeState, &bytesBefore, &countBefore); err != nil || name != "real-e2e-child.txt" || chargeState != "accounted" {
+		t.Fatalf("accepted purge retained charge: name=%q charge=%q err=%v", name, chargeState, err)
+	}
+	path := filepath.Join(stack.intakeRoot, intake.StagedDirectoryName, claim.StorageKey)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("accepted purge removed blob early: %v", err)
+	}
+	if err := stack.manager.BeginPurge(purgeCtx, claim); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := stack.intakeService.PurgeVerifiedBlob(purgeCtx, intake.BlobDescriptor{StorageKey: claim.StorageKey, ArtifactID: claim.ArtifactID, ArtifactIdentity: claim.ArtifactIdentity, Size: claim.Size, SHA256: hex.EncodeToString(claim.SHA256)})
+	if err != nil || outcome != intake.PurgeDurablyRemoved {
+		t.Fatalf("physical purge: outcome=%v err=%v", outcome, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("purged blob remains: %v", err)
+	}
+	if err := stack.manager.CompletePurge(purgeCtx, claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := stack.db.QueryRow(`SELECT o.state, a.committed_bytes, a.committed_count FROM storage_quota_objects o JOIN storage_quota_accounts a ON a.user_id = o.user_id WHERE o.target_type = 'resource' AND o.target_id = ?`, claim.ResourceID).Scan(&chargeState, &bytesAfter, &countAfter); err != nil || chargeState != "released" || bytesAfter != bytesBefore-claim.Size || countAfter != countBefore-1 {
+		t.Fatalf("purge quota release: state=%q bytes=%d/%d count=%d/%d err=%v", chargeState, bytesAfter, bytesBefore, countAfter, countBefore, err)
+	}
+	var terminal int
+	if err := stack.db.QueryRow(`SELECT COUNT(*) FROM purge_jobs j JOIN recycle_entries e ON e.resource_id = j.resource_id WHERE j.resource_id = ? AND j.state = 'purged' AND e.state = 'purged'`, claim.ResourceID).Scan(&terminal); err != nil || terminal != 1 {
+		t.Fatalf("purge terminal state: count=%d err=%v", terminal, err)
 	}
 	if _, err := stack.manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("real browser audit chain: %v", err)
@@ -359,6 +426,8 @@ const shareBrowserDriver = `(async () => {
     if (document.cookie || document.getElementById('app-view')?.hidden !== true) throw Error('anonymous browser leaked a session');
     await wait(() => document.querySelector('.share-page .share-file strong')?.textContent === 'real-e2e-note.txt');
     if (document.querySelector('#share-title')?.textContent !== 'real-e2e-folder' || document.querySelector('.share-page [aria-label="分享内容"]') === null) throw Error('folder Share page did not render');
+    const facts = Object.fromEntries([...document.querySelectorAll('.share-facts dt')].map(dt => [dt.textContent, dt.nextElementSibling.textContent]));
+    if (facts['最大下载次数'] !== '1' || facts['类型'] !== '文件夹' || document.querySelector('.share-file span')?.textContent !== '纯文本') throw Error('Share limits or types not displayed');
     const download = document.querySelector('.share-page .share-file a[href*="/download"]');
     if (!download?.getAttribute('aria-label')?.includes('real-e2e-note.txt') || download.tabIndex < 0) throw Error('anonymous download link has no keyboard name');
     download.focus(); if (document.activeElement !== download) throw Error('anonymous download link cannot receive focus');
@@ -472,6 +541,9 @@ const realBrowserDriver = `(async () => {
     fillAdmin(library.querySelector('.tag-manager form input'), 'real-e2e-tag');
     library.querySelector('.tag-manager form').requestSubmit();
     await wait(() => [...library.querySelectorAll('.tag-manager li span')].some(x => x.textContent === 'real-e2e-tag'));
+    fillAdmin(library.querySelector('.tag-manager form input'), 'real-e2e-delete-tag');
+    library.querySelector('.tag-manager form').requestSubmit();
+    await wait(() => [...library.querySelectorAll('.tag-manager li span')].some(x => x.textContent === 'real-e2e-delete-tag'));
     stage = "upload into folder";
     [...library.querySelectorAll('.folder-grid button')].find(x => x.textContent.includes('real-e2e-folder')).click();
     await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-folder' && !document.getElementById('refresh-button').disabled && [...upload.querySelectorAll('.upload-metadata select option')].some(x => x.textContent === 'real-e2e-folder'));
@@ -481,6 +553,11 @@ const realBrowserDriver = `(async () => {
     const tag = [...upload.querySelectorAll('.upload-tags label')].find(x => x.textContent.includes('real-e2e-tag'));
     if (!tag) throw Error('created tag missing from upload metadata');
     tag.querySelector('input').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const deleteTag = [...upload.querySelectorAll('.upload-tags label')].find(x => x.textContent.includes('real-e2e-delete-tag'));
+    if (!deleteTag) throw Error('deletion fixture tag missing');
+    deleteTag.querySelector('input').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
     const textForm = upload.querySelector('form.upload-metadata');
     fillAdmin(textForm.querySelector('input'), 'real-e2e-note.txt');
     fillAdmin(textForm.querySelector('textarea'), 'real browser folder share');
@@ -543,10 +620,12 @@ const realBrowserDriver = `(async () => {
     await wait(() => dialog.querySelector('.share-manager-list li.current .share-manager-state')?.dataset.state === 'revoked');
     if ((await fetch(detail, { credentials: 'omit', cache: 'no-store' })).status !== 404) throw Error('revoked folder Share page remains available');
     if ((await fetch(detail + '/metadata', { credentials: 'omit', cache: 'no-store' })).status !== 404) throw Error('revoked folder Share remains available');
-    stage = 'expired folder share';
-    await fetch('/assets/real-browser-driver.js?advance=1');
+    stage = 'create short-lived folder share';
+    await wait(() => !dialog.querySelector('.share-manager-form button[type=submit]').disabled);
+    const serverTime = await fetch('/assets/real-browser-driver.js?advance=1');
     const expiryInput = dialog.querySelector('[name="share-expiry"]');
-    const expiry = new Date(Date.now() + 5000);
+    // Chromium virtual time can lag wall time during the nested anonymous browser run.
+    const expiry = new Date(Math.max(Date.now(), Date.parse(serverTime.headers.get('Date'))) + 5000);
     expiryInput.value = new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
     expiryInput.dispatchEvent(new Event('input', { bubbles: true }));
     fillAdmin(maxDownloads, '1');
@@ -577,13 +656,155 @@ const realBrowserDriver = `(async () => {
     const recycle = document.querySelector('.recycle-panel');
     await wait(() => [...recycle.querySelectorAll('.recycle-list .recycle-name strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     const recycled = [...recycle.querySelectorAll('.recycle-list li')].find(x => x.querySelector('.recycle-name strong')?.textContent === 'real-e2e-note.txt');
-    recycled.querySelector('.recycle-actions .button-secondary').click();
+    const restore = recycled.querySelector('.recycle-actions .button-secondary');
+    if (!restore.getAttribute('aria-label')?.includes('real-e2e-note.txt') || restore.disabled) throw Error('recycle restore has no available keyboard name');
+    restore.focus(); if (document.activeElement !== restore) throw Error('recycle restore cannot receive focus');
+    restore.click();
     await wait(() => ![...recycle.querySelectorAll('.recycle-list .recycle-name strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     await wait(() => [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt'));
-    stage = "logout";
+    stage = 'rename tag';
+    const tagRow = [...library.querySelectorAll('.tag-manager li')].find(x => x.querySelector('span')?.textContent === 'real-e2e-tag');
+    if (!tagRow) throw Error('tag disappeared after restore');
+    const rename = tagRow.querySelector('.button-quiet');
+    rename.focus(); if (document.activeElement !== rename) throw Error('tag rename cannot receive focus');
+    rename.click();
+    await waitDOM(() => tagRow.querySelector('input[aria-label]'));
+    const tagName = tagRow.querySelector('input');
+    if (!tagName?.getAttribute('aria-label')) throw Error('tag rename input has no accessible name');
+    fillAdmin(tagName, 'real-e2e-tag-renamed');
+    tagRow.querySelector('.button-secondary').click();
+    await wait(() => tagRow.querySelector('span')?.textContent === 'real-e2e-tag-renamed' && [...library.querySelectorAll('#resource-list > li')].some(x => x.querySelector('.resource-identity strong')?.textContent === 'real-e2e-note.txt' && x.querySelector('.resource-facts')?.textContent.includes('real-e2e-tag-renamed')));
+    stage = 'delete bound tag';
+    const deletionRow = [...library.querySelectorAll('.tag-manager li')].find(x => x.querySelector('span')?.textContent === 'real-e2e-delete-tag');
+    const noteRow = () => [...library.querySelectorAll('#resource-list > li')].find(x => x.querySelector('.resource-identity strong')?.textContent === 'real-e2e-note.txt');
+    if (!deletionRow || !noteRow()?.querySelector('.resource-facts').textContent.includes('real-e2e-delete-tag')) throw Error('bound deletion fixture missing');
+    const deletionButton = deletionRow.querySelector('.button-danger');
+    deletionButton.click();
+    await waitDOM(() => deletionButton.textContent === '确认删除');
+    if ((await (await fetch('/assets/real-browser-driver.js?tag-deletes=1')).text()) !== '0') throw Error('first click sent tag DELETE');
+    if (!deletionRow.isConnected || !noteRow()?.querySelector('.resource-facts').textContent.includes('real-e2e-delete-tag')) throw Error('confirmation removed tag early');
+    deletionButton.click();
+    await wait(() => !deletionRow.isConnected && noteRow() && !noteRow().querySelector('.resource-facts').textContent.includes('real-e2e-delete-tag'));
+    if ((await (await fetch('/assets/real-browser-driver.js?tag-deletes=1')).text()) !== '1') throw Error('tag DELETE count differs');
+    document.getElementById('refresh-button').click();
+    await wait(() => !document.getElementById('refresh-button').disabled && noteRow() && ![...library.querySelectorAll('.tag-manager li span')].some(x => x.textContent === 'real-e2e-delete-tag'));
+    if (!noteRow().querySelector('.resource-facts').textContent.includes('real-e2e-tag-renamed') || noteRow().querySelector('.resource-facts').textContent.includes('real-e2e-delete-tag')) throw Error('tag deletion refresh lost unrelated tag or retained deleted tag');
+    stage = 'publish from private filter';
     await fetch('/assets/real-browser-driver.js?advance=1');
+    const filters = library.querySelector('.library-filters');
+    const filterByPublication = async value => {
+      const status = [...filters.querySelectorAll('select')].at(-1);
+      status.value = value;
+      status.dispatchEvent(new Event('change', { bubbles: true }));
+      filters.requestSubmit();
+      await waitDOM(() => filters.querySelector('button[type=submit]').disabled);
+      stage = 'load ' + value + ' list';
+      await wait(() => !filters.querySelector('button[type=submit]').disabled && noteRow());
+      stage = 'load ' + value + ' publication';
+      noteRow().querySelector('.resource-checkbox input').click();
+      [...library.querySelectorAll('.publication-targets button')].find(x => x.textContent === 'real-e2e-note.txt').click();
+    };
+    await filterByPublication('private');
+    await wait(() => library.querySelector('.publication-private button:not(:disabled)'));
+    library.querySelector('.publication-private button').click();
+    await wait(() => !noteRow() && !library.querySelector('.resource-batch'));
+    stage = 'unpublish from public filter';
+    await filterByPublication('public');
+    await wait(() => library.querySelector('.publication-links a') && library.querySelector('.publication-actions button:not(:disabled)'));
+    const noteURL = library.querySelector('.publication-links a:last-child').href;
+    const notePath = library.querySelector('.publication-links a:first-child').pathname;
+    const anonymousGet = path => fetch(path, { credentials: 'omit', cache: 'no-store' });
+    const searchNotes = async () => {
+      const response = await anonymousGet('/api/v1/publications?q=real-e2e-note.txt&tag=real-e2e-tag-renamed');
+      if (response.status !== 200) throw Error('anonymous search: ' + response.status);
+      return (await response.json()).publications;
+    };
+    const notes = await searchNotes();
+    if (notes.length !== 1 || notes[0].detail_path !== notePath) throw Error('restored note missing from anonymous search');
+    const noteAPI = '/api/v1/publications/' + notes[0].public_id;
+    const detailResponse = await anonymousGet(noteAPI);
+    if (detailResponse.status !== 200 || new URL((await detailResponse.json()).publication.raw_path, location.origin).href !== noteURL) throw Error('anonymous note detail mismatch');
+    const noteResponse = await anonymousGet(noteURL);
+    if (noteResponse.status !== 200 || await noteResponse.text() !== 'real browser folder share') throw Error('published note unavailable: ' + noteResponse.status + ' ' + noteResponse.headers.get('Content-Type'));
+    library.querySelector('.publication-actions button').click();
+    stage = 'unpublish note';
+    await wait(() => !noteRow() && !library.querySelector('.resource-batch'));
+    if ((await searchNotes()).length) throw Error('unpublished note remained searchable');
+    for (const path of [noteAPI, noteURL]) {
+      if (![404,410].includes((await anonymousGet(path)).status)) throw Error('unpublished note remained public');
+    }
+    filters.querySelector('button[type=button]').click();
+    await wait(() => noteRow() && !document.getElementById('refresh-button').disabled);
+    stage = 'move folder outside active Share';
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    library.querySelector('.library-current > button').click();
+    await wait(() => dialog.open && !dialog.querySelector('.share-manager-form button').disabled);
+    dialog.querySelector('.share-manager-form').requestSubmit();
+    await wait(() => dialog.querySelector('.share-manager-capability output')?.textContent.startsWith(location.origin + '/s/gfs_v2_'));
+    const movingDetail = dialog.querySelector('.share-manager-capability output').textContent;
+    const movingRoot = await fetch(movingDetail + '/entries?limit=50', { credentials: 'omit', cache: 'no-store' });
+    if (movingRoot.status !== 200) throw Error('new folder Share unavailable');
+    const movingChild = (await movingRoot.json()).folders.find(x => x.name === 'real-e2e-child');
+    if (!movingChild) throw Error('child missing from active Share');
+    const movingEntries = await fetch(movingDetail + '/entries?folder_id=' + movingChild.folder_id + '&limit=50', { credentials: 'omit', cache: 'no-store' });
+    if (movingEntries.status !== 200) throw Error('shared child unavailable');
+    const movingFile = (await movingEntries.json()).files.find(x => x.name === 'real-e2e-child.txt');
+    if (!movingFile) throw Error('shared child file missing');
+    dialog.querySelector('.share-manager-header .icon-button').click();
+    await waitDOM(() => !dialog.open);
+    const childButton = [...library.querySelectorAll('.folder-grid button')].find(x => x.querySelector('strong')?.textContent === 'real-e2e-child');
+    childButton.focus(); if (document.activeElement !== childButton) throw Error('child folder keyboard focus unavailable');
+    childButton.click();
+    await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-child' && !document.getElementById('refresh-button').disabled);
+    const folderEdit = library.querySelector('.folder-edit-form');
+    const parentSelect = folderEdit.querySelector('select');
+    const rootOption = [...parentSelect.options].find(x => x.textContent === '根目录');
+    if (!rootOption || !parentSelect.closest('label')) throw Error('folder move selector missing label');
+    parentSelect.value = rootOption.value; parentSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    folderEdit.requestSubmit();
+    await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === '根目录' && !document.getElementById('refresh-button').disabled);
+    const movedRoot = await fetch(movingDetail + '/entries?limit=50', { credentials: 'omit', cache: 'no-store' });
+    if (movedRoot.status !== 200 || (await movedRoot.json()).folders.some(x => x.folder_id === movingChild.folder_id)) throw Error('moved child still listed in Share');
+    if ((await fetch(movingDetail + '/entries?folder_id=' + movingChild.folder_id + '&limit=50', { credentials: 'omit', cache: 'no-store' })).status !== 404) throw Error('moved child remains browsable');
+    if ((await fetch(new URL(movingFile.download_url, location.origin).href, { credentials: 'omit', cache: 'no-store' })).status !== 404) throw Error('moved child remains downloadable');
+    stage = 'permanent delete child';
+    await fetch('/assets/real-browser-driver.js?advance=1');
+    [...library.querySelectorAll('.folder-grid button')].find(x => x.textContent.includes('real-e2e-child')).click();
+    await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-child' && !document.getElementById('refresh-button').disabled);
+    const purgeChild = [...library.querySelectorAll('#resource-list > li')].find(x => x.querySelector('.resource-identity strong')?.textContent === 'real-e2e-child.txt');
+    stage = 'recycle child for purge';
+    purgeChild.querySelector('.resource-actions .button-danger').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    purgeChild.querySelector('.resource-actions .button-danger').click();
+    const recycledChild = () => [...recycle.querySelectorAll('.recycle-list li')].find(x => x.querySelector('.recycle-name strong')?.textContent === 'real-e2e-child.txt');
+    await wait(() => recycledChild() && !recycledChild().querySelector('.button-danger').disabled);
+    const purgeButton = recycledChild().querySelector('.button-danger');
+    stage = 'confirm child purge';
+    purgeButton.click();
+    await wait(() => purgeButton.textContent.trim() === '确认永久删除');
+    if ((await (await fetch('/assets/real-browser-driver.js?purge-requests=1')).text()) !== '0') throw Error('first click requested purge');
+    stage = 'submit child purge';
+    purgeButton.click();
+    await wait(() => !recycledChild() && recycle.querySelector('[role="status"]')?.textContent.includes('永久删除请求已提交，文件将由后台清理'));
+    if ((await (await fetch('/assets/real-browser-driver.js?purge-requests=1')).text()) !== '1') throw Error('purge request count differs');
+    recycle.querySelector('.recycle-heading button').click();
+    await wait(() => !recycle.querySelector('.recycle-heading button').disabled);
+    if (recycledChild()) throw Error('purge request returned after refresh');
+    stage = 'logout';
     if ((await fetch('/assets/real-browser-driver.js?arm-delayed=1')).status !== 204) throw Error('could not arm delayed response');
-    const oldRead = window.gfsAdminAPI.listGroups(null).then(() => 'accepted', () => 'rejected');
+    const originalFetch = window.fetch;
+    let finishOldRead;
+    const oldRead = new Promise(resolve => { finishOldRead = resolve; });
+    window.fetch = function(...args) {
+      const response = originalFetch.apply(this, args);
+      if (args[0] === '/api/v1/groups?limit=20') response.then(value => {
+        const read = value.text.bind(value);
+        value.text = async () => { const body = await read(); finishOldRead({ status: value.status, body }); return body; };
+      }, () => finishOldRead({ status: 0, body: '' }));
+      return response;
+    };
+    document.querySelector('.admin-heading button').click();
+    await waitDOM(() => document.querySelector('.admin-heading button')?.disabled === true);
     const logout = document.getElementById("logout-button");
     logout.focus(); if (document.activeElement !== logout) throw Error("logout keyboard focus unavailable");
     logout.click();
@@ -595,11 +816,15 @@ const realBrowserDriver = `(async () => {
     if (document.querySelector('.admin-panel')) throw Error('administrator controls leaked into ordinary session');
     stage = 'delayed old administrator response';
     if ((await fetch('/assets/real-browser-driver.js?release-delayed=1')).status !== 204) throw Error('old response release failed');
-    if (await oldRead !== 'rejected') throw Error('old administrator response was accepted in ordinary session');
+    const oldResponse = await oldRead;
+    window.fetch = originalFetch;
+    if (oldResponse.status !== 200 || !oldResponse.body.includes('real-e2e-renamed')) throw Error('Vue refresh did not read the old administrator list');
+    await new Promise(resolve => setTimeout(resolve, 0));
     if (document.querySelector('.admin-panel') || document.getElementById('account-name')?.textContent !== 'real-e2e-user' || document.getElementById('app-view')?.hidden) throw Error('old administrator response rewrote ordinary session');
+    if (document.getElementById('admin-app')?.textContent.includes('real-e2e-renamed') || document.getElementById('admin-app')?.textContent.includes('real-e2e-uncertain')) throw Error('old Vue administrator list rewrote ordinary session');
     await fetch('/assets/real-browser-driver.js?advance=1');
     const forbidden = await fetch('/api/v1/groups?limit=20');
     if (forbidden.status !== 403) throw Error('ordinary session accessed administrator groups: ' + forbidden.status);
     document.documentElement.dataset.realBrowserE2e = "passed";
-  } catch (error) { document.documentElement.dataset.realBrowserE2e = stage + ": " + error.message + ": " + (document.querySelector('.admin-panel')?.querySelector('[role="status"]')?.textContent || '').slice(0, 80); }
+  } catch (error) { document.documentElement.dataset.realBrowserE2e = stage + ": " + error.message + ": " + (document.querySelector('.library-panel .status-line.error')?.textContent || '').slice(0, 40); }
 })();`

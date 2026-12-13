@@ -1,0 +1,25 @@
+# Explicit HTTP development profile: passwords and content travel in plaintext.
+# Replace the allowlist with the exact LAN address or DNS name users will visit.
+version: 1
+transport:
+  mode: direct-http
+  listen_address: "0.0.0.0:3000"
+  http_access: full
+  insecure_http_acknowledgement: "I ACCEPT INSECURE HTTP"
+database:
+  dialect: sqlite
+  sqlite_path: "/var/lib/go-file-platform/gfp.sqlite"
+storage:
+  intake_root: "/var/lib/go-file-platform/intake"
+  max_upload_bytes: 1073741824
+security:
+  host_policy: allowlist
+  allowed_hosts:
+    - "files.example.invalid:3000"
+  session_hmac_key_file: "/etc/go-file-platform/secrets/session.key"
+  token_hmac_key_file: "/etc/go-file-platform/secrets/token.key"
+  audit_hmac_key_file: "/etc/go-file-platform/secrets/audit.key"
+  csrf_hmac_key_file: "/etc/go-file-platform/secrets/csrf.key"
+  share_hmac_key_file: "/etc/go-file-platform/secrets/share.key"
+  session_idle_timeout_seconds: 1800
+  session_absolute_timeout_seconds: 86400

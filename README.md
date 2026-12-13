@@ -4,9 +4,22 @@
 
 > [!WARNING]
 > **当前状态：`NO-GO`（不可用于公网、生产数据或发布）。**
-> 固定上游基线存在已确认的严重安全缺陷。当前开发源码已有 P1–P7 主要服务端切片和 P8 的部分 Vue 页面、索引设置及站点地图开发验证；P8 余项、完整真实服务端产品 E2E 和安装矩阵仍未完成。
+> 固定上游基线存在已确认的严重安全缺陷。当前开发版已在 Debian 13.6 验证公开下载、私密分享、图片上传及四种固定目录部署的备份恢复。详见[开发验证记录](docs/development-plan.md#2026-12-13-恢复后重新发布与图片直链)。
 > 在同一 V1 候选上完成 [`docs/development-plan.md`](docs/development-plan.md) 和 [`docs/support-matrix.md`](docs/support-matrix.md) 的必需验收前，不要用于公网、生产数据或正式发布。
 > Critical 和可利用 High 不可由文档、测试摘要或人工豁免静默关闭。V1 仍须完成可操作的加密备份与 clean-host 恢复、历史凭据处置以及许可证/源码义务，但此前实验性的 immutable backup artifact 协议不再是基础 V1 的唯一实现路径。
+
+## 在隔离环境试用
+
+单人首次试用可从 **systemd + SQLite** 开始，只需管理一个应用服务。使用测试数据，按应用启动方式和数据库选择一份手册：
+
+| 应用 | SQLite | Oracle MySQL 8.4（数据库始终运行在 Compose 中） |
+|---|---|---|
+| systemd | [原生安装](deploy/systemd/README.md#新安装) | [MySQL 准备与运行](deploy/systemd/MYSQL.md) |
+| Compose | [SQLite 容器安装](deploy/systemd/SQLITE-COMPOSE.md) | [MySQL 准备与运行](deploy/systemd/MYSQL.md) |
+
+安装后用配置允许的地址访问 `/readyz`，预期 HTTP 204。打开 `/` 登录，上传一个测试文件，创建分享，用无痕窗口下载并核对内容，再撤销分享并确认旧链接失效。图床接入见[图片上传与图床合同](docs/api-v1.md#p7-b-图片上传与图床合同)。
+
+固定目录部署使用 `deploy/systemd/snapshot.py`。备份和恢复请按所选手册操作；历史 quickstart 的卷备份不能与固定目录快照混用。
 
 ## 产品方向
 
@@ -31,6 +44,15 @@
 | [`docs/security-model.md`](docs/security-model.md) | V1 HTTP、Share、内容和凭据安全边界 |
 | [`docs/support-matrix.md`](docs/support-matrix.md) | V1 OS、数据库、部署和 transport 矩阵 |
 | [`docs/development-plan.md`](docs/development-plan.md) | 从属于 V1 需求的阶段实施计划 |
+| [`docs/legal/THIRD_PARTY_NOTICES.md`](docs/legal/THIRD_PARTY_NOTICES.md) | 第三方组件、归属、发布义务和开放项总表 |
+| [`docs/legal/LICENSES-DEBIAN-RUNTIME.md`](docs/legal/LICENSES-DEBIAN-RUNTIME.md) | Debian runtime 源码包、许可证标签和随镜像法律材料索引 |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | 交接说明与接手顺序 |
+
+<details>
+<summary>历史基线、治理资料与上游归属（非 V1 前置流程）</summary>
+
+| 文档 | 用途 |
+|---|---|
 | [`docs/mvp-requirements.md`](docs/mvp-requirements.md) | 已实现收缩版安全 MVP 的历史需求基线 |
 | [`docs/mvp-development-plan.md`](docs/mvp-development-plan.md) | 已实现收缩版安全 MVP 的历史执行计划 |
 | [`docs/requirements-v1.md`](docs/requirements-v1.md) | 历史 v1.0 需求与严格治理设计，非当前 V1 权威 |
@@ -52,17 +74,16 @@
 | [`docs/governance/governance-schema-catalog.csv`](docs/governance/governance-schema-catalog.csv) | closed governance schema-set 注册表；当前 `NOT_BOUND_BLOCKING` |
 | [`docs/governance/frontend-components.csv`](docs/governance/frontend-components.csv) | 浏览器、Go、容器和 CI 组件处置清单 |
 | [`docs/governance/debian-runtime-packages.lock`](docs/governance/debian-runtime-packages.lock) | 固定 Linux amd64 Debian runtime 包闭包与取证状态 |
-| [`docs/legal/THIRD_PARTY_NOTICES.md`](docs/legal/THIRD_PARTY_NOTICES.md) | 第三方组件、归属、发布义务和开放项总表 |
-| [`docs/legal/LICENSES-DEBIAN-RUNTIME.md`](docs/legal/LICENSES-DEBIAN-RUNTIME.md) | Debian runtime 源码包、许可证标签和随镜像法律材料索引 |
 | [`docs/decisions/m0b-platform-decision.md`](docs/decisions/m0b-platform-decision.md) | M0-B 新安全核心与本地实施范围决策 |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | 交接说明与接手顺序 |
 | [`docs/upstream-readme-historical.md`](docs/upstream-readme-historical.md) | 上游原始 README 存档（历史参考，非当前承诺） |
+
+</details>
 
 ## Linux 容器运行时边界
 
-- 最终阶段固定为 `debian:bookworm-slim@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e` 的 `linux/amd64` manifest；应用为动态 CGO/PIE，并在构建中检查 ELF interpreter 与 `libc.so.6` 依赖。
-- 固定 Debian 基础闭包为 88 个二进制包；包版本、源码包和许可证索引见上述 lock 与法律材料。候选镜像构建、ELF/SBOM 复验、源码可用性处置及需要时经认证的合格 `LEGAL` 处置仍未完成，不得据此关闭发布 Gate。
-- 该运行时闭包不含 Debian `ca-certificates` 包，Dockerfile 也不安装或复制系统公共 CA。Oracle MySQL 只加载运行时由 operator 提供、通过 `GFP_MYSQL_CA_FILE` 指定的专用 CA 文件，不继承或回退系统公共 CA；该 CA 不是镜像内分发组件。
+- 最终阶段固定为 `debian:bookworm-slim@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e` 的 `linux/amd64` manifest；应用为动态 CGO/PIE，并在构建中检查 ELF interpreter 与 `libc.so.6` 依赖。
+- 自行构建应用镜像需要支持 `ADD --checksum` 的 Docker BuildKit，并能访问 `snapshot.debian.org`。构建时校验 19 个 Debian 安全更新包，再断网安装；最终 88 个包的版本以运行时 lock 为准。使用预构建镜像部署无需下载这些补丁。正式候选的 ELF、SBOM、源码可用性和许可义务仍需复核。
+- 该运行时闭包不含 Debian `ca-certificates` 包，Dockerfile 也不安装或复制系统公共 CA。Oracle MySQL 连接只信任运维者提供的专用 CA。固定目录部署在[配置文件](deploy/systemd/config.https-mysql.example.yaml)中设置 `database.mysql_ca_file`，环境变量配置使用 `GFP_MYSQL_CA_FILE`。该 CA 不随镜像分发。
 
 ## 本地开发约束
 

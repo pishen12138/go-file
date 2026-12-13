@@ -65,6 +65,7 @@ let createFolderBlocked = false;
 let createTagBlocked = false;
 let applied: NonNullable<Parameters<typeof resourceQuery>[0]> = {};
 const imagePage = ref(false);
+const resourceError = ref<"" | "invalidFilters" | "failed">("");
 
 const current = computed(() => trail.value.at(-1) ?? root.value);
 const batchTargets = computed(() => resources.value.filter((item) => selected.value.includes(item.id)));
@@ -145,7 +146,7 @@ function publishContext() {
   window.dispatchEvent(new CustomEvent("gfs:library-context", { detail: { folderID: current.value.id, folders: knownFolders.value, tags: tags.value } }));
 }
 
-async function loadResources(append = false): Promise<boolean> {
+async function loadResources(append = false, nextView = view.value): Promise<boolean> {
   if (!authenticated.value || !current.value || resourceLoading.value) return false;
   const currentEpoch = epoch;
   const currentRequest = ++requestID;
@@ -153,15 +154,20 @@ async function loadResources(append = false): Promise<boolean> {
     folderID: current.value.id,
     query: query.value || undefined,
     tagID: tagFilter.value ?? undefined,
-    type: view.value === "gallery" ? "image" as const : typeFilter.value || undefined,
+    type: nextView === "gallery" ? "image" as const : typeFilter.value || undefined,
     createdFrom: createdFrom.value || undefined,
     createdTo: createdTo.value || undefined,
     publication: publicationFilter.value || undefined
   };
   let encoded: string;
-  try { encoded = resourceQuery(filters); } catch { setStatus("error", text.value.invalidFilters); return false; }
+  try { encoded = resourceQuery(filters); } catch { resourceError.value = "invalidFilters"; return false; }
+  resourceError.value = "";
   resourceLoading.value = true;
-  if (!append) { clearSelection(); if (view.value === "gallery") resources.value = []; cursor.value = null; hasMore.value = false; imagePage.value = false; }
+  if (!append) {
+    view.value = nextView;
+    if (nextView === "gallery") { typeFilter.value = "image"; resources.value = []; }
+    clearSelection(); cursor.value = null; hasMore.value = false; imagePage.value = false;
+  }
   try {
     const page = parseResourcePage(await window.gfsLibraryAPI.listResources(encoded), "active");
     if (!authenticated.value || currentEpoch !== epoch || currentRequest !== requestID) return false;
@@ -182,7 +188,7 @@ async function loadResources(append = false): Promise<boolean> {
     window.dispatchEvent(new Event("gfs:resources-changed"));
     return true;
   } catch {
-    if (currentEpoch === epoch && currentRequest === requestID) setStatus("error", text.value.failed);
+    if (currentEpoch === epoch && currentRequest === requestID) resourceError.value = "failed";
     return false;
   } finally {
     if (currentEpoch === epoch && currentRequest === requestID) resourceLoading.value = false;
@@ -191,9 +197,9 @@ async function loadResources(append = false): Promise<boolean> {
 
 function setView(next: typeof view.value) {
   if (loading.value || resourceLoading.value || busy.value) return;
+  if (next === "gallery" && !imagePage.value) return void loadResources(false, next);
   view.value = next;
   if (next === "gallery") typeFilter.value = "image";
-  if (next === "gallery" && !imagePage.value) { typeFilter.value = "image"; void loadResources(); }
 }
 
 function clearFilters() {
@@ -459,6 +465,27 @@ function publicationRawPath(): string {
   return `/u/${publication.public_id}/${name === "." || name === ".." ? "file" : encodeURIComponent(name)}`;
 }
 
+function removeFromPage(id: number) {
+  resources.value = resources.value.filter(item => item.id !== id);
+  if (selected.value.includes(id)) {
+    selected.value = selected.value.filter(value => value !== id);
+    batchConfirming.value = false;
+  }
+  if (confirmingResource.value === id) confirmingResource.value = null;
+  if (publicationResource.value?.id === id) {
+    publicationRequestID++;
+    publicationResource.value = null;
+    publicationState.value = null;
+    publicationLoading.value = false;
+  }
+}
+
+function applyPublication(next: ResourcePublication) {
+  const status = next.publication?.state === "active" ? "public" : "private";
+  if (applied.publication && applied.publication !== status) removeFromPage(next.resource_id);
+  else publicationState.value = next;
+}
+
 async function mutatePublication(action: "publish" | "unpublish" | "republish" | "rotate") {
   const resource = publicationResource.value;
   const before = publicationState.value;
@@ -477,7 +504,7 @@ async function mutatePublication(action: "publish" | "unpublish" | "republish" |
     catch { throw { status: 200, code: "response_contract_mismatch" }; }
     if (!publicationApplied(action, before, next)) throw { status: 200, code: "response_contract_mismatch" };
     if (!authenticated.value || requestEpoch !== epoch || publicationResource.value?.id !== resource.id) return;
-    publicationState.value = next;
+    applyPublication(next);
     setStatus("success", text.value.publicationSaved);
   } catch (error) {
     if (!authenticated.value || requestEpoch !== epoch || publicationResource.value?.id !== resource.id) return;
@@ -485,17 +512,19 @@ async function mutatePublication(action: "publish" | "unpublish" | "republish" |
       try {
         const next = parseResourcePublication(await window.gfsLibraryAPI.getPublication(resource.id), resource.id);
         if (!authenticated.value || requestEpoch !== epoch || publicationResource.value?.id !== resource.id) return;
-        publicationState.value = next;
+        applyPublication(next);
         if (publicationApplied(action, before, next)) { setStatus("success", text.value.publicationSaved); return; }
       } catch { /* Block below. */ }
+      if (!authenticated.value || requestEpoch !== epoch) return;
       blockedPublications.value = [...new Set([...blockedPublications.value, resource.id])];
       setStatus("uncertain", text.value.uncertain);
     } else {
       if (errorStatus(error) === 409) {
         try {
           const next = parseResourcePublication(await window.gfsLibraryAPI.getPublication(resource.id), resource.id);
-          if (authenticated.value && requestEpoch === epoch && publicationResource.value?.id === resource.id) publicationState.value = next;
+          if (authenticated.value && requestEpoch === epoch && publicationResource.value?.id === resource.id) applyPublication(next);
         } catch { /* Keep the last confirmed state. */ }
+        if (!authenticated.value || requestEpoch !== epoch) return;
       }
       setStatus("error", text.value.failed);
     }
@@ -536,8 +565,7 @@ async function recycle(resource: Resource) {
   confirmingResource.value = null;
   const requestEpoch = epoch;
   const applyRecycle = () => {
-    resources.value = resources.value.filter((item) => item.id !== resource.id);
-    if (publicationResource.value?.id === resource.id) { publicationRequestID++; publicationResource.value = null; publicationState.value = null; publicationLoading.value = false; }
+    removeFromPage(resource.id);
     window.dispatchEvent(new Event("gfs:recycle-changed"));
   };
   setBusy(true);
@@ -552,9 +580,11 @@ async function recycle(resource: Resource) {
     if (uncertain(error) || errorStatus(error) === 409) {
       try {
         const currentResource = parseResourceResponse(await window.gfsLibraryAPI.getResource(resource.id), resource.id);
+        if (!authenticated.value || requestEpoch !== epoch) return;
         if (currentResource.state === "recycled") { applyRecycle(); setStatus("success", text.value.recycled); return; }
         blockedResources.value = blockedResources.value.filter((id) => id !== resource.id);
       } catch (readError) {
+        if (!authenticated.value || requestEpoch !== epoch) return;
         if (errorStatus(readError) === 404 || errorCode(readError) === "not_found") { applyRecycle(); setStatus("success", text.value.recycled); return; }
         blockedResources.value = [...new Set([...blockedResources.value, resource.id])];
       }
@@ -612,6 +642,7 @@ function clear() {
   loading.value = false;
   resourceLoading.value = false;
   imagePage.value = false;
+  resourceError.value = "";
   applied = {};
   view.value = "list";
   typeFilter.value = "";
@@ -723,6 +754,7 @@ onBeforeUnmount(() => {
         </form>
         <ul v-if="batchResults.length" class="batch-results" aria-live="polite"><li v-for="result in batchResults" :key="result.id" :data-state="result.state">{{ result.name }} (#{{ result.id }}): {{ result.state === 'failed' ? text.failedItem : result.state === 'uncertain' ? text.uncertainItem : text[result.state] }} <code v-if="result.code">{{ result.code }}</code></li></ul>
         <p v-if="resourceLoading" class="status-line" role="status">{{ text.loading }}</p>
+        <p v-else-if="resourceError" class="status-line error" role="alert">{{ text[resourceError] }}</p>
         <p v-else-if="!resources.length" class="library-empty">{{ text.emptyResources }}</p>
         <ul v-if="resources.length" id="resource-list" class="library-list" :class="`library-${view}`" aria-live="polite">
           <li v-for="resource in resources" :key="resource.id">

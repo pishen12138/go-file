@@ -4230,6 +4230,41 @@ func TestAggregateBandwidthLimiterSharesGroupAndUserBuckets(t *testing.T) {
 	}
 }
 
+func TestConcurrentBandwidthWriters(t *testing.T) {
+	const rate = 64 << 10
+	data := make([]byte, rate)
+	for _, tc := range []struct {
+		name                string
+		global, group, user int64
+	}{{"global", rate, 0, 0}, {"group", 0, rate, 0}, {"user", 0, 0, rate / 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			limiter := newAggregateBandwidthLimiter(time.Now, tc.global)
+			start := make(chan struct{})
+			results := make(chan error, 2)
+			for _, id := range []int64{11, 12} {
+				go func() {
+					policy := authn.DownloadBandwidthPolicy{GlobalBPS: tc.global, GroupID: 7, GroupBPS: tc.group, UserID: id, UserBPS: tc.user}
+					w := bandwidthWriter{ctx: ctx, writer: io.Discard, limiter: limiter, policy: policy}
+					<-start
+					_, err := w.Write(data)
+					results <- err
+				}()
+			}
+			began := time.Now()
+			close(start)
+			first, second := <-results, <-results
+			elapsed := time.Since(began)
+			// The first 64 KiB use the initial burst; the next 64 KiB need one second.
+			if first != nil || second != nil || elapsed < time.Second {
+				t.Fatalf("elapsed=%v errors=%v/%v", elapsed, first, second)
+			}
+			t.Logf("elapsed=%v post-burst aggregate=%.0f B/s", elapsed, rate/elapsed.Seconds())
+		})
+	}
+}
+
 func TestBandwidthWriterSplitsLowRateAndPreservesPartialBytes(t *testing.T) {
 	limiter := newAggregateBandwidthLimiter(time.Now, 1)
 	ctx, cancel := context.WithCancel(context.Background())

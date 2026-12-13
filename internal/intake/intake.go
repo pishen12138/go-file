@@ -237,6 +237,7 @@ type ArtifactBinding struct {
 // before backup; ordinary startup never replaces it.
 type RestoreArtifactRecord struct {
 	ResourceID    int64
+	Derivative    bool
 	OwnerID       int64
 	StorageKey    string
 	ArtifactID    string

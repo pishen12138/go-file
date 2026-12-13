@@ -18,7 +18,7 @@ jobs:
   core:
     runs-on: ubuntu-24.04
     container:
-      image: golang:1.26.7-bookworm@sha256:02f9f70beba7aa222cc739ab3935d1d948b80d154159ae00e885811d11d443bf
+      image: golang:1.26.12-bookworm@sha256:e3f6547f673c938b5f12db74f18a76c619f4c424cdd2939a56fd8b49d18e169c
     timeout-minutes: 30
     steps:
       - name: Check out source

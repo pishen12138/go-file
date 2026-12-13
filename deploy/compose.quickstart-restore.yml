@@ -1,0 +1,6 @@
+services:
+  app:
+    restart: "no"
+    ports: !reset []
+    networks: !reset []
+    network_mode: none

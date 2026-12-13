@@ -102,7 +102,6 @@
 }
 
 .token-actions, .token-scopes { display: flex; flex-wrap: wrap; gap: 8px; }
-.token-copy-field { position: fixed; inset: 0 auto auto -10000px; }
 .token-empty { margin: 24px 0 0; color: #a8b0b4; }
 .token-list { margin-top: 24px; padding: 0; border-top: 1px solid #3b4144; list-style: none; }
 .token-list > li { display: grid; grid-template-columns: minmax(150px, 0.8fr) minmax(190px, 1fr) minmax(300px, 1.4fr) auto; gap: 20px; align-items: center; padding: 18px 4px; border-bottom: 1px solid #3b4144; }

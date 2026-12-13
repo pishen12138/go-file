@@ -442,7 +442,7 @@ func (maintenance *Maintenance) RestoreStore() (intake.RestoreStore, error) {
 
 // FinalizeRestore invalidates restored bearer authority after artifact rebind.
 // It is offline-only and consumes the verified maintenance capability.
-func (maintenance *Maintenance) FinalizeRestore(ctx context.Context) error {
+func (maintenance *Maintenance) FinalizeRestore(ctx context.Context, username string, passwordValue []byte) error {
 	if maintenance == nil || maintenance.manager == nil {
 		return ErrInvalidOptions
 	}
@@ -459,7 +459,7 @@ func (maintenance *Maintenance) FinalizeRestore(ctx context.Context) error {
 	if _, err := maintenance.manager.verifyAuditChain(ctx, true); err != nil {
 		return err
 	}
-	return maintenance.manager.finalizeRestore(ctx)
+	return maintenance.manager.finalizeRestore(ctx, username, passwordValue)
 }
 
 func (m *Manager) restorePending(ctx context.Context) (bool, error) {

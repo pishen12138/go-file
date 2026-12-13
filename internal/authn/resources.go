@@ -2020,10 +2020,30 @@ func (m *Manager) beginRestore(ctx context.Context) error {
 	return commit(tx)
 }
 
-func (m *Manager) finalizeRestore(ctx context.Context) error {
+func (m *Manager) finalizeRestore(ctx context.Context, username string, passwordValue []byte) error {
 	if err := validateContext(ctx); err != nil {
 		return err
 	}
+	if validateUsername(username) != nil || validatePasswordInput(passwordValue) != nil || m.password == nil || m.random == nil {
+		return ErrInvalidInput
+	}
+	recoveryEncoded, err := m.password.Hash(ctx, passwordValue)
+	if err != nil {
+		return ErrInvalidInput
+	}
+	recoveryHash := []byte(recoveryEncoded)
+	defer eraseSecret(recoveryHash)
+	blockedPassword, err := m.randomBytes(secretLength)
+	if err != nil {
+		return err
+	}
+	blockedEncoded, err := m.password.Hash(ctx, blockedPassword)
+	eraseSecret(blockedPassword)
+	if err != nil {
+		return ErrInternal
+	}
+	blockedHash := []byte(blockedEncoded)
+	defer eraseSecret(blockedHash)
 	m.mutationMu.Lock()
 	defer m.mutationMu.Unlock()
 	m.usageMu.Lock()
@@ -2142,6 +2162,10 @@ func (m *Manager) finalizeRestore(ctx context.Context) error {
 			}
 		}
 	}
+	recoveryID, userCount, err := m.rebindRestoredUsersTx(ctx, tx, now, username, passwordValue, recoveryHash, blockedHash)
+	if err != nil {
+		return err
+	}
 	deleteAnonymous, err := tx.ExecContext(ctx, `DELETE FROM m1_sessions WHERE user_id IS NULL`)
 	if err != nil {
 		return ErrInternal
@@ -2196,6 +2220,7 @@ func (m *Manager) finalizeRestore(ctx context.Context) error {
 			"api_id_cutoff": tokenCutoff, "api_projection": tokenProjection, "api_rows_bound": tokenCount, "api_rows_revoked": tokensRevoked,
 			"global_epoch": epoch + 1, "login_id_cutoff": sessionCutoff, "login_projection": sessionProjection,
 			"login_rows_bound": sessionCount, "login_rows_revoked": sessionsRevoked, "share_rows_revoked": sharesRevoked + shareV2Revoked,
+			"recovery_user_id": recoveryID, "user_rows_rebound": userCount,
 		},
 	}}); err != nil {
 		return err

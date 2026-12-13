@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // MySQLSupportTier describes the server release policy independently from the
@@ -37,6 +38,15 @@ func VerifyDatabaseSettings(ctx context.Context, db *sql.DB, dialect Dialect) er
 	}
 	if err := validateDialect(dialect); err != nil {
 		return err
+	}
+	if dialect == SQLite {
+		deadline := time.Now().Add(sqliteLockWait)
+		conn, err := reserveSQLiteConnection(ctx, db, deadline)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		return verifySQLiteSettingsWithLockRetry(ctx, conn, deadline)
 	}
 
 	conn, err := db.Conn(ctx)

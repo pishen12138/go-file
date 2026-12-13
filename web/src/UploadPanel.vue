@@ -100,6 +100,7 @@ function add(files: Iterable<File>, textResource = false) {
 }
 
 function createText() {
+  if (pending.value || !authenticated.value || folderID.value === null) return;
   if (!textName.value.endsWith(".txt") || new TextEncoder().encode(textBody.value).length > 1 << 20) return;
   add([new File([textBody.value], textName.value, { type: "text/plain" })], true);
   textBody.value = "";
@@ -172,7 +173,8 @@ async function upload(item: UploadItem) {
     item.errorCode = detail.code;
     item.errorStatus = detail.status;
     item.resourceID = detail.resourceID;
-    item.state = detail.code === "commit_unknown" || detail.code === "response_contract_mismatch" || [0, 502, 503, 504].includes(detail.status) ? "unknown" : "failed";
+    item.state = detail.code === "commit_unknown" || detail.code === "response_contract_mismatch" || detail.status === 0 ||
+      (detail.status >= 500 && detail.status !== 507) ? "unknown" : "failed";
   } finally {
     requests.delete(item.id);
     if (requestEpoch === epoch) {
@@ -215,6 +217,7 @@ async function recheck(item: UploadItem) {
   item.state = "checking";
   try {
     const resource = parseUploadResponse(await window.gfsUploadAPI.recheck(item.resourceID), item.file, item.metadata, item.text ? "text" : "file");
+    if (resource.id !== item.resourceID) throw new Error("wrong upload target");
     if (requestEpoch !== epoch || !authenticated.value) return;
     item.resourceID = resource.id;
     item.progress = 100;
@@ -371,7 +374,10 @@ onBeforeUnmount(() => {
             <button v-if="item.state === 'unknown' && item.resourceID !== null" class="button button-secondary" type="button" @click="recheck(item)">{{ text.recheck }}</button>
              <button v-if="item.state === 'succeeded' || item.state === 'failed' || item.state === 'unknown'" class="button button-quiet" type="button" @click="remove(item)">{{ text.remove }}</button>
            </div>
-           <div v-if="item.imageURL" class="image-link-tools"><button v-for="tool in Object.entries(imageLinkSet(item.imageURL, item.file.name))" :key="tool[0]" class="button button-quiet" type="button" @click="copyText(tool[1]).then(ok => item.copyState = ok ? tool[0] : 'failed')">{{ item.copyState === tool[0] ? text.copied : item.copyState === 'failed' ? text.copyFailed : tool[0] === 'url' ? text.copyURL : tool[0] === 'markdown' ? text.copyMarkdown : tool[0] === 'html' ? text.copyHTML : text.copyBBCode }}</button></div>
+            <div v-if="item.imageURL" class="image-link-tools">
+              <button v-for="tool in Object.entries(imageLinkSet(item.imageURL, item.file.name))" :key="tool[0]" class="button button-quiet" type="button" @click="copyText(tool[1]).then(ok => item.copyState = ok ? tool[0] : 'failed')">{{ tool[0] === 'url' ? text.copyURL : tool[0] === 'markdown' ? text.copyMarkdown : tool[0] === 'html' ? text.copyHTML : text.copyBBCode }}<span v-if="item.copyState === tool[0]"> · {{ text.copied }}</span></button>
+              <span v-if="item.copyState === 'failed'" role="alert">{{ text.copyFailed }}</span>
+            </div>
            <QRCode v-if="item.imageURL" :url="item.imageURL" :label="text.qr" />
         </li>
       </ul>

@@ -10,7 +10,7 @@ fail() {
 }
 
 [[ ${EUID} -eq 0 ]] || fail 'run gfpctl as root on Linux'
-[[ $# -eq 2 ]] || fail 'usage: gfpctl ENVIRONMENT_FILE setup|up|down|ps|logs|ready'
+[[ $# -ge 2 ]] || fail 'usage: gfpctl ENVIRONMENT_FILE setup|up|down|ps|logs|ready|backup|restore [arguments]'
 for utility in docker realpath stat grep sed python3 bash install flock dirname chown chmod; do
     command -v "$utility" >/dev/null 2>&1 || fail "required utility is unavailable: $utility"
 done
@@ -33,7 +33,12 @@ fi
 
 environment_input=$1
 command_name=$2
-case $command_name in setup|up|down|ps|logs|ready) ;; *) fail 'gfpctl command is invalid' ;; esac
+case $command_name in
+backup) [[ $# -eq 4 ]] || fail 'usage: gfpctl ENVIRONMENT_FILE backup AGE_RECIPIENT BACKUP_FILE' ;;
+restore) [[ $# -eq 5 ]] || fail 'usage: gfpctl ENVIRONMENT_FILE restore AGE_IDENTITY_FILE BACKUP_FILE ADMIN_USERNAME' ;;
+setup|up|down|ps|logs|ready) [[ $# -eq 2 ]] || fail 'unexpected gfpctl arguments' ;;
+*) fail 'gfpctl command is invalid' ;;
+esac
 environment_lexical=$(realpath -m -s -- "$environment_input") || fail 'could not normalize the environment-file path'
 environment_file=$(realpath -e -- "$environment_input") || fail 'environment file does not exist'
 [[ $environment_lexical == "$environment_file" && -f $environment_file && ! -L $environment_file ]] ||
@@ -211,6 +216,9 @@ esac
 frontend_override=$script_dir/compose.frontend-quickstart.yml
 [[ -f $frontend_override && ! -L $frontend_override ]] || fail 'quickstart frontend network override must be a regular non-link file'
 compose_files+=(-f "$transport_override" -f "$frontend_override")
+if [[ ${GFP_ALLOW_QUICKSTART_RESTORE_TEST_ONLY:-} == 1 && ${GFP_QUICKSTART_TEST_OFFLINE_IMAGES:-} == 1 ]]; then
+    compose_files+=(-f "$script_dir/compose.quickstart-offline-test.yml")
+fi
 
 export GFP_ALLOWED_HOSTS
 case $GFP_HOST_POLICY in
@@ -389,6 +397,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 case $command_name in
+backup|restore)
+    [[ ${GFP_ALLOW_QUICKSTART_RESTORE_TEST_ONLY:-} == 1 ]] || fail 'NO-GO: quickstart backup/restore requires the explicit isolated test gate'
+    [[ $GFP_TRANSPORT_MODE == direct-http ]] || fail 'NO-GO: quickstart backup/restore currently covers direct-http only'
+    bash "$script_dir/scripts/Quickstart-Snapshot.sh" "$command_name" "$environment_file" "${@:3}"
+    ;;
 setup)
     [[ -t 0 && -t 1 ]] || fail 'setup requires an interactive terminal'
     app_containers=$(compose_normal ps -aq app) || fail 'could not inspect quickstart app containers'

@@ -118,8 +118,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## LLC BSD-3-Clause Components
 
 The fixed license files for `filippo.io/hpke` v0.4.0,
-`golang.org/x/crypto` v0.53.0, `golang.org/x/image` v0.40.0, `golang.org/x/net` v0.56.0,
-`golang.org/x/sys` v0.46.0, and `golang.org/x/text` v0.39.0 are byte-identical
+`golang.org/x/crypto` v0.60.0, `golang.org/x/image` v0.45.0, `golang.org/x/net` v0.64.0,
+`golang.org/x/sys` v0.50.0, and `golang.org/x/text` v0.44.0 are byte-identical
 and have SHA-256
 `911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad`.
 
@@ -179,10 +179,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Go Module Patent Notice
 
-This patent grant accompanies `golang.org/x/crypto` v0.53.0,
-`golang.org/x/image` v0.40.0,
-`golang.org/x/net` v0.56.0,
-`golang.org/x/sys` v0.46.0, `golang.org/x/text` v0.39.0, and
+This patent grant accompanies `golang.org/x/crypto` v0.60.0,
+`golang.org/x/image` v0.45.0,
+`golang.org/x/net` v0.64.0,
+`golang.org/x/sys` v0.50.0, `golang.org/x/text` v0.44.0, and
 `google.golang.org/protobuf` v1.33.0.
 
 Additional IP Rights Grant (Patents)

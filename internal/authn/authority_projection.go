@@ -215,6 +215,34 @@ func (m *Manager) verifyResourceLifecycleActorAuthorityTx(ctx context.Context, t
 	return nil
 }
 
+// Replay user history once per segment, still checking the actor at each mutation.
+func (m *Manager) lifecycleAuthoritiesTx(ctx context.Context, tx *sql.Tx, events []resourceLifecycleAuditEvent, ownerID, boundary int64) (map[int64]bool, error) {
+	requests := make(map[int64][]int64)
+	for _, item := range events {
+		action := item.record.Event.Action
+		if item.id <= boundary || action != "resource.delete" && action != "resource.restore" {
+			continue
+		}
+		if item.record.ActorUserID == nil || item.record.AuthMethod != AuthMethodSession {
+			return nil, ErrAuditIntegrity
+		}
+		requests[item.id] = []int64{*item.record.ActorUserID}
+	}
+	states, err := m.userAuthorityStatesAtEventsTx(ctx, tx, requests)
+	if err != nil {
+		return nil, err
+	}
+	authorized := make(map[int64]bool, len(requests))
+	for id, ids := range requests {
+		actor, ok := states[id][ids[0]]
+		if !ok || !activeAuditUser(actor) || actor.ID != ownerID && !activeAuditAdministrator(actor) {
+			return nil, ErrAuditIntegrity
+		}
+		authorized[id] = true
+	}
+	return authorized, nil
+}
+
 func (m *Manager) resourceActorAuthoritiesTx(ctx context.Context, tx *sql.Tx, owners map[int64]int64) (map[int64]bool, error) {
 	if len(owners) == 0 {
 		return map[int64]bool{}, nil
@@ -308,10 +336,10 @@ func (m *Manager) userAuthorityStatesBeforeTx(ctx context.Context, tx *sql.Tx, b
 		return nil, err
 	}
 	startEventID := int64(0)
-	actions := "'install.bootstrap', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+	actions := "'install.bootstrap', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require', 'user.restore_rebind'"
 	if boundary.eventID != 0 && beforeEventID > boundary.eventID {
 		startEventID = boundary.eventID
-		actions = "'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+		actions = "'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require', 'user.restore_rebind'"
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE event_id > ? AND event_id < ? AND target_type = 'user' AND action IN (`+actions+`) ORDER BY event_id`, startEventID, beforeEventID)
 	if err != nil {
@@ -369,10 +397,10 @@ func (m *Manager) userAuthorityStatesAtEventsTx(ctx context.Context, tx *sql.Tx,
 		}
 		sort.Slice(eventIDs, func(left, right int) bool { return eventIDs[left] < eventIDs[right] })
 		startEventID := int64(0)
-		actions := "'install.bootstrap', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+		actions := "'install.bootstrap', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require', 'user.restore_rebind'"
 		if segment == 1 {
 			startEventID = boundary.eventID
-			actions = "'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+			actions = "'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require', 'user.restore_rebind'"
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE event_id > ? AND event_id < ? AND target_type = 'user' AND action IN (`+actions+`) ORDER BY event_id`, startEventID, eventIDs[len(eventIDs)-1])
 		if err != nil {
@@ -509,12 +537,15 @@ func validUserAuthorityCreation(states map[int64]userAuditState, item userAuthor
 
 func validUserAuthorityMutation(states map[int64]userAuditState, item userAuthorityTransition, current, next userAuditState) bool {
 	previous, previousOK := readUserAuditState(item.target, item.before)
-	if !previousOK || !sameUserAuditState(current, previous) || !item.actor.Valid || next.ID != current.ID ||
+	if !previousOK || !sameUserAuditState(current, previous) || (item.action != "user.restore_rebind" && !item.actor.Valid) || next.ID != current.ID ||
 		next.Username != current.Username || next.CreatedAt != current.CreatedAt || next.UpdatedAt < current.UpdatedAt {
 		return false
 	}
 	actorState, actorOK := states[item.actor.Int64]
 	switch item.action {
+	case "user.restore_rebind":
+		return !item.actor.Valid && item.method == AuthMethodSystem && next.Role == current.Role && next.Status == current.Status &&
+			next.AuthVersion == current.AuthVersion+1 && next.Password != current.Password
 	case "user.password.change":
 		return item.method == AuthMethodSession && item.actor.Int64 == item.target && current.Status == UserStatusActive && !current.ResetRequired &&
 			next.Role == current.Role && next.Status == current.Status && !next.ResetRequired && next.AuthVersion == current.AuthVersion+1 && next.Password != current.Password
@@ -553,9 +584,9 @@ func (m *Manager) verifyUserAuthorityProjectionsTx(ctx context.Context, tx *sql.
 	if err != nil {
 		return err
 	}
-	actions := "'install.bootstrap', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+	actions := "'install.bootstrap', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require', 'user.restore_rebind'"
 	if boundary.eventID != 0 {
-		actions = "'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require'"
+		actions = "'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require', 'user.restore_rebind'"
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_id, action, before_json, after_json FROM m1_audit_events WHERE event_id > ? AND target_type = 'user' AND action IN (`+actions+`) ORDER BY event_id`, boundary.eventID)
 	if err != nil {

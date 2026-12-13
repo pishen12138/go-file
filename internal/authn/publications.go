@@ -1475,15 +1475,6 @@ func (m *Manager) verifyCurrentPublicResourceTx(ctx context.Context, tx *sql.Tx,
 	if current.State != "active" {
 		return ErrAuditIntegrity
 	}
-	row := tx.QueryRowContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash
-		FROM m1_audit_events WHERE target_type = 'resource_v2' AND target_id = ? AND action IN ('resource_v2.initialize', 'resource_v2.replace') ORDER BY event_id DESC LIMIT 1`, strconv.FormatInt(resourceID, 10))
-	_, occurred, _, _, record, err := m.verifyStoredAuditEventRowAt(row)
-	after, afterOK := readResourceV2MutationAuditState(record.Event.After)
-	if err != nil || !afterOK || occurred != current.UpdatedAt || record.Event.Result != "success" || record.ActorUserID == nil || *record.ActorUserID != ownerID ||
-		after.binding != m.resourceV2Binding(current) || after.metadataBinding != m.resourceV2MetadataBinding(current) || after.state != current.State ||
-		after.createdAt != current.CreatedAt || after.ownerID != ownerID || after.updatedAt != current.UpdatedAt || after.recycledAt != nil {
-		return ErrAuditIntegrity
-	}
 	for _, item := range current.Tags {
 		if err := m.verifyCurrentPublicTagTx(ctx, tx, item.Tag); err != nil {
 			return err
@@ -1499,7 +1490,19 @@ func (m *Manager) verifyCurrentPublicResourceTx(ctx context.Context, tx *sql.Tx,
 	if err := m.verifyPublicContentBlobTx(ctx, tx, legacy); err != nil {
 		return err
 	}
-	if err := m.verifyCurrentPublicBlobAuditTx(ctx, tx, legacy); err != nil {
+	// Recycle and restore update both projections without a resource_v2.replace event.
+	rootID, err := m.readContentAuthorityRootTx(ctx, tx, ownerID, false)
+	if err != nil {
+		return err
+	}
+	cutoverID, err := contentAuthorityCutoverEventTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := m.verifyResourceV2AuditReplayTx(ctx, tx, legacy, current, rootID, cutoverID); err != nil {
+		return err
+	}
+	if err := m.verifyResourceArtifactAuthorityTx(ctx, tx, legacy.restoreRecord()); err != nil {
 		return err
 	}
 	if err := m.verifyCurrentPublicUserTx(ctx, tx, ownerID, true); err != nil {
@@ -1537,37 +1540,6 @@ func (m *Manager) verifyCurrentPublicTagTx(ctx context.Context, tx *sql.Tx, tag 
 	after, ok := readTagMutationAuditState(record.Event.After)
 	if err != nil || !ok || record.Event.Action == "tag.delete" || occurred != tag.UpdatedAt || record.ActorUserID == nil || *record.ActorUserID != tag.OwnerID ||
 		after.binding != m.tagBinding(tag) || after.createdAt != tag.CreatedAt || after.ownerID != tag.OwnerID || after.updatedAt != tag.UpdatedAt {
-		return ErrAuditIntegrity
-	}
-	return nil
-}
-
-func (m *Manager) verifyCurrentPublicBlobAuditTx(ctx context.Context, tx *sql.Tx, projection resourceProjection) error {
-	var restorePresent int64
-	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (SELECT 1 FROM m1_audit_events WHERE target_type = 'upload' AND target_id = ? AND action = 'upload.restore_rebind') THEN 1 ELSE 0 END`, projection.StorageKey).Scan(&restorePresent); err != nil || restorePresent != 0 && restorePresent != 1 {
-		return ErrAuditIntegrity
-	}
-	if restorePresent == 0 {
-		row := tx.QueryRowContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash
-			FROM m1_audit_events WHERE target_type = 'resource' AND target_id = ? AND action IN ('resource.create', 'resource.authority_transition') ORDER BY event_id DESC LIMIT 1`, strconv.FormatInt(projection.ResourceID, 10))
-		_, _, _, _, record, err := m.verifyStoredAuditEventRowAt(row)
-		binding, bindingOK := auditStringField(record.Event.After, "binding")
-		if err != nil || !bindingOK || binding != hex.EncodeToString(m.resourceProjectionBinding(projection)) {
-			return ErrAuditIntegrity
-		}
-		return nil
-	}
-	row := tx.QueryRowContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash
-		FROM m1_audit_events WHERE target_type = 'upload' AND target_id = ? AND action = 'upload.restore_rebind' ORDER BY event_id DESC LIMIT 1`, projection.StorageKey)
-	_, _, _, _, record, err := m.verifyStoredAuditEventRowAt(row)
-	artifactID, artifactOK := auditStringField(record.Event.After, "artifact_id")
-	identity, identityOK := auditStringField(record.Event.After, "artifact_identity")
-	ownerID, ownerOK := auditIntegerField(record.Event.After, "owner_id")
-	resourceID, resourceOK := auditIntegerField(record.Event.After, "resource_id")
-	size, sizeOK := auditIntegerField(record.Event.After, "size")
-	checksum, checksumOK := auditStringField(record.Event.After, "sha256")
-	if err != nil || !artifactOK || artifactID != projection.ArtifactID || !identityOK || identity != projection.ArtifactIdentity.String || !ownerOK || ownerID != projection.OwnerID ||
-		!resourceOK || resourceID != projection.ResourceID || !sizeOK || size != projection.ExpectedSize || !checksumOK || checksum != hex.EncodeToString(projection.SHA256) {
 		return ErrAuditIntegrity
 	}
 	return nil

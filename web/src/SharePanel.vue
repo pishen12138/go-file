@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { copyText } from "./linkTools";
 import {
   parseShareCreation, parseSharePage, parseSharePolicy, parseShareRevocation,
   type ShareCreation, type ShareCreateInput, type ShareManagement, type SharePolicy, type ShareTargetType
@@ -21,7 +22,7 @@ const nextBeforeID = ref<number | null>(null);
 const expiry = ref("");
 const maxDownloads = ref("");
 const creation = ref<ShareCreation | null>(null);
-const copied = ref<"" | "detail" | "download">("");
+const copied = ref<"" | "detail" | "download" | "failed">("");
 const confirmingID = ref<number | null>(null);
 const blockedIDs = ref<number[]>([]);
 const createBlocked = ref(false);
@@ -132,7 +133,7 @@ function validInput(): ShareCreateInput | null {
 }
 
 async function createShare() {
-  if (busy.value || policyLoading.value || createBlocked.value || !policy.value?.can_create_private_share || target.value?.targetType === "folder" && !policy.value.can_share_folder) return;
+  if (busy.value || loading.value || policyLoading.value || createBlocked.value || !policy.value?.can_create_private_share || target.value?.targetType === "folder" && !policy.value.can_share_folder) return;
   const input = validInput();
   if (!input) return;
   const requestEpoch = epoch;
@@ -169,25 +170,36 @@ async function findShare(shareID: number, requestEpoch: number): Promise<ShareMa
   return null;
 }
 
+async function confirmedRevocation(shareID: number, requestEpoch: number) {
+  if (!authenticated.value || requestEpoch !== epoch) return;
+  confirmingID.value = null;
+  if (creation.value?.share.id === shareID) clearCapability();
+  const refreshed = await load(false);
+  if (!authenticated.value || requestEpoch !== epoch) return;
+  if (refreshed) setStatus("success", text.value.revokedOK);
+  else {
+    shares.value = shares.value.filter(item => item.id !== shareID);
+    setStatus("error", `${text.value.revokedOK} ${text.value.unavailable}`);
+  }
+}
+
 async function revoke(share: ShareManagement) {
-  if (share.status === "revoked" || busy.value || blockedIDs.value.includes(share.id)) return;
+  if (share.status === "revoked" || busy.value || loading.value || blockedIDs.value.includes(share.id)) return;
   if (confirmingID.value !== share.id) { confirmingID.value = share.id; return; }
   const requestEpoch = epoch;
   busy.value = true;
   setStatus("", "");
   try {
     parseShareRevocation(await window.gfsShareAPI.revoke(share.id), share.id);
-    if (!authenticated.value || requestEpoch !== epoch) return;
-    confirmingID.value = null;
-    await load(false);
-    setStatus("success", text.value.revokedOK);
+    await confirmedRevocation(share.id, requestEpoch);
   } catch (error) {
     if (!authenticated.value || requestEpoch !== epoch) return;
     if (uncertain(error)) {
       try {
         const current = await findShare(share.id, requestEpoch);
-        if (current?.status === "revoked") { await load(false); confirmingID.value = null; setStatus("success", text.value.revokedOK); return; }
+        if (current?.status === "revoked") { await confirmedRevocation(share.id, requestEpoch); return; }
       } catch { /* Block the target below. */ }
+      if (!authenticated.value || requestEpoch !== epoch) return;
       blockedIDs.value = [...new Set([...blockedIDs.value, share.id])];
       setStatus("uncertain", text.value.uncertainRevoke);
     } else setStatus("error", text.value.failed);
@@ -197,17 +209,10 @@ async function revoke(share: ShareManagement) {
 }
 
 async function copy(value: string, kind: "detail" | "download") {
-  let success = false;
-  if (navigator.clipboard) try { await navigator.clipboard.writeText(value); success = true; } catch { success = false; }
-  if (!success) {
-    const field = document.createElement("textarea");
-    field.value = value;
-    field.className = "share-copy-field";
-    field.setAttribute("readonly", "");
-    document.body.append(field);
-    try { field.select(); success = document.execCommand("copy"); } finally { field.remove(); }
-  }
-  copied.value = success ? kind : "";
+  const current = creation.value;
+  if (!current || !dialog.value?.open) return;
+  const success = await copyText(value, dialog.value);
+  if (creation.value === current) copied.value = success ? kind : "failed";
 }
 
 function stateLabel(state: ShareManagement["status"]): string { return state === "active" ? text.value.active : state === "expired" ? text.value.expired : text.value.revoked; }
@@ -282,11 +287,12 @@ onBeforeUnmount(() => {
       <form class="share-manager-form" @submit.prevent="createShare">
         <label><span>{{ text.expiry }}</span><input v-model="expiry" name="share-expiry" type="datetime-local" step="1" required></label>
         <label><span>{{ text.downloads }}</span><input v-model="maxDownloads" name="share-max-downloads" type="number" min="1" :max="policy?.max_share_downloads || undefined" step="1" inputmode="numeric"><small>{{ policy?.max_share_downloads ? format(text.limited, { max: policy.max_share_downloads }) : text.unlimited }}</small></label>
-        <button class="button button-primary" type="submit" :disabled="busy || policyLoading || createBlocked || !policy?.can_create_private_share || target?.targetType === 'folder' && !policy.can_share_folder">{{ busy ? text.creating : text.create }}</button>
+        <button class="button button-primary" type="submit" :disabled="busy || loading || policyLoading || createBlocked || !policy?.can_create_private_share || target?.targetType === 'folder' && !policy.can_share_folder">{{ busy && !confirmingID ? text.creating : text.create }}</button>
       </form>
       <p v-if="statusMessage" class="status-line" :class="{ error: statusKind === 'error' || statusKind === 'uncertain' }" :role="statusKind === 'error' ? 'alert' : 'status'">{{ statusMessage }}</p>
       <aside v-if="creation" ref="capabilityPanel" class="share-manager-capability" tabindex="-1" aria-live="polite">
         <p class="one-time-label">{{ text.once }}</p>
+        <p v-if="copied === 'failed'" role="alert">{{ locale === 'en' ? 'Copy failed. Select the URL and copy manually.' : '复制失败，请选中地址手动复制。' }}</p>
         <div><strong>{{ text.detail }}</strong><output>{{ creation.detail_url }}</output><button class="button button-secondary" type="button" @click="copy(creation.detail_url, 'detail')">{{ copied === 'detail' ? text.copied : text.copy }}</button></div>
         <div v-if="creation.download_url"><strong>{{ text.direct }}</strong><output>{{ creation.download_url }}</output><button class="button button-secondary" type="button" @click="copy(creation.download_url!, 'download')">{{ copied === 'download' ? text.copied : text.copy }}</button></div>
         <button class="button button-quiet" type="button" @click="clearCapability">{{ text.dismiss }}</button>
@@ -301,7 +307,7 @@ onBeforeUnmount(() => {
         <li v-for="share in shares" :key="share.id" :class="{ current: target && share.target_type === target.targetType && share.target_id === target.targetID }">
           <div class="share-manager-identity"><strong>{{ format(text.share, { id: share.id }) }}</strong><span>{{ targetLabel(share) }}</span><span class="share-manager-state" :data-state="share.status">{{ stateLabel(share.status) }}</span></div>
           <dl><div><dt>{{ text.created }}</dt><dd>{{ date(share.created_at) }}</dd></div><div><dt>{{ text.expires }}</dt><dd>{{ date(share.expires_at) }}</dd></div><div><dt>{{ text.views }}</dt><dd>{{ share.page_views }}</dd></div><div><dt>{{ text.used }}</dt><dd>{{ share.consumed_downloads }}</dd></div><div><dt>{{ text.remaining }}</dt><dd>{{ share.remaining_downloads ?? text.unlimitedValue }}</dd></div></dl>
-          <button v-if="share.status !== 'revoked'" class="button button-danger" type="button" :disabled="busy || blockedIDs.includes(share.id)" @click="revoke(share)">{{ busy && confirmingID === share.id ? text.revoking : confirmingID === share.id ? text.confirm : text.revoke }}</button>
+          <button v-if="share.status !== 'revoked'" class="button button-danger" type="button" :disabled="busy || loading || blockedIDs.includes(share.id)" @click="revoke(share)">{{ busy && confirmingID === share.id ? text.revoking : confirmingID === share.id ? text.confirm : text.revoke }}</button>
         </li>
       </ul>
       <button v-if="hasMore" class="button button-secondary share-manager-more" type="button" :disabled="loading || busy" @click="load(true)">{{ text.more }}</button>

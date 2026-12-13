@@ -13,14 +13,37 @@ supported transports. This directory still reflects the transitional security
 MVP implementation. A target appearing in the V1 matrix does not mean the
 corresponding current asset has passed V1 acceptance.
 
-This directory contains two separate deployment topologies:
+For a new isolated installation using encrypted snapshots, choose one fixed-directory profile:
+
+| Application | SQLite | Oracle MySQL 8.4 in Compose |
+|---|---|---|
+| systemd | [Native installation](systemd/README.md) | [MySQL with systemd](systemd/MYSQL.md) |
+| Compose | [SQLite with Compose](systemd/SQLITE-COMPOSE.md) | [MySQL with Compose](systemd/MYSQL.md) |
+
+These profiles use `systemd/snapshot.py`. Keep the complete `systemd/` directory together:
+the MySQL template inherits the app service from `compose.sqlite.yml`. The historical
+quickstart volume archives and managed stack backups below are not interchangeable with these snapshots.
+As of 2026-11-01, Debian 13 isolated checks bound to one development source
+snapshot and application binary cover encrypted
+backup/restore, both MySQL application launch methods, Nginx proxy headers/log
+redaction, and same-schema upgrade/executable-failure fallback. MySQL itself
+still runs in Compose even with a native systemd application. These are
+development checks, not clean-host or release-candidate acceptance. See the
+[development evidence index](../docs/development-plan.md#统一开发快照回归2026-11-01)
+for exact source/binary hashes and results.
+
+The historical controllers below manage two separate Compose topologies:
 
 | Topology | Compose project | Database | Intended use |
 |---|---|---|---|
 | SQLite quickstart | `go-file-platform-quickstart` | SQLite in `app_data` | Local evaluation only |
 | Managed stack | `go-file-platform` | Pinned Oracle MySQL 8.4 | Deployment development and acceptance testing |
 
-Do not combine their Compose files, projects, volumes, or control scripts. The
+The new `systemd/compose.mysql.yml` fixed-directory profile is a third,
+independent development path, not an overlay for either historical controller.
+Its default project name overlaps the historical managed project: use a separate
+host/daemon or a unique instance name after checking existing resources. Do not
+combine their Compose files, projects, volumes, or control scripts. The
 quickstart has no supported backup or restore workflow. The managed stack has
 test-only backup plumbing, but no production-safe backup or complete restore.
 
@@ -339,6 +362,71 @@ sudo bash "$DEPLOY/gfpctl" "$ENV" down
 There is no supported reset command. Do not add `-v`, manually remove the
 volumes, or point managed scripts at the quickstart project. There is no
 supported quickstart backup or restore.
+
+An **isolated test-only** `gfpctl ENV backup RECIPIENT OUTPUT` /
+`gfpctl ENV restore IDENTITY BACKUP ADMIN` prototype is guarded by
+`GFP_ALLOW_QUICKSTART_RESTORE_TEST_ONLY=1` and currently accepts direct HTTP
+only. It holds the quickstart lifecycle lock, stops the app before copying the
+SQLite/data and secret volumes, writes an age-encrypted test archive with a
+versioned SHA-256 inventory, and requires absent quickstart volumes for restore.
+The restore operator runs without a network or published ports; failure leaves
+the secrets volume marked pending so normal `up` cannot initialize it. The
+recovery password is read from a terminal; the protected-file hook
+`GFP_QUICKSTART_TEST_PASSWORD_FILE` is only for isolated test automation.
+The temporary plaintext staging area is root-only and erased on normal exit;
+an interrupted host may require manual cleanup. Do not use this prototype for
+production data or existing quickstart instances. It does not restore
+deployment assets or direct TLS/proxy identity. Isolated multi-account HTTP
+drills have restored Blob/thumbnail Derivative bytes, revoked old Sessions,
+scoped API Tokens, file/folder Shares and Publications, and confirmed
+revocation survives restart. Tampered ciphertext, missing Blob/key and an
+invalid recovery administrator were rejected; the last left a pending marker
+that blocked `up`. These are Debian 13 development drills, not target-host or
+P10 candidate acceptance. The explicit test-only
+`GFP_QUICKSTART_TEST_INTERRUPT_AFTER_PENDING=1` hook stops the restore process
+after creating the pending marker. Its SIGTERM fail-closed drill and the
+missing-manifest test passed on Debian 13 in development, including restart
+revocation and cleanup. `GFP_QUICKSTART_TEST_INTERRUPT_AFTER_COPY=1` also
+passed at the point after both volumes are copied but before offline
+finalization: the copied database/files remained gated by pending. A manifest
+with valid JSON but an incorrect schema value was rejected before allocation.
+These checks do not establish power-loss, SIGKILL, every crash-point or invalid
+JSON coverage.
+Deployment assets and other deployment/database combinations remain open.
+
+The isolated drill also tests `GFP_QUICKSTART_TEST_INTERRUPT_AFTER_FINALIZE=1`:
+after the offline operator succeeds, SIGTERM leaves pending in place and `up`
+still refuses startup. Do not manually remove pending to bypass a failed or
+interrupted restore. The disposable drill removes only its own failed volumes
+and retries from the original encrypted backup; this is not an in-place resume
+procedure for an existing installation.
+
+### Recovery control assets (development procedure)
+
+The snapshot does not contain its restore controller. Preserve a trusted copy of
+the matching deployment tree and environment configuration separately, encrypted
+before transfer, together with access to the exact application/helper image
+digests and the age identity. Keep the identity separate from the backup.
+On an isolated empty target, reconstruct the controller in a root-owned protected
+directory and restore the exact environment bytes: the snapshot verifier checks
+both the environment and image identity before allocating volumes. Verify the
+host, image availability and absence of project resources before restoring.
+Complete offline finalization before `up`, then check readiness, content hashes,
+old-credential/link rejection and restart persistence.
+
+A Debian 13 drill independently encrypted the deployment tree and configuration,
+deleted their originals, reconstructed the tree at a new path, then used it for
+the full restore and restart checks. The images, age identity and Docker host
+remained available. This proves control-asset reconstruction on that host, not
+clean-host recovery, independent image retrieval, TLS/proxy recovery or a
+production-supported runbook.
+
+A subsequent same-host drill removed the application image/tag, proved its
+image ID absent from a successful Docker image listing, then pulled the exact
+backup-bound digest from the isolated loopback registry. Image ID and RepoDigest
+matched before restore; content, credential revocation, restart and cleanup
+checks passed. Registry storage and cached layers remained available (the pull
+reported existing layers), so this is not a cold-image or independent-host test.
 
 ## Managed MySQL stack
 

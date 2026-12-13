@@ -70,7 +70,8 @@ type dockerContainerInspection struct {
 }
 
 type dockerImageInspection struct {
-	ID string
+	ID          string
+	RepoDigests []string
 }
 
 type dockerContainerBinding struct {
@@ -294,7 +295,8 @@ func verifyMySQLStorageQuota(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return errors.New("MySQL quota upload settlement failed")
 	}
-	unlimited, egressLimit, bandwidth := int64(0), int64(100), int64(25)
+	// Six settled bytes and two three-byte reservations exhaust this bucket.
+	unlimited, egressLimit, bandwidth := int64(0), int64(12), int64(25)
 	if _, err := manager.ReplaceUserPolicyOverride(ctx, credentials.Session.Actor, authn.ReplaceUserPolicyOverrideRequest{UserID: admin.ID, ExpectedPolicyVersion: 2, NumericLimits: authn.NullablePolicyLimits{StorageQuotaBytes: &unlimited, MaxFileCount: &unlimited, MonthlyEgressBytes: &egressLimit, DownloadBandwidthBPS: &bandwidth}, Audit: authn.AuditMetadata{RequestID: "mysql84-quota-unlimited", Source: authn.SourceWeb}}); err != nil {
 		return errors.New("setting the MySQL explicit unlimited override failed")
 	}
@@ -458,7 +460,7 @@ func verifyMySQLTrafficLedger(ctx context.Context, db *sql.DB, manager *authn.Ma
 		return fmt.Errorf("settling the authenticated MySQL traffic download failed: %w", err)
 	}
 	myStats, err := manager.GetMyStats(ctx, actor)
-	if err != nil || myStats.Storage.CommittedBytes != 7 || myStats.Storage.ReservedBytes != 0 || myStats.MonthlyEgress.CommittedBytes != 6 || myStats.MonthlyEgress.ReservedBytes != 0 || myStats.MonthlyEgress.LimitBytes != 100 || myStats.EffectiveDownloadBandwidthBPS != 25 {
+	if err != nil || myStats.Storage.CommittedBytes != 7 || myStats.Storage.ReservedBytes != 0 || myStats.MonthlyEgress.CommittedBytes != 6 || myStats.MonthlyEgress.ReservedBytes != 0 || myStats.MonthlyEgress.LimitBytes != 12 || myStats.EffectiveDownloadBandwidthBPS != 25 {
 		return fmt.Errorf("MySQL personal traffic stats differ: stats=%+v err=%v", myStats, err)
 	}
 	adminStats, err := manager.GetAdminStats(ctx, actor)
@@ -476,10 +478,28 @@ func verifyMySQLTrafficLedger(ctx context.Context, db *sql.DB, manager *authn.Ma
 	if err != nil {
 		return fmt.Errorf("creating the admitted MySQL predecessor traffic attempt failed: %w", err)
 	}
-	predecessorWrite, err := manager.AdmitResourceDownload(ctx, actor, resource.ResourceID)
-	if err != nil {
-		return fmt.Errorf("creating the write-intent MySQL predecessor traffic attempt failed: %w", err)
+	type admission struct {
+		download authn.ResourceDownloadDescriptor
+		err      error
 	}
+	start := make(chan struct{})
+	results := make(chan admission, 2)
+	for range 2 {
+		go func() {
+			<-start
+			d, err := manager.AdmitResourceDownload(ctx, actor, resource.ResourceID)
+			results <- admission{d, err}
+		}()
+	}
+	close(start)
+	winner, denied := <-results, <-results
+	if winner.err != nil {
+		winner, denied = denied, winner
+	}
+	if winner.err != nil || !errors.Is(denied.err, authn.ErrTrafficQuotaExceeded) {
+		return fmt.Errorf("MySQL last monthly allowance: %v, %v", winner.err, denied.err)
+	}
+	predecessorWrite := winner.download
 	if err := manager.CommitResourceDownload(ctx, actor, predecessorWrite); err != nil {
 		return fmt.Errorf("committing the MySQL predecessor traffic attempt failed: %w", err)
 	}
@@ -763,10 +783,10 @@ func verifyPinnedMySQLContainer(ctx context.Context, dsn, containerID string, ex
 		return dockerContainerBinding{}, errors.New("the MySQL proof container inspection is invalid")
 	}
 	inspection := inspections[0]
-	if inspection.ID == "" || inspection.Image == "" || inspection.Config.Image != oracleMySQL84ImageDigest || !inspection.State.Running || inspection.State.StartedAt == "" {
+	if inspection.ID == "" || inspection.Image == "" || !pinnedMySQLReference(inspection.Config.Image) || !inspection.State.Running || inspection.State.StartedAt == "" {
 		return dockerContainerBinding{}, errors.New("the MySQL proof container is not a running pinned container")
 	}
-	imageCommand := exec.CommandContext(inspectContext, "docker", "image", "inspect", oracleMySQL84ImageDigest)
+	imageCommand := exec.CommandContext(inspectContext, "docker", "image", "inspect", inspection.Config.Image)
 	imageOutput, err := imageCommand.Output()
 	if err != nil {
 		return dockerContainerBinding{}, errors.New("inspecting the pinned MySQL proof image failed")
@@ -774,6 +794,15 @@ func verifyPinnedMySQLContainer(ctx context.Context, dsn, containerID string, ex
 	var images []dockerImageInspection
 	if json.Unmarshal(imageOutput, &images) != nil || len(images) != 1 || images[0].ID == "" || inspection.Image != images[0].ID {
 		return dockerContainerBinding{}, errors.New("the MySQL proof container does not use the resolved pinned image")
+	}
+	resolved := false
+	for _, digest := range images[0].RepoDigests {
+		if pinnedMySQLReference(digest) {
+			resolved = true
+		}
+	}
+	if !resolved {
+		return dockerContainerBinding{}, errors.New("the MySQL proof image has no repository-pinned content digest")
 	}
 	binding := dockerContainerBinding{
 		ID:           inspection.ID,
@@ -814,6 +843,24 @@ func verifyPinnedMySQLContainer(ctx context.Context, dsn, containerID string, ex
 		}
 	}
 	return dockerContainerBinding{}, errors.New("the MySQL proof DSN does not resolve to the inspected container")
+}
+
+func pinnedMySQLReference(reference string) bool {
+	// A registry mirror may change the repository, never the pinned content digest.
+	return reference == oracleMySQL84ImageDigest || strings.HasSuffix(reference, "/"+oracleMySQL84ImageDigest)
+}
+
+func TestPinnedMySQLReference(t *testing.T) {
+	for _, reference := range []string{oracleMySQL84ImageDigest, "127.0.0.1:5501/library/" + oracleMySQL84ImageDigest} {
+		if !pinnedMySQLReference(reference) {
+			t.Fatalf("pinned reference rejected: %s", reference)
+		}
+	}
+	for _, reference := range []string{"mysql:8.4", "mysql@sha256:" + strings.Repeat("0", 64), oracleMySQL84ImageDigest + ":tag", "not-" + oracleMySQL84ImageDigest} {
+		if pinnedMySQLReference(reference) {
+			t.Fatalf("unpinned reference accepted: %s", reference)
+		}
+	}
 }
 
 func hostBindingMatchesIP(host string, requested net.IP) bool {
@@ -1963,7 +2010,7 @@ func verifyAuthnAuditFoundation(ctx context.Context, db *sql.DB) error {
 	}
 	maintenance, err := authn.NewMaintenance(authn.MaintenanceOptions{
 		DB: db, Dialect: migrate.MySQL, Clock: time.Now, Keys: keys, ShareHMACKey: shareKey,
-		SessionIdle: authn.SessionIdleLifetime, SessionAbsolute: authn.SessionAbsoluteLifetime,
+		Random: rand.Reader, PasswordHasher: hasher, SessionIdle: authn.SessionIdleLifetime, SessionAbsolute: authn.SessionAbsoluteLifetime,
 	})
 	if err != nil {
 		return errors.New("constructing MySQL restore maintenance failed")
@@ -2008,11 +2055,25 @@ func verifyAuthnAuditFoundation(ctx context.Context, db *sql.DB) error {
 	if _, err := maintenance.VerifyAuditChain(ctx); err != nil {
 		return errors.New("maintenance audit verification rejected the rebound MySQL restore")
 	}
-	if err := maintenance.FinalizeRestore(ctx); err != nil {
+	if err := maintenance.FinalizeRestore(ctx, "liveproof-admin", []byte("new mysql84 recovery password")); err != nil {
 		return errors.New("finalizing the MySQL restore failed")
 	}
 	if err := maintenance.VerifyRestoreComplete(ctx); err != nil {
 		return errors.New("the finalized MySQL restore audit chain failed verification")
+	}
+	preauth, err = manager.BeginLogin(ctx, metadata)
+	if err != nil {
+		return errors.New("starting the old-password MySQL restore proof failed")
+	}
+	if _, err := manager.Login(ctx, authn.LoginRequest{Username: "liveproof-admin", Password: passwordValue, PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: metadata}); !errors.Is(err, authn.ErrInvalidCredentials) {
+		return errors.New("the snapshot MySQL administrator password still authenticates after restore")
+	}
+	preauth, err = manager.BeginLogin(ctx, metadata)
+	if err != nil {
+		return errors.New("starting the new-password MySQL restore proof failed")
+	}
+	if _, err := manager.Login(ctx, authn.LoginRequest{Username: "liveproof-admin", Password: []byte("new mysql84 recovery password"), PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: metadata}); err != nil {
+		return errors.New("the new MySQL recovery administrator password did not authenticate")
 	}
 	if _, err := manager.VerifyAuditChain(ctx); err != nil {
 		return errors.New("normal audit verification rejected the finalized MySQL restore")

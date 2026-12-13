@@ -161,9 +161,19 @@ func verifyMySQL84ResourceRestore(t *testing.T, ctx context.Context, db, competi
 	if _, err := manager.GetShareV2Metadata(ctx, share.Token); !errors.Is(err, authn.ErrNotFound) {
 		t.Fatalf("P6 direct Share bearer remained valid after restore: %v", err)
 	}
+	published, err := manager.PublishResource(ctx, actor, authn.PublishResourceRequest{ResourceID: resource.ResourceID, Audit: mysqlShareV2Audit("mysql84-p6-publish-restored")})
+	if err != nil || published.Publication == nil {
+		t.Fatalf("publishing restored MySQL resource: %v", err)
+	}
+	if descriptor, err := manager.ResolvePublicDownload(ctx, published.Publication.PublicID); err != nil || descriptor.ResourceID != resource.ResourceID {
+		t.Fatalf("public download after MySQL restore: %v", err)
+	}
 	clock.advance()
 	if err := manager.DeleteResource(ctx, actor, resource.ResourceID, mysqlShareV2Audit("mysql84-p6-delete-second")); err != nil {
 		t.Fatalf("second P6 delete: %v", err)
+	}
+	if _, err := manager.ResolvePublicDownload(ctx, published.Publication.PublicID); !errors.Is(err, authn.ErrNotFound) {
+		t.Fatalf("public download after second MySQL recycle: %v", err)
 	}
 	check(authn.ResourceStatusDeleted)
 	if err := db.QueryRowContext(ctx, `SELECT purge_after FROM recycle_entries WHERE resource_id = ?`, resource.ResourceID).Scan(&purgeAfter); err != nil {
@@ -324,6 +334,81 @@ func verifyMySQL84ResourceRestore(t *testing.T, ctx context.Context, db, competi
 	}
 	if index != len(want) {
 		t.Fatalf("P6 lifecycle audit event count = %d, want %d", index, len(want))
+	}
+	verifyMySQLPublicHistory(t, ctx, competitorDB, competitor, manager, service, actor, clock)
+}
+
+func verifyMySQLPublicHistory(t *testing.T, ctx context.Context, db *sql.DB, reader, writer *authn.Manager, service *intake.Service, actor authn.Actor, clock *mysqlContentProofClock) {
+	// The competitor pool has one connection; session counters exclude fixture writes.
+	selects := func() int {
+		var name string
+		var count int
+		if err := db.QueryRowContext(ctx, `SHOW SESSION STATUS LIKE 'Com_select'`).Scan(&name, &count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	resource, err := uploadMySQLContentProofResource(ctx, writer, service, actor, "history.txt", "public read history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := writer.GetRootFolder(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := reader.RegisterRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	for round := 0; round <= 4; round++ {
+		if round > 0 {
+			clock.advance()
+			if _, err := writer.ReplaceResourceV2(ctx, actor, authn.ReplaceResourceV2Request{ResourceID: resource.ResourceID, FolderID: root.ID, Name: "history.txt", Title: strconv.Itoa(round), Audit: mysqlShareV2Audit("history-edit")}); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.DeleteResource(ctx, actor, resource.ResourceID, mysqlShareV2Audit("history-delete")); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.RestoreResource(ctx, actor, resource.ResourceID, mysqlShareV2Audit("history-restore")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if round == 2 || round == 3 {
+			continue
+		}
+		published, err := writer.PublishResource(ctx, actor, authn.PublishResourceRequest{ResourceID: resource.ResourceID, Audit: mysqlShareV2Audit("history-publish")})
+		if err != nil || published.Publication == nil {
+			t.Fatalf("history publish: %v", err)
+		}
+		id := published.Publication.PublicID
+		before, start := selects(), time.Now()
+		measure := func(op string) {
+			elapsed := time.Since(start)
+			after := selects()
+			t.Logf("cycles=%d %s selects=%d elapsed=%v", round, op, after-before, elapsed)
+			before, start = after, time.Now()
+		}
+		if page, err := reader.ListPublications(ctx, authn.PublicPublicationQuery{Limit: 1}); err != nil || len(page.Publications) != 1 || page.Publications[0].PublicID != id {
+			t.Fatalf("history list: %v", err)
+		}
+		measure("list")
+		if _, err := reader.GetPublicPublication(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		measure("detail")
+		d, err := reader.ResolvePublicDownload(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err = reader.AdmitPublicDownload(ctx, id, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		measure("resolve+admit")
+		if err := reader.ReleaseTrafficDownload(ctx, d.TrafficAttemptID); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

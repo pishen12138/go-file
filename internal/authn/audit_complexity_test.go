@@ -445,6 +445,81 @@ func tokenCreationAuditFixture(ownerID int64) auditRecord {
 	return auditRecord{ActorUserID: &ownerID, AuthMethod: AuthMethodSession, Metadata: requestAudit(SourceWeb), Event: auditEvent{TargetType: "api_token", TargetID: "1", Action: "token.create", Result: "success", Reason: "api_token_created", After: map[string]interface{}{"auth_version": int64(1), "binding": strings.Repeat("a", 64), "created_at": int64(1), "expires_at": int64(2), "scopes": string(ScopeUpload), "user_id": ownerID}}}
 }
 
+func TestPublicReadHistory(t *testing.T) {
+	ctx := t.Context()
+	f := newShareV2TrafficTestFixture(t)
+	m, _ := countingManager(t, f.environment)
+	m.random = f.environment.manager.random // Counting fixture's fixed bytes collide across traffic attempts.
+	defer m.Close()
+	lease, err := m.RegisterRuntime(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	actor := f.ownerSession.Session.Actor
+	writer := f.environment.manager
+	root, err := writer.GetRootFolder(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := make(map[string]int)
+	for round := 0; round <= 4; round++ {
+		if round > 0 {
+			if _, err := writer.ReplaceResourceV2(ctx, actor, ReplaceResourceV2Request{ResourceID: f.resource.ID, FolderID: root.ID, Name: "history.txt", Title: strconv.Itoa(round), Audit: requestAudit(SourceWeb)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.DeleteResource(ctx, actor, f.resource.ID, requestAudit(SourceWeb)); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.RestoreResource(ctx, actor, f.resource.ID, requestAudit(SourceWeb)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if round != 0 && round != 1 && round != 4 {
+			continue
+		}
+		state, err := writer.PublishResource(ctx, actor, PublishResourceRequest{ResourceID: f.resource.ID, Audit: requestAudit(SourceWeb)})
+		if err != nil || state.Publication == nil {
+			t.Fatalf("publish: %v", err)
+		}
+		id := state.Publication.PublicID
+		auditStatementCounter.reset()
+		start := time.Now()
+		measure := func(op string) {
+			elapsed := time.Since(start)
+			queries, rows := auditStatementCounter.snapshot()
+			t.Logf("cycles=%d %s statements=%d rows=%d elapsed=%v", round, op, len(queries), rows, elapsed)
+			if round == 1 {
+				baseline[op] = len(queries)
+			} else if round > 1 && len(queries) > baseline[op] {
+				t.Errorf("%s queries grew with recycle history: %d -> %d", op, baseline[op], len(queries))
+			}
+			auditStatementCounter.reset()
+			start = time.Now()
+		}
+		if page, err := m.ListPublications(ctx, PublicPublicationQuery{Limit: 1}); err != nil || len(page.Publications) != 1 || page.Publications[0].PublicID != id {
+			t.Fatalf("list: %v", err)
+		}
+		measure("list")
+		if _, err := m.GetPublicPublication(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		measure("detail")
+		d, err := m.ResolvePublicDownload(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err = m.AdmitPublicDownload(ctx, id, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		measure("resolve+admit")
+		if err := m.ReleaseTrafficDownload(ctx, d.TrafficAttemptID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func countingManager(t *testing.T, environment testEnvironment) (*Manager, *sql.DB) {
 	t.Helper()
 	db, err := sql.Open(countingSQLiteDriverName, environment.dsn)

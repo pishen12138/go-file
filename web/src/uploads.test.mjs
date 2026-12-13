@@ -38,6 +38,7 @@ test("rejects unsafe IDs, malformed timestamps, and unsorted tags", () => {
 test("extracts only a safe reconciliation resource ID", () => {
   assert.deepEqual(uploadError({ status: 500, code: "commit_unknown", payload: { resource_id: 9 } }), { status: 500, code: "commit_unknown", resourceID: 9 });
   assert.equal(uploadError({ status: 500, code: "commit_unknown", payload: { resource_id: Number.MAX_SAFE_INTEGER + 1 } }).resourceID, null);
+  assert.equal(uploadError({ status: 500, code: "response_contract_mismatch", payload: { resource_id: 9 } }).resourceID, null);
 });
 
 test("binds an image upload publication response", () => {

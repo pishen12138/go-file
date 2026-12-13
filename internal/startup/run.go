@@ -78,7 +78,7 @@ func run(ctx context.Context, args, environ []string, dependencies Dependencies,
 	case commandInstall:
 		return install(ctx, config, dependencies, goos, parsed.adminUsername, parsed.passwordFile)
 	case commandRestoreRebind:
-		return runRestoreRebind(ctx, config, dependencies, goos)
+		return runRestoreRebind(ctx, config, dependencies, goos, parsed.operand, parsed.passwordFile)
 	case commandLegacySeal:
 		return runLegacySeal(ctx, config, dependencies, goos, parsed.operand, parsed.passwordFile)
 	case commandResourceInspect:
@@ -514,7 +514,7 @@ func runLegacySeal(ctx context.Context, config Config, dependencies Dependencies
 	return nil
 }
 
-func runRestoreRebind(ctx context.Context, config Config, dependencies Dependencies, goos string) error {
+func runRestoreRebind(ctx context.Context, config Config, dependencies Dependencies, goos, username, passwordFile string) error {
 	if ctx == nil {
 		return startupFailure("validate context", errors.New("context is required"))
 	}
@@ -536,6 +536,26 @@ func runRestoreRebind(ctx context.Context, config Config, dependencies Dependenc
 	if len(config.BootstrapSecret) != 0 {
 		return startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
 	}
+	var passwordValue []byte
+	var err error
+	if passwordFile != "" {
+		if dependencies.ReadProtectedFile == nil {
+			return startupFailure("validate dependencies", errors.New("protected file reader is required"))
+		}
+		passwordValue, err = dependencies.ReadProtectedFile(passwordFile, password.MaxPasswordLength+1)
+	} else if dependencies.ReadHiddenPassword == nil {
+		err = errors.New("hidden password reader is required")
+	} else {
+		passwordValue, err = dependencies.ReadHiddenPassword()
+	}
+	if err == nil && !validInstallPassword(passwordValue) {
+		err = errors.New("password input is invalid")
+	}
+	if err != nil {
+		eraseBytes(passwordValue)
+		return startupFailure("read recovery administrator password", err)
+	}
+	defer eraseBytes(passwordValue)
 	db, err := OpenDatabase(ctx, config.DatabaseDialect, config.DatabaseSource, config.MySQLCAFile)
 	if err != nil {
 		return startupFailure("open database", err)
@@ -565,9 +585,14 @@ func runRestoreRebind(ctx context.Context, config Config, dependencies Dependenc
 		}
 		return startupFailure("inspect installation state", err)
 	}
+	sharedRandom := &synchronizedReader{reader: dependencies.Random}
+	hasher, err := password.New(password.Options{Rand: sharedRandom})
+	if err != nil {
+		return startupFailure("construct password hasher", err)
+	}
 	maintenance, err := authn.NewMaintenance(authn.MaintenanceOptions{
 		DB: db, Dialect: config.DatabaseDialect, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey,
-		SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+		Random: sharedRandom, PasswordHasher: hasher, SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
 	})
 	if err != nil {
 		return startupFailure("construct maintenance coordinator", err)
@@ -622,7 +647,7 @@ func runRestoreRebind(ctx context.Context, config Config, dependencies Dependenc
 	if err := intakeService.RebindRestoredArtifacts(ctx, store); err != nil {
 		return startupFailure("rebind restored artifacts", err)
 	}
-	if err := maintenance.FinalizeRestore(ctx); err != nil {
+	if err := maintenance.FinalizeRestore(ctx, username, passwordValue); err != nil {
 		return startupFailure("invalidate restored credentials", err)
 	}
 	if err := maintenance.VerifyRestoreComplete(ctx); err != nil {

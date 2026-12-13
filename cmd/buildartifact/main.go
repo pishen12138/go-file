@@ -14,7 +14,7 @@ import (
 	"go-file/internal/buildinfo"
 )
 
-const requiredGoVersion = "go1.26.7"
+const requiredGoVersion = "go1.26.12"
 
 type buildOptions struct {
 	artifact string

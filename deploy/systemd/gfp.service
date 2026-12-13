@@ -1,0 +1,26 @@
+[Unit]
+Description=Go File Platform
+After=network.target
+
+[Service]
+Type=simple
+User=gfp
+Group=gfp
+ExecStartPre=/usr/bin/test ! -e /etc/go-file-platform.restore-pending
+ExecStart=/usr/local/lib/go-file-platform/gfp serve --config /etc/go-file-platform/config.yaml
+WorkingDirectory=/var/lib/go-file-platform
+StateDirectory=go-file-platform
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=40s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/go-file-platform
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -786,7 +786,7 @@ func TestPostRestoreLegacyTokenCreationAuditIsRejected(t *testing.T) {
 	environment := newTestEnvironment(t, 3)
 	owner := bootstrapAdmin(t, environment)
 	finalizeEmptyRestore(t, environment)
-	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	session := beginAndLogin(t, environment, owner.Username, []byte("new recovery password for restore"), SourceWeb)
 	token := createToken(t, environment, session.Session.Actor, "legacy-post-restore", []Scope{ScopeUpload}, nil)
 
 	var eventID, occurred, authVersion int64
@@ -1079,7 +1079,7 @@ func TestV8IntakeCommitAndDeleteDualWrite(t *testing.T) {
 	if legacyIdentity != newIdentity || contentIdentity != newIdentity || restoredState != "recycled" {
 		t.Fatalf("restored projections legacy=%q content=%q state=%q", legacyIdentity, contentIdentity, restoredState)
 	}
-	if err := maintenance.FinalizeRestore(context.Background()); err != nil {
+	if err := maintenance.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); err != nil {
 		t.Fatalf("FinalizeRestore() error = %v", err)
 	}
 	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
@@ -1348,7 +1348,7 @@ func TestRestoreArtifactStoreAuditsExactIdentityCompareAndSwap(t *testing.T) {
 		t.Fatalf("LookupRestoreArtifact(current) = %+v, %v, found=%v", current, err, found)
 	}
 	currentBinding := intake.RestoreArtifactBinding{RestoreArtifactRecord: current, NewIdentity: current.PriorIdentity}
-	if err := maintenance.FinalizeRestore(context.Background()); err != nil {
+	if err := maintenance.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); err != nil {
 		t.Fatalf("FinalizeRestore() error = %v", err)
 	}
 	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
@@ -1380,6 +1380,7 @@ func TestFinalizeRestoreInvalidatesAllRestoredBearerAuthority(t *testing.T) {
 	owner := bootstrapAdmin(t, environment)
 	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
 	token := createToken(t, environment, session.Session.Actor, "restored", []Scope{ScopeUpload}, nil)
+	other, otherPassword := addUser(t, environment, "restored-other", RoleUser)
 	resource := insertStagedResource(t, environment, owner.ID, 43)
 	share, err := environment.manager.CreateShare(context.Background(), session.Session.Actor, resource.ID, nil, requestAudit(SourceWeb))
 	if err != nil {
@@ -1412,7 +1413,7 @@ func TestFinalizeRestoreInvalidatesAllRestoredBearerAuthority(t *testing.T) {
 		t.Fatalf("LookupRestoreArtifact() = %+v, %v, found=%v", record, err, found)
 	}
 	prepareAndCommitRestoreArtifact(t, store, record, record.PriorIdentity)
-	if err := maintenance.FinalizeRestore(context.Background()); err != nil {
+	if err := maintenance.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); err != nil {
 		t.Fatal(err)
 	}
 	if err := maintenance.VerifyRestoreComplete(context.Background()); err != nil {
@@ -1426,6 +1427,19 @@ func TestFinalizeRestoreInvalidatesAllRestoredBearerAuthority(t *testing.T) {
 	}
 	if _, err := environment.manager.ResolveShare(context.Background(), share.Token); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ResolveShare(after restore) error = %v, want ErrNotFound", err)
+	}
+	for username, oldPassword := range map[string][]byte{owner.Username: testPassword, other.Username: otherPassword} {
+		preauth, err := environment.manager.BeginLogin(context.Background(), requestAudit(SourceWeb))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := environment.manager.Login(context.Background(), LoginRequest{Username: username, Password: oldPassword, PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: requestAudit(SourceWeb)}); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("Login(%s old password) error = %v, want ErrInvalidCredentials", username, err)
+		}
+	}
+	var otherReset int64
+	if err := environment.db.QueryRow(`SELECT reset_required FROM m1_users WHERE id = ?`, other.ID).Scan(&otherReset); err != nil || otherReset != 1 {
+		t.Fatalf("restored ordinary user reset_required = %d, %v", otherReset, err)
 	}
 	var epoch int64
 	var activeSessions, activeTokens, activeShares int64
@@ -1460,7 +1474,7 @@ func TestFinalizeRestoreInvalidatesAllRestoredBearerAuthority(t *testing.T) {
 	loginCutoff, loginCutoffOK := auditIntegerField(after, "login_id_cutoff")
 	loginBound, loginBoundOK := auditIntegerField(after, "login_rows_bound")
 	loginProjection, loginProjectionOK := auditStringField(after, "login_projection")
-	if beforeJSON != fmt.Sprintf(`{"global_epoch":%d}`, beforeEpoch) || !auditExactFields(after, "anonymous_login_id_cutoff", "anonymous_login_rows_deleted", "api_id_cutoff", "api_projection", "api_rows_bound", "api_rows_revoked", "global_epoch", "login_id_cutoff", "login_projection", "login_rows_bound", "login_rows_revoked", "share_rows_revoked") ||
+	if beforeJSON != fmt.Sprintf(`{"global_epoch":%d}`, beforeEpoch) || !auditExactFields(after, "anonymous_login_id_cutoff", "anonymous_login_rows_deleted", "api_id_cutoff", "api_projection", "api_rows_bound", "api_rows_revoked", "global_epoch", "login_id_cutoff", "login_projection", "login_rows_bound", "login_rows_revoked", "share_rows_revoked", "recovery_user_id", "user_rows_rebound") ||
 		!anonymousCutoffOK || anonymousCutoff != pendingLogin.Session.SessionID || anonymousCutoff != loginCutoff || !anonymousDeletedOK || anonymousDeleted != 1 ||
 		!apiCutoffOK || apiCutoff != token.Metadata.ID || !apiBoundOK || apiBound != 1 || !apiProjectionOK || !validLowerHex(apiProjection, 64) ||
 		!loginCutoffOK || loginCutoff < session.Session.SessionID || !loginBoundOK || loginBound < 1 || !loginProjectionOK || !validLowerHex(loginProjection, 64) {
@@ -1470,13 +1484,178 @@ func TestFinalizeRestoreInvalidatesAllRestoredBearerAuthority(t *testing.T) {
 	if err := environment.db.QueryRow(`SELECT COUNT(*) FROM m1_sessions WHERE id = ?`, pendingLogin.Session.SessionID).Scan(&survivingPending); err != nil || survivingPending != 0 {
 		t.Fatalf("restored pending login rows = %d, %v; want 0", survivingPending, err)
 	}
-	fresh := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	fresh := beginAndLogin(t, environment, owner.Username, []byte("new recovery password for restore"), SourceWeb)
 	if _, err := environment.manager.AuthenticateSession(context.Background(), fresh.Cookie.Value, requestAudit(SourceWeb)); err != nil {
 		t.Fatalf("AuthenticateSession(fresh post-restore login) error = %v", err)
 	}
 	if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("VerifyAuditChain(fresh post-restore login) error = %v", err)
 	}
+}
+
+func TestFinalizeRestoreRejectsSnapshotPasswordReuseWithoutCompletingRestore(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	bootstrapAdmin(t, environment)
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := maintenance.BeginRestore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := maintenance.FinalizeRestore(context.Background(), "admin", testPassword); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("FinalizeRestore(snapshot password) error = %v, want ErrInvalidInput", err)
+	}
+	if _, err := environment.manager.VerifyAuditChain(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("normal startup after rejected restore = %v, want ErrAuditIntegrity", err)
+	}
+	resumed, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumed.VerifyAuditChain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := resumed.BeginRestore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := resumed.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); err != nil {
+		t.Fatal(err)
+	}
+	if err := resumed.VerifyRestoreComplete(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOldCompletedRestoreRequiresOfflineCredentialRebind(t *testing.T) {
+	environment := newTestEnvironment(t, 3)
+	bootstrapAdmin(t, environment)
+	ctx := context.Background()
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := maintenance.VerifyAuditChain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := maintenance.BeginRestore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := environment.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(tx)
+	var previousID, epoch int64
+	var previousHash []byte
+	if err := tx.QueryRowContext(ctx, `SELECT last_event_id, last_event_hash FROM m1_audit_head WHERE id = 1`).Scan(&previousID, &previousHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT global_epoch FROM m1_install_state WHERE id = 1`).Scan(&epoch); err != nil {
+		t.Fatal(err)
+	}
+	loginProjection, loginCount, err := environment.manager.restoreSessionProjectionTx(ctx, tx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiProjection, apiCount, err := environment.manager.restoreTokenProjectionTx(ctx, tx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := auditRecord{AuthMethod: AuthMethodSystem, Metadata: AuditMetadata{RequestID: "operator-restore-rebind", Source: SourceCLI}, Event: auditEvent{
+		TargetType: "install", TargetID: "1", Action: "operator.restore_finalize", Result: "success", Reason: "restored_credentials_invalidated",
+		Before: map[string]interface{}{"global_epoch": epoch}, After: map[string]interface{}{
+			"anonymous_login_id_cutoff": int64(0), "anonymous_login_rows_deleted": int64(0),
+			"api_id_cutoff": int64(0), "api_projection": apiProjection, "api_rows_bound": apiCount, "api_rows_revoked": int64(0),
+			"global_epoch": epoch + 1, "login_id_cutoff": int64(0), "login_projection": loginProjection,
+			"login_rows_bound": loginCount, "login_rows_revoked": int64(0), "share_rows_revoked": int64(0),
+		},
+	}}
+	if validateAuditSchema(record) == nil || validateLegacyHistoricalAuditSchema(record) != nil {
+		t.Fatal("old restore audit shape was not distinguished from the new schema")
+	}
+	stored, beforeJSON, afterJSON, canonical, err := canonicalHistoricalAuditEvent(previousID+1, environment.clock.Now(), record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := keyedHMAC(environment.keys.Audit, "audit-event", previousHash, canonical)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO m1_audit_events (event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		stored.EventID, stored.OccurredAt, stored.AuthMethod, stored.TargetType, stored.TargetID, stored.Action, stored.Result, stored.Reason, stored.RequestID, stored.Source, string(beforeJSON), string(afterJSON), previousHash, hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE m1_audit_head SET last_event_id = ?, last_event_hash = ?, anchor_hmac = ?, updated_at = ? WHERE id = 1`, stored.EventID, hash, environment.manager.auditAnchor(stored.EventID, hash), stored.OccurredAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE m1_install_state SET global_epoch = ?, updated_at = ? WHERE id = 1`, epoch+1, stored.OccurredAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := environment.manager.VerifyAuditChain(ctx); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("ordinary startup with old restore = %v, want ErrAuditIntegrity", err)
+	}
+	resumed, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumed.VerifyAuditChain(ctx); err != nil {
+		t.Fatalf("offline verification of old restore: %v", err)
+	}
+	if err := resumed.BeginRestore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := resumed.FinalizeRestore(ctx, "admin", []byte("new recovery password for restore")); err != nil {
+		t.Fatal(err)
+	}
+	if err := resumed.VerifyRestoreComplete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	beginAndLogin(t, environment, "admin", []byte("new recovery password for restore"), SourceWeb)
+}
+
+func TestRestoreSelectsOtherAdministratorAndResetsSnapshotAccounts(t *testing.T) {
+	environment := newP1TestEnvironment(t, 4)
+	bootstrapAdmin(t, environment)
+	other, otherOldPassword := addUser(t, environment, "recovery-admin", RoleAdmin)
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := maintenance.VerifyAuditChain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := maintenance.BeginRestore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	newPassword := []byte("new alternate recovery password")
+	if err := maintenance.FinalizeRestore(ctx, other.Username, newPassword); err != nil {
+		t.Fatal(err)
+	}
+	if err := maintenance.VerifyRestoreComplete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var oldAdminReset, recoveryReset int64
+	if err := environment.db.QueryRow(`SELECT reset_required FROM m1_users WHERE username = 'admin'`).Scan(&oldAdminReset); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.db.QueryRow(`SELECT reset_required FROM m1_users WHERE id = ?`, other.ID).Scan(&recoveryReset); err != nil || oldAdminReset != 1 || recoveryReset != 0 {
+		t.Fatalf("restored administrators reset_required = %d/%d (%v)", oldAdminReset, recoveryReset, err)
+	}
+	for username, oldPassword := range map[string][]byte{"admin": testPassword, other.Username: otherOldPassword} {
+		preauth, err := environment.manager.BeginLogin(ctx, requestAudit(SourceWeb))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := environment.manager.Login(ctx, LoginRequest{Username: username, Password: oldPassword, PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: requestAudit(SourceWeb)}); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("Login(%s snapshot password) = %v", username, err)
+		}
+	}
+	beginAndLogin(t, environment, other.Username, newPassword, SourceWeb)
 }
 
 func TestVerifyRestoreCompleteRejectsRevivedBearerProjection(t *testing.T) {
@@ -1518,7 +1697,7 @@ func TestVerifyRestoreCompleteRejectsRevivedBearerProjection(t *testing.T) {
 			if err := maintenance.BeginRestore(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if err := maintenance.FinalizeRestore(context.Background()); err != nil {
+			if err := maintenance.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); err != nil {
 				t.Fatal(err)
 			}
 			if err := maintenance.VerifyRestoreComplete(context.Background()); err != nil {
@@ -1623,9 +1802,9 @@ func TestPostRestoreCredentialProjectionRejectsTampering(t *testing.T) {
 			environment := newTestEnvironment(t, 4)
 			owner := bootstrapAdmin(t, environment)
 			preRestore := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
-			finalizeEmptyRestore(t, environment)
 			other, _ := addUser(t, environment, "projection-other", RoleUser)
-			session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+			finalizeEmptyRestore(t, environment)
+			session := beginAndLogin(t, environment, owner.Username, []byte("new recovery password for restore"), SourceWeb)
 			token := createToken(t, environment, session.Session.Actor, "projection", []Scope{ScopeUpload}, nil)
 			if _, err := environment.manager.AuthenticateSession(context.Background(), preRestore.Cookie.Value, requestAudit(SourceWeb)); !errors.Is(err, ErrUnauthenticated) {
 				t.Fatalf("restored session remains valid: %v", err)
@@ -1645,7 +1824,7 @@ func TestCredentialProjectionRejectsUnauditedExpiryTightening(t *testing.T) {
 	environment := newTestEnvironment(t, 4)
 	owner := bootstrapAdmin(t, environment)
 	finalizeEmptyRestore(t, environment)
-	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	session := beginAndLogin(t, environment, owner.Username, []byte("new recovery password for restore"), SourceWeb)
 	token := createToken(t, environment, session.Session.Actor, "tightened", []Scope{ScopeUpload}, nil)
 	if _, err := environment.db.Exec(`UPDATE m1_sessions SET absolute_expires_at = absolute_expires_at - 1 WHERE id = ?`, session.Session.SessionID); err != nil {
 		t.Fatal(err)
@@ -1663,7 +1842,7 @@ func TestPostRestoreCredentialProjectionRejectsUnexplainedEventsAndAnonymousRevi
 		environment := newTestEnvironment(t, 4)
 		owner := bootstrapAdmin(t, environment)
 		finalizeEmptyRestore(t, environment)
-		session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+		session := beginAndLogin(t, environment, owner.Username, []byte("new recovery password for restore"), SourceWeb)
 		projection, _, err := readSessionCredentialProjection(context.Background(), environment.db, session.Session.SessionID)
 		if err != nil {
 			t.Fatal(err)
@@ -1686,7 +1865,7 @@ func TestPostRestoreCredentialProjectionRejectsUnexplainedEventsAndAnonymousRevi
 		environment := newTestEnvironment(t, 4)
 		owner := bootstrapAdmin(t, environment)
 		finalizeEmptyRestore(t, environment)
-		session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+		session := beginAndLogin(t, environment, owner.Username, []byte("new recovery password for restore"), SourceWeb)
 		token := createToken(t, environment, session.Session.Actor, "duplicate-event", []Scope{ScopeUpload}, nil)
 		projection, _, err := readTokenCredentialProjection(context.Background(), environment.db, token.Metadata.ID)
 		if err != nil {
@@ -1782,7 +1961,7 @@ func TestPostRestoreCredentialRevocationCannotBeReversed(t *testing.T) {
 			environment := newTestEnvironment(t, 4)
 			owner := bootstrapAdmin(t, environment)
 			finalizeEmptyRestore(t, environment)
-			session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+			session := beginAndLogin(t, environment, owner.Username, []byte("new recovery password for restore"), SourceWeb)
 			token := createToken(t, environment, session.Session.Actor, "revocation", []Scope{ScopeUpload}, nil)
 			test.revoke(t, environment, session, token)
 			if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
@@ -1825,7 +2004,7 @@ func TestPostRestoreCredentialExpiryCannotBeReversed(t *testing.T) {
 			environment := newTestEnvironment(t, 4)
 			owner := bootstrapAdmin(t, environment)
 			finalizeEmptyRestore(t, environment)
-			session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+			session := beginAndLogin(t, environment, owner.Username, []byte("new recovery password for restore"), SourceWeb)
 			token := createToken(t, environment, session.Session.Actor, "expiring", []Scope{ScopeUpload}, nil)
 			test.expire(t, environment, session, token)
 			if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
@@ -1843,7 +2022,7 @@ func TestPostRestoreUserCredentialRevocationCannotBeReversed(t *testing.T) {
 	environment := newTestEnvironment(t, 4)
 	owner := bootstrapAdmin(t, environment)
 	finalizeEmptyRestore(t, environment)
-	session := beginAndLogin(t, environment, owner.Username, testPassword, SourceWeb)
+	session := beginAndLogin(t, environment, owner.Username, []byte("new recovery password for restore"), SourceWeb)
 	token := createToken(t, environment, session.Session.Actor, "user-revocation", []Scope{ScopeUpload}, nil)
 	if err := environment.manager.RevokeUserCredentials(context.Background(), session.Session.Actor, UserMutationRequest{UserID: owner.ID, Audit: requestAudit(SourceWeb)}); err != nil {
 		t.Fatal(err)
@@ -1877,7 +2056,7 @@ func finalizeEmptyRestore(t *testing.T, environment testEnvironment) {
 	if err := maintenance.BeginRestore(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := maintenance.FinalizeRestore(context.Background()); err != nil {
+	if err := maintenance.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); err != nil {
 		t.Fatal(err)
 	}
 	if err := maintenance.VerifyRestoreComplete(context.Background()); err != nil {
@@ -1929,7 +2108,9 @@ func TestFinalizeRestoreSerializesWithInFlightStoreOperation(t *testing.T) {
 		runtime.Gosched()
 	}
 	finalizeDone := make(chan error, 1)
-	go func() { finalizeDone <- maintenance.FinalizeRestore(context.Background()) }()
+	go func() {
+		finalizeDone <- maintenance.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore"))
+	}()
 	environment.manager.mutationMu.Unlock()
 	select {
 	case err := <-commitDone:
@@ -2098,7 +2279,7 @@ func TestRestoreArtifactPendingIntentFailsClosedAndResumes(t *testing.T) {
 	if _, err := maintenance.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("maintenance VerifyAuditChain(after commit) error = %v", err)
 	}
-	if err := maintenance.FinalizeRestore(context.Background()); err != nil {
+	if err := maintenance.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); err != nil {
 		t.Fatalf("FinalizeRestore() error = %v", err)
 	}
 	if err := maintenance.VerifyRestoreComplete(context.Background()); err != nil {
@@ -2221,7 +2402,7 @@ func TestRestoreArtifactMultiArtifactResume(t *testing.T) {
 					t.Fatalf("restore pairs for %q = %d/%d, want 1/1", record.StorageKey, prepares, commits)
 				}
 			}
-			if err := resumed.FinalizeRestore(context.Background()); err != nil {
+			if err := resumed.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); err != nil {
 				t.Fatalf("FinalizeRestore() error = %v", err)
 			}
 		})
@@ -2252,7 +2433,7 @@ func TestFinalizeRestoreRequiresCurrentIntervalArtifactCoverage(t *testing.T) {
 		t.Fatalf("ListRestoreArtifacts() = %+v, %v", records, err)
 	}
 	prepareAndCommitRestoreArtifact(t, store, records[0], strings.Repeat("3", 48))
-	if err := maintenance.FinalizeRestore(context.Background()); !errors.Is(err, ErrAuditIntegrity) {
+	if err := maintenance.FinalizeRestore(context.Background(), "admin", []byte("new recovery password for restore")); !errors.Is(err, ErrAuditIntegrity) {
 		t.Fatalf("FinalizeRestore(partial coverage) error = %v, want ErrAuditIntegrity", err)
 	}
 	var finalizes int64

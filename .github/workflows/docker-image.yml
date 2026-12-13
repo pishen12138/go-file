@@ -39,7 +39,7 @@ jobs:
             docker image rm -f go-file:verify >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          builder='golang:1.26.7-bookworm@sha256:02f9f70beba7aa222cc739ab3935d1d948b80d154159ae00e885811d11d443bf'
+          builder='golang:1.26.12-bookworm@sha256:e3f6547f673c938b5f12db74f18a76c619f4c424cdd2939a56fd8b49d18e169c'
           docker run --rm \
             --user "$(id -u):$(id -g)" \
             --env CGO_ENABLED=1 \
@@ -113,7 +113,7 @@ jobs:
           test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-MIT-BULMA.md"
           test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-MPL-2.0.md"
           test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-APACHE-2.0-DOMPURIFY.md"
-          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-GO-1.26.7.md"
+          test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSE-GO-1.26.12.md"
           test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/MPL-SOURCE-AVAILABILITY.md"
           test -f "${RUNNER_TEMP}/go-file-licenses/docs/legal/LICENSES-DEBIAN-RUNTIME.md"
           test -f "${RUNNER_TEMP}/go-file-licenses/docs/governance/debian-runtime-packages.lock"

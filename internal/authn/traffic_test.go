@@ -24,10 +24,29 @@ func TestPublicationTrafficLifecycleKeepsEventAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	released, err := fixture.environment.manager.AdmitPublicDownload(ctx, descriptor.PublicID, descriptor)
-	if err != nil {
-		t.Fatal(err)
+	// Only one full response fits; hold the winning reservation until both return.
+	type admission struct {
+		download PublicDownloadDescriptor
+		err      error
 	}
+	start := make(chan struct{})
+	results := make(chan admission, 2)
+	for range 2 {
+		go func() {
+			<-start
+			d, err := fixture.environment.manager.AdmitPublicDownload(ctx, descriptor.PublicID, descriptor)
+			results <- admission{d, err}
+		}()
+	}
+	close(start)
+	winner, denied := <-results, <-results
+	if winner.err != nil {
+		winner, denied = denied, winner
+	}
+	if winner.err != nil || !errors.Is(denied.err, ErrTrafficQuotaExceeded) {
+		t.Fatalf("last monthly allowance: %v, %v", winner.err, denied.err)
+	}
+	released := winner.download
 	assertTrafficAttempt(t, fixture.environment.db, released.TrafficAttemptID, trafficSourcePublication, fixture.owner.ID, "admitted", "active", fixture.resource.Size, 0)
 	assertPublicationDownloads(t, fixture.environment.db, published.Publication.ID, 0)
 	if err := fixture.environment.manager.ReleaseTrafficDownload(ctx, released.TrafficAttemptID); err != nil {

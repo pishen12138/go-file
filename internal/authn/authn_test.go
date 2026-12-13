@@ -137,7 +137,7 @@ func requestAudit(source Source) AuditMetadata {
 }
 
 func maintenanceOptions(environment testEnvironment) MaintenanceOptions {
-	return MaintenanceOptions{DB: environment.db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Keys: environment.keys, ShareHMACKey: environment.shareKey}
+	return MaintenanceOptions{DB: environment.db, Dialect: migrate.SQLite, Clock: environment.clock.Now, Keys: environment.keys, ShareHMACKey: environment.shareKey, Random: rand.Reader, PasswordHasher: environment.manager.password}
 }
 
 func bootstrapAdmin(t *testing.T, environment testEnvironment) User {

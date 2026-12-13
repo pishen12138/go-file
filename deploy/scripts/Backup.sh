@@ -62,7 +62,7 @@ environment_file=$(realpath -e -- "$environment_input") || fail 'environment fil
     fail 'environment file must be a canonical regular non-link file'
 compose_file=$deploy_dir/compose.yml
 mysql_image='mysql@sha256:8dbcf531a03aade657e181b9cf2f1d1803ce621a1d55610cb44cb531ab7d7db6'
-helper_image='debian:bookworm-slim@sha256:63a496b5d3b99214b39f5ed70eb71a61e590a77979c79cbee4faf991f8c0783e'
+helper_image='debian:bookworm-slim@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e'
 
 assert_secure_file() {
     local path=$1 label=$2 private=${3:-0} state uid mode links type

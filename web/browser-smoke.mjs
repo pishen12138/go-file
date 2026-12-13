@@ -66,11 +66,31 @@ const publicFixtures = [publication, publicImage("I", "Photo one"), publicImage(
 const imageRequests = [];
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jO1sAAAAASUVORK5CYII=", "base64");
 let publicAppendFailure = true;
+let imageDetailFailure = true;
 const publicFilterDriver = `
 (async () => {
   const wait = async (check) => { for (let i = 0; i < 800; i++) { if (check()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error("public filter timeout"); };
   const input = (id, value) => { const element = document.getElementById(id); element.value = value; element.dispatchEvent(new Event(element.tagName === "SELECT" ? "change" : "input", { bubbles: true })); };
   try {
+    if (location.pathname.startsWith('/r/')) {
+      await wait(() => document.querySelector('.public-catalog [role="alert"]'));
+      if (document.querySelector('.public-search, .public-empty, .public-download') || !document.querySelector('.public-back[href="/"]')) throw new Error('wrong detail failure view');
+      document.querySelector('.public-catalog section button').click();
+      await wait(() => document.querySelectorAll('.public-link-tools button').length === 5);
+      const buttons = [...document.querySelectorAll('.public-link-tools button')];
+      const labels = buttons.map(button => button.textContent);
+      const markdown = buttons.find(button => button.textContent === 'Markdown');
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      document.execCommand = () => false;
+      markdown.click();
+      await wait(() => document.querySelector('.public-detail [role="alert"]')?.textContent.includes('复制失败'));
+      if (buttons.some((button, i) => button.textContent !== labels[i])) throw new Error('copy failure lost labels');
+      document.execCommand = command => command === 'copy' && document.querySelector('textarea[readonly]').value === '![photo.png](' + document.querySelector('.public-download').href + ')';
+      markdown.click();
+      await wait(() => markdown.textContent.includes('已复制') && !document.querySelector('.public-detail [role="alert"]'));
+      document.documentElement.dataset.copySmoke = 'passed';
+      return;
+    }
     await wait(() => document.querySelector(".public-grid")?.textContent.includes("Release notes"));
     const form = document.querySelector(".public-search"), panel = document.querySelector(".public-catalog");
     input("public-query", "photo"); input("public-tag", "blue+green"); input("public-publisher", "Alice Smith"); input("public-type", "image"); input("public-sort", "views"); form.requestSubmit(); form.requestSubmit();
@@ -98,6 +118,23 @@ const publicFilterDriver = `
     input("public-type", "file"); form.requestSubmit();
     await wait(() => panel.querySelectorAll(".public-grid > li").length === 1 && !form.querySelector('button[type="submit"]').disabled);
     if (!panel.textContent.includes("Release notes") || panel.textContent.includes("Photo one")) throw new Error("file filter includes images");
+    input("public-publisher", "a".repeat(192)); choices[2].click();
+    await wait(() => panel.querySelector('[role="alert"]')?.textContent.includes("长度"));
+    if (!panel.querySelector('.public-card') || document.getElementById('public-type').value !== 'file') throw new Error('invalid draft switched public gallery');
+    input("public-publisher", "");
+    const fetchBeforeGallery = window.fetch;
+    let attempts = 0;
+    window.fetch = async (...args) => {
+      if (!String(args[0]).includes('/api/v1/publications?')) return fetchBeforeGallery(...args);
+      attempts++;
+      return attempts === 1 ? new Response(null, {status: 503}) : Response.json({publications: [], has_more: false, next_cursor: null});
+    };
+    choices[2].click();
+    await wait(() => attempts === 1 && choices[2].getAttribute('aria-pressed') === 'true' && panel.querySelector('[role="alert"]') && !choices[2].disabled);
+    choices[2].click();
+    await wait(() => attempts === 2 && panel.querySelector('.public-empty') && !choices[2].disabled);
+    window.fetch = fetchBeforeGallery;
+    choices[1].click(); await wait(() => !document.getElementById('public-type').disabled);
     input("public-type", "text"); form.requestSubmit();
     await wait(() => panel.textContent.includes("Plain note") && !form.querySelector('button[type="submit"]').disabled);
     input("public-publisher", "missing"); form.requestSubmit();
@@ -155,6 +192,46 @@ const authDriver = `
 })();`;
 const publicationQueries = [];
 const shareEntryQueries = [];
+const shareReads = [];
+const shareRetryDriver = `
+(async () => {
+  const find = selector => document.querySelector('.share-page ' + selector);
+  const wait = async selector => {
+    for (let i = 0; i < 200; i++) {
+      if (find(selector)) return find(selector);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw Error(selector);
+  };
+  async function retry() {
+    const button = await wait('.share-retry');
+    if (button.textContent !== '重试') throw Error('missing retry label');
+    window.dispatchEvent(new CustomEvent('gfs:locale', { detail: { locale: 'en' } }));
+    await Promise.resolve();
+    if (button.textContent !== 'Retry') throw Error('missing English retry label');
+    window.dispatchEvent(new CustomEvent('gfs:locale', { detail: { locale: 'zh-CN' } }));
+    button.focus();
+    if (document.activeElement !== button || !find('[role=alert]')) throw Error('retry inaccessible');
+    button.click(); button.click();
+    await Promise.resolve();
+  }
+  await retry();
+  await retry();
+  (await wait('.share-more')).click();
+  await wait('.share-retry');
+  if (!find('.share-file') || find('.share-more')) throw Error('lost first page');
+  await retry();
+  await wait('.share-file + .share-file');
+  if (document.querySelectorAll('.share-file').length !== 2 || document.documentElement.scrollWidth > innerWidth) throw Error('bad append or overflow');
+  find('.share-folder').click();
+  await retry();
+  await wait('.share-parent');
+  if (find('.share-file') || find('[role=alert]')) throw Error('stale folder state');
+  find('.share-parent').click();
+  await wait('h1[role=alert]');
+  if (find('.share-browser') || find('a[href*="download"]')) throw Error('stale share links');
+  document.documentElement.dataset.shareRetry = 'passed';
+})();`;
 const tokenMutations = [];
 const uploadMutations = [];
 const recycleQueries = [];
@@ -170,7 +247,7 @@ let activeUploads = 0;
 let maxActiveUploads = 0;
 let nextTokenID = 12;
 let tokens = [{
-  id: 11, name: "Existing curl", scopes: ["upload:file"], expires_at: "2026-12-01T00:00:00Z",
+  id: 11, name: "Existing curl", scopes: ["upload:file"], expires_at: new Date(Date.now() + 86400000).toISOString(),
   last_used_at: null, revoked_at: null, created_at: "2026-09-01T00:00:00Z"
 }];
 const recycledResource = (id, name) => ({
@@ -196,9 +273,10 @@ let managedPublicIDSerial = 1;
 const nextManagedPublicID = () => String.fromCharCode(65 + managedPublicIDSerial++).repeat(43);
 let managedPublicID = nextManagedPublicID();
 let managedPublicationID = 51;
+let failShareRefresh = false;
 let managedShares = [{
   id: 60, target_type: "resource", target_id: 41, sharer_display_name: "browser-smoke", status: "active",
-  expires_at: "2026-12-01T00:00:00Z", revoked_at: null, max_downloads: 4, consumed_downloads: 0,
+  expires_at: new Date(Date.now() + 86400000).toISOString(), revoked_at: null, max_downloads: 4, consumed_downloads: 0,
   remaining_downloads: 4, page_views: 0, created_at: "2026-09-23T00:00:00Z"
 }];
 let nextShareID = 61;
@@ -278,8 +356,16 @@ const privateGalleryDriver = `
     if (panel.querySelector("img")) throw new Error("default list fetched preview");
     stage = "card"; choices[1].click(); await wait(() => panel.querySelector(".library-card"));
     if (panel.querySelector("img")) throw new Error("cards fetched unverified preview");
+    stage = "gallery failure";
+    const beforeGallery = window.gfsLibraryAPI;
+    window.gfsLibraryAPI = { ...beforeGallery, listResources: async () => { throw Error('mock unavailable'); } };
+    choices[2].click();
+    await wait(() => !choices[2].disabled && panel.querySelector('.library-resources [role="alert"]'));
+    if (panel.textContent.includes('没有匹配的资源') || panel.textContent.includes('No matching resources')) throw Error('read failure reported as empty');
+    window.gfsLibraryAPI = beforeGallery;
     stage = "gallery"; choices[2].click();
     await wait(() => panel.querySelector(".library-gallery img"));
+    if (panel.querySelector('.library-resources [role="alert"]')) throw Error('retry retained gallery failure');
     stage = "preview-loading";
     panel.querySelector("img").scrollIntoView();
     await wait(() => panel.querySelector("img").naturalWidth === 1 && !choices[2].disabled);
@@ -322,14 +408,37 @@ const privateFiltersDriver = `
     stage = "public";
     await wait(() => panel.querySelectorAll(".library-list > li").length === 1 && !form.querySelector('button[type="submit"]').disabled && panel.querySelector(".library-list > li")?.textContent.includes("report.txt"));
     if (!panel.querySelector(".library-list > li")?.textContent.includes("report.txt")) throw new Error("public status leaked private resource");
+    const originalAPI = window.gfsLibraryAPI;
+    async function changePublication(id, active) {
+      let published = active;
+      const publication = { id: 51, public_id: 'A'.repeat(43), publisher: 'Alice', view_count: 0, download_count: 0, published_at: '2026-09-23T00:00:00Z' };
+      const state = () => ({ resource_id: id, publication: published ? { ...publication, state: 'active' } : active ? { ...publication, state: 'unpublished' } : null, active_block: null });
+      window.gfsLibraryAPI = { ...originalAPI, getPublication: async () => state(),
+        unpublish: async () => { published = false; return state(); },
+        publish: async () => { published = true; throw {status: 503}; } };
+      panel.querySelector('.resource-checkbox input').click();
+      panel.querySelector('.publication-targets button').click();
+      const selector = active ? '.publication-actions button' : '.publication-private button';
+      await wait(() => panel.querySelector(selector) && panel.querySelector('.resource-batch'));
+      panel.querySelector(selector).click();
+      await wait(() => !panel.querySelector('.publication-manager') && !panel.querySelector('.resource-batch'));
+      if (published === active || panel.querySelector('.library-list > li')) throw Error('publication filter retained stale row');
+      window.gfsLibraryAPI = originalAPI;
+    }
     fields[1].value = "2026-09-22"; fields[1].dispatchEvent(new Event("input", { bubbles: true })); form.requestSubmit();
     stage = "invalid";
     await wait(() => panel.textContent.includes("请检查创建日期范围"));
+    panel.querySelectorAll('.resource-views button')[2].click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (panel.querySelector('.library-gallery') || form.querySelector('select').value) throw new Error('invalid draft switched private gallery');
     fields[1].value = "2026-09-23"; fields[1].dispatchEvent(new Event("input", { bubbles: true }));
+    stage = 'unpublish filtered row'; await changePublication(41, true);
     status.value = "private"; status.dispatchEvent(new Event("change", { bubbles: true })); form.requestSubmit();
     stage = "private";
     await wait(() => panel.querySelectorAll(".library-list > li").length === 1 && panel.querySelector(".library-list > li")?.textContent.includes("private-only.txt") && !form.querySelector('button[type="submit"]').disabled);
     if (panel.textContent.includes("report.txt")) throw new Error("private status leaked public resource");
+    if (panel.textContent.includes('请检查创建日期范围')) throw new Error('corrected date left stale validation alert');
+    stage = 'publish filtered row after uncertain response'; await changePublication(44, false);
     form.querySelector('button[type="button"]').click();
     stage = "reset";
     await wait(() => panel.querySelectorAll(".library-list > li").length === 2 && !form.querySelector('button[type="submit"]').disabled);
@@ -357,7 +466,12 @@ const step = (value) => { document.documentElement.dataset.smokeStep = value; };
   try {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.reject(new Error("smoke clipboard denial")) } });
     let fallbackCopies = 0;
-    document.execCommand = (command) => command === "copy" && ++fallbackCopies > 0;
+    document.execCommand = (command) => {
+      const field = document.activeElement;
+      if (command !== 'copy' || !(field instanceof HTMLTextAreaElement) || !field.value || field.selectionStart !== 0 || field.selectionEnd !== field.value.length) return false;
+      fallbackCopies++;
+      return true;
+    };
     step("loading-upload-panel");
     const uploadPanel = await waitFor(() => document.querySelector(".upload-panel"));
     await waitFor(() => document.getElementById("app-view").hidden === false);
@@ -545,8 +659,10 @@ const step = (value) => { document.documentElement.dataset.smokeStep = value; };
     const resourceURLs = [...capability.querySelectorAll("output")].map((node) => node.textContent);
     if (resourceURLs.length !== 2 || !resourceURLs[0].includes("/s/gfs_v2_") || resourceURLs[1] !== resourceURLs[0] + "/download") throw new Error("Resource Share capability URLs were not shown once");
     for (const copy of capability.querySelectorAll(".button-secondary")) {
+      copy.focus();
       copy.click();
       await waitFor(() => copy.textContent.includes("已复制"));
+      if (document.activeElement !== copy || shareDialog.querySelector('textarea')) throw new Error('Share copy lost focus or retained a temporary field');
     }
     if (fallbackCopies !== 2) throw new Error("Share URL copy did not use the fallback");
     capability.querySelector(".button-quiet").click();
@@ -557,14 +673,17 @@ const step = (value) => { document.documentElement.dataset.smokeStep = value; };
     revokeShare.click();
     await waitFor(() => revokeShare.textContent.includes("确认撤销"));
     revokeShare.click();
-    await waitFor(() => resourceShare.textContent.includes("已撤销"));
+    await waitFor(() => shareDialog.querySelector('[role="alert"]')?.textContent.includes('分享已撤销。 暂时无法读取分享。'));
+    if (resourceShare.isConnected) throw new Error('revoked Share still actionable after failed refresh');
+    shareDialog.querySelector('.share-manager-index-heading button').click();
+    await waitFor(() => [...shareDialog.querySelectorAll('.share-manager-list > li')].some(node => node.textContent.includes('分享 #61') && node.textContent.includes('已撤销') && !node.querySelector('.button-danger')));
     (await waitFor(() => [...shareDialog.querySelectorAll("button")].find((node) => node.getAttribute("aria-label") === "关闭分享控制" && !node.disabled))).click();
     await waitFor(() => !shareDialog.open);
     await new Promise((resolve) => setTimeout(resolve, 25));
     step("sharing-folder");
     [...library.querySelectorAll(".library-current button")].find((node) => node.textContent === "分享当前文件夹").click();
     shareDialog = await waitFor(() => document.querySelector(".share-manager-dialog[open]"));
-    await waitFor(() => shareDialog.textContent.includes("根目录") && shareDialog.textContent.includes("目标 1") && !shareDialog.querySelector('.share-manager-form button[type="submit"]').disabled).catch(() => { throw new Error("folder dialog state: " + shareDialog.textContent.slice(0, 500)); });
+    await waitFor(() => shareDialog.textContent.includes("根目录") && shareDialog.textContent.includes("目标 1") && !shareDialog.querySelector('.share-manager-form button[type="submit"]').disabled);
     input(shareDialog.querySelector('[name="share-max-downloads"]'), "2");
     shareDialog.querySelector(".share-manager-form").requestSubmit();
     capability = await waitFor(() => shareDialog.querySelector(".share-manager-capability"));
@@ -597,10 +716,13 @@ const step = (value) => { document.documentElement.dataset.smokeStep = value; };
     if (!(await fetch("/r/" + rotatedPublicID)).ok || !(await fetch("/u/" + rotatedPublicID + "/report.txt")).ok) throw new Error("managed publication links were not usable");
     step("recycling-active-resource");
     const recycleReport = await waitFor(() => reportItem.querySelector(".button-danger:not(:disabled)"));
+    reportItem.querySelector('.resource-checkbox input').click();
+    await waitFor(() => library.querySelector('.resource-batch'));
     recycleReport.click();
     await waitFor(() => recycleReport.textContent.includes("确认回收"));
     recycleReport.click();
     await waitFor(() => !library.textContent.includes("report.txt"));
+    if (library.querySelector('.resource-batch')) throw Error('recycled row still selected');
     let resourceChanges = 0;
     window.addEventListener("gfs:resources-changed", () => { resourceChanges++; });
     const picker = uploadPanel.querySelector('input[type="file"]');
@@ -617,6 +739,11 @@ const step = (value) => { document.documentElement.dataset.smokeStep = value; };
     selected.items.add(new File(["beta"], "beta.txt", { type: "text/plain" }));
     Object.defineProperty(picker, "files", { configurable: true, value: selected.files });
     picker.dispatchEvent(new Event("change", { bubbles: true }));
+    const dropped = new DataTransfer();
+    dropped.items.add(new File(["dropped"], "dropped.txt", { type: "text/plain" }));
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: dropped });
+    uploadPanel.querySelector(".drop-zone").dispatchEvent(drop);
     const pasted = new DataTransfer();
     pasted.items.add(new File([new Uint8Array([1, 2, 3])], "pasted.png", { type: "image/png" }));
     const paste = new Event("paste", { bubbles: true, cancelable: true });
@@ -626,10 +753,17 @@ const step = (value) => { document.documentElement.dataset.smokeStep = value; };
     const alphaItem = await waitFor(() => uploadItem(uploadPanel, 'a"b.txt'));
     const betaItem = await waitFor(() => uploadItem(uploadPanel, "beta.txt"));
     const pastedItem = await waitFor(() => uploadItem(uploadPanel, "pasted.png"));
-    await waitFor(() => alphaItem.textContent.includes("上传完成") && betaItem.textContent.includes("上传失败") && pastedItem.textContent.includes("上传完成"));
+    const droppedItem = await waitFor(() => uploadItem(uploadPanel, "dropped.txt"));
+    await waitFor(() => alphaItem.textContent.includes("结果不确定") && betaItem.textContent.includes("上传失败") && pastedItem.textContent.includes("上传完成") && droppedItem.textContent.includes("结果不确定"));
+    if (!alphaItem.textContent.includes('请勿重试') || alphaItem.querySelector('.button-secondary')) throw Error('unsafe upload retry');
+    const checkUpload = droppedItem.querySelector('.button-secondary');
+    if (checkUpload.textContent !== '复查') throw Error('missing upload reconciliation');
+    checkUpload.click(); checkUpload.click();
+    await waitFor(() => droppedItem.textContent.includes('上传完成'));
     await waitFor(() => document.getElementById("logout-button").disabled === false);
     step("retrying-upload");
-    betaItem.querySelector(".button-secondary").click();
+    const retryUpload = betaItem.querySelector(".button-secondary");
+    retryUpload.click(); retryUpload.click();
     if (!document.getElementById("logout-button").disabled) throw new Error("logout remained enabled during upload retry");
     await waitFor(() => betaItem.textContent.includes("上传完成"), 20000).catch(() => { throw new Error("beta retry state: " + betaItem.textContent); });
     await waitFor(() => resourceChanges >= 2);
@@ -637,7 +771,7 @@ const step = (value) => { document.documentElement.dataset.smokeStep = value; };
     const textForm = uploadPanel.querySelector("form.upload-metadata");
     input(textForm.querySelector('input[type="text"]'), "browser-note.txt");
     input(textForm.querySelector("textarea"), "<script>plain text</script>\\n中文");
-    textForm.requestSubmit();
+    textForm.requestSubmit(); textForm.requestSubmit();
     const textItem = await waitFor(() => uploadItem(uploadPanel, "browser-note.txt"));
     await waitFor(() => textItem.textContent.includes("上传完成"));
     if (textForm.querySelector("textarea").value !== "") throw new Error("text form retained submitted body");
@@ -724,7 +858,7 @@ const step = (value) => { document.documentElement.dataset.smokeStep = value; };
     step("failed");
     const result = document.createElement("output");
     result.id = "browser-smoke-result";
-    result.textContent = "P8_LIBRARY_RECYCLE_UPLOAD_TOKEN_INTERACTION_FAIL at " + failedAt + ": " + error.message + "; share=" + document.querySelector(".share-manager-dialog")?.textContent;
+    result.textContent = "P8_LIBRARY_RECYCLE_UPLOAD_TOKEN_INTERACTION_FAIL at " + failedAt + ": " + error.message + "; share=" + document.querySelector(".share-manager-dialog .status-line")?.textContent;
     document.body.append(result);
   }
 })();`;
@@ -816,15 +950,16 @@ async function handleRequest(request, response) {
     });
     let body = await readFile(path.join(assetsRoot, page[0]));
     if (scenario === "auth" && page[0] === "index.html") body = Buffer.from(body.toString().replace("<body>", '<body data-auth-variant="' + authVariant + '">'));
-    if ((scenario === "authenticated" || scenario === "auth" || scenario === "public-filters") && page[0] === "index.html") {
+    if ((scenario === "authenticated" || scenario === "auth" || scenario === "public-filters" || scenario === "image-detail" || scenario === "share-retry") && page[0] === "index.html") {
       body = Buffer.from(body.toString().replace("</body>", '<script src="/assets/browser-smoke-driver.js"></script></body>'));
     }
     response.end(body);
     return;
   }
-  if (url.pathname === "/assets/browser-smoke-driver.js" && (scenario === "authenticated" || scenario === "auth" || scenario === "public-filters")) {
+  if (url.pathname === "/assets/browser-smoke-driver.js" && (scenario === "authenticated" || scenario === "auth" || scenario === "public-filters" || scenario === "image-detail" || scenario === "share-retry")) {
     response.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" });
-    response.end(scenario === "auth" ? authDriver : scenario === "public-filters" ? publicFilterDriver : batchOnly ? batchDriver : viewsOnly ? privateGalleryDriver : filtersOnly ? privateFiltersDriver : browserDriver);
+    if (scenario === "share-retry") return response.end(shareRetryDriver);
+    response.end(scenario === "auth" ? authDriver : scenario === "public-filters" || scenario === "image-detail" ? publicFilterDriver : batchOnly ? batchDriver : viewsOnly ? privateGalleryDriver : filtersOnly ? privateFiltersDriver : browserDriver);
     return;
   }
   if (scenario === "auth" && url.pathname === "/bootstrap") {
@@ -833,7 +968,7 @@ async function handleRequest(request, response) {
     return json(response, authVariant === "normal" ? { user: { username: "smoke-admin", role: "admin" } } : {}, 201);
   }
   if (scenario === "auth" && url.pathname === "/auth/login/begin") {
-    authRequests.push("begin"); return json(response, ++authBegins === 1 ? {} : { csrf_token: "A".repeat(43), expires_at: "2026-12-01T00:00:00Z" }, 201, { "Set-Cookie": "gfs_insecure_http_csrf=" + "A".repeat(43) + "; Path=/; SameSite=Strict" });
+    authRequests.push("begin"); return json(response, ++authBegins === 1 ? {} : { csrf_token: "A".repeat(43), expires_at: new Date(Date.now() + 600000).toISOString() }, 201, { "Set-Cookie": "gfs_insecure_http_csrf=" + "A".repeat(43) + "; Path=/; SameSite=Strict" });
   }
   if (scenario === "auth" && url.pathname === "/auth/login") {
     assert.ok(validMutation(request)); const input = await requestJSON(request); authRequests.push("login");
@@ -1172,6 +1307,10 @@ async function handleRequest(request, response) {
     const beforeID = url.searchParams.has("before_id") ? Number(url.searchParams.get("before_id")) : null;
     assert.ok(beforeID === null || Number.isSafeInteger(beforeID) && beforeID > 0);
     shareQueries.push(request.url ?? "");
+    if (failShareRefresh) {
+      failShareRefresh = false;
+      return json(response, { error: { code: "internal_error" } }, 503);
+    }
     return json(response, { shares: managedShares.filter((share) => beforeID === null || share.id < beforeID).slice(0, 20), has_more: false, next_before_id: null });
   }
   if (url.pathname === "/api/v1/shares" && scenario === "authenticated" && request.method === "POST") {
@@ -1205,6 +1344,7 @@ async function handleRequest(request, response) {
     assert.ok(managedShares.some((share) => share.id === id && share.status === "active"));
     managedShares = managedShares.map((share) => share.id === id ? { ...share, status: "revoked", revoked_at: new Date().toISOString(), remaining_downloads: 0 } : share);
     shareMutations.push(`revoke:${id}`);
+    failShareRefresh = true;
     return json(response, { revoked_share_id: id });
   }
   if (url.pathname === "/api/v1/uploads/images/session" && scenario === "authenticated" && request.method === "POST") {
@@ -1251,15 +1391,17 @@ async function handleRequest(request, response) {
       assert.deepEqual(metadata, { folderID: 5, title: "Smoke title", description: "Smoke description", tagIDs: [3] });
       if (uploadMetadata.has(name)) assert.deepEqual(metadata, uploadMetadata.get(name));
       else uploadMetadata.set(name, metadata);
-      assert.ok(name === 'a"b.txt' || name === "beta.txt" || name === "pasted.png");
+      assert.ok(name === 'a"b.txt' || name === "beta.txt" || name === "pasted.png" || name === "dropped.txt");
       const attempt = (uploadAttempts.get(name) ?? 0) + 1;
       uploadAttempts.set(name, attempt);
       uploadMutations.push(`${name}:${attempt}`);
       await new Promise((resolve) => setTimeout(resolve, 100));
       if (name === "beta.txt" && attempt === 1) return json(response, { error: { code: "rate_limited", message: "retry later", request_id: "smoke" } }, 429);
       if (name === "pasted.png") return json(response, { error: { code: "commit_unknown", message: "reconcile", request_id: "smoke" }, resource_id: 23 }, 500);
-      const output = uploadResource(name, size, name === 'a"b.txt' ? 21 : 22, metadata);
+      const output = uploadResource(name, size, name === 'a"b.txt' ? 21 : name === "dropped.txt" ? 25 : 22, metadata);
       activeResources.set(output.resource.id, output.resource);
+      if (name === 'dropped.txt') return json(response, { error: { code: 'commit_unknown', message: 'reconcile', request_id: 'smoke' }, resource_id: 25 }, 500);
+      if (name === 'a"b.txt') return json(response, { error: { code: 'internal_error', message: 'failed', request_id: 'smoke' } }, 500);
       return json(response, output, 201);
     } finally {
       activeUploads--;
@@ -1278,6 +1420,10 @@ async function handleRequest(request, response) {
     const output = uploadResource(parsed.name, parsed.size, 24, { folderID: 1, title: "Smoke title", description: "Smoke description", tagIDs: [3] });
     output.resource.type = "text";
     return json(response, output, 201);
+  }
+  if (url.pathname === "/api/v1/resources/25" && scenario === "authenticated" && request.method === "GET") {
+    uploadMutations.push('recheck:25');
+    return json(response, { resource: activeResources.get(25) });
   }
   if (url.pathname === "/api/v1/resources/23" && scenario === "authenticated" && request.method === "GET") {
     uploadMutations.push("recheck:23");
@@ -1343,7 +1489,10 @@ async function handleRequest(request, response) {
     return json(response, { publications: [publication], has_more: false, next_cursor: null });
   }
   if (url.pathname === `/api/v1/publications/${publicID}`) return json(response, { publication });
-  if (scenario === "image-detail" && url.pathname === `/api/v1/publications/${"I".repeat(43)}`) return json(response, { publication: publicImage("I", "Photo one") });
+  if (scenario === "image-detail" && url.pathname === `/api/v1/publications/${"I".repeat(43)}`) {
+    if (imageDetailFailure) { imageDetailFailure = false; return json(response, {}, 503); }
+    return json(response, { publication: publicImage("I", "Photo one") });
+  }
   const managedPublicMatch = /^\/api\/v1\/publications\/([A-Za-z0-9_-]{43})$/.exec(url.pathname);
   if (managedPublicMatch && managedPublication?.state === "active" && managedPublicMatch[1] === managedPublication.public_id) {
     managedPublication = { ...managedPublication, view_count: managedPublication.view_count + 1 };
@@ -1368,16 +1517,36 @@ async function handleRequest(request, response) {
       consumed_downloads: 1, max_downloads: 5, remaining_downloads: 4, size_bytes: 42, type: "file",
       thumbnail_url: `${origin}/s/${shareToken}/thumbnail`, download_url: `${origin}/s/${shareToken}/download`
     } });
-    if (scenario === "share-folder") return json(response, { share: {
+    if (scenario === "share-retry" && shareReads.push('metadata') === 1) return json(response, {}, 503);
+    if (scenario === "share-folder" || scenario === "share-retry") return json(response, { share: {
       target_type: "folder", target_id: 4, name: "project", sharer_display_name: "Alice",
       created_at: "2026-09-22T00:00:00Z", expires_at: "2026-09-23T00:00:00Z", page_views: 2,
       consumed_downloads: 1, max_downloads: null, remaining_downloads: null, size_bytes: null, type: null,
       thumbnail_url: null, download_url: null
     } });
   }
-  if (url.pathname === `/s/${shareToken}/entries` && scenario === "share-folder") {
+  if (url.pathname === `/s/${shareToken}/entries` && (scenario === "share-folder" || scenario === "share-retry")) {
     shareEntryQueries.push(request.url ?? "");
     const origin = `http://${request.headers.host}`;
+    if (scenario === "share-retry") {
+      const count = shareReads.push(url.search);
+      if (url.searchParams.get('folder_id') === '4') return json(response, {}, 404);
+      if (count === 7) {
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '100' });
+        response.write('{');
+        return setImmediate(() => response.destroy());
+      }
+      if (count % 2) return json(response, {}, 503);
+      if (url.searchParams.get('folder_id') === '5') return json(response, {
+        current_folder: { folder_id: 5, name: 'docs' }, parent_folder: { folder_id: 4, name: 'project' },
+        folders: [], files: [], has_more: false, next_cursor: null
+      });
+      if (url.searchParams.has('cursor')) return json(response, {
+        current_folder: { folder_id: 4, name: 'project' }, parent_folder: null, folders: [],
+        files: [{ resource_id: 10, name: 'x'.repeat(150) + '.txt', size_bytes: 1, type: 'file', thumbnail_url: null, download_url: `${origin}/s/${shareToken}/files/10/download` }],
+        has_more: false, next_cursor: null
+      });
+    }
     return json(response, {
       current_folder: { folder_id: 4, name: "project" }, parent_folder: null,
       folders: [{ folder_id: 5, name: "docs" }],
@@ -1503,7 +1672,7 @@ try {
     await page("/", [/browser-smoke/, /class="usage-panel"/, /class="library-panel"/, /class="recycle-panel"/, /用量概览/, /P8_LIBRARY_RECYCLE_UPLOAD_TOKEN_INTERACTION_PASS/, /data-text-smoke="passed"/, /data-smoke-step="passed"/, /data-admin-smoke="passed"/, /data-governance-smoke="passed"/, /data-governance-creation-smoke="passed"/], [new RegExp(oneTimeToken), /P8_LIBRARY_RECYCLE_UPLOAD_TOKEN_INTERACTION_FAIL/], 60000);
   assert.equal(maxActiveUploads, 2);
   assert.deepEqual(uploadMutations.slice(0, 2).sort(), ['a"b.txt:1', "beta.txt:1"].sort());
-    assert.deepEqual(uploadMutations.slice(2), ["pasted.png:image", "beta.txt:2", "browser-note.txt:text"]);
+  assert.deepEqual(uploadMutations.slice(2), ["dropped.txt:1", "pasted.png:image", "recheck:25", "beta.txt:2", "browser-note.txt:text"]);
   assert.deepEqual(recycleMutations, ["restore:31", "purge:32", "restore:33"]);
   assert.ok(recycleQueries.some((value) => value.includes("cursor=recycle.cursor")));
   assert.ok(recycleQueries.filter((value) => !value.includes("cursor=")).length >= 2);
@@ -1544,12 +1713,19 @@ try {
   scenario = "detail";
   await page(`/r/${publicID}`, [/class="public-detail"/, /Release notes/, /release.txt/, /public-qr/, /href="\/u\/A{43}\/release.txt"/]);
   scenario = "image-detail";
-  await page(`/r/${"I".repeat(43)}`, [/class="public-detail"/, /Photo one/, /public-qr/, /image-preview/, /photo.png/]);
+  await page(`/r/${"I".repeat(43)}`, [/class="public-detail"/, /Photo one/, /public-qr/, /image-preview/, /photo.png/, /data-copy-smoke="passed"/]);
   scenario = "share-resource";
-  await page(`/s/${shareToken}`, [/class="share-page"/, /photo.png/, /href="http:\/\/127.0.0.1:\d+\/s\/gfs_v2_A{43}\/download"/, /复制直链/], [/id="public-share-view"/]);
+  await page(`/s/${shareToken}`, [/class="share-page"/, /photo.png/, /href="http:\/\/127.0.0.1:\d+\/s\/gfs_v2_A{43}\/download"/, /复制直链/, /类型<\/dt><dd>图片/, /最大下载次数<\/dt><dd>5/, /剩余下载<\/dt><dd>4/], [/id="public-share-view"/]);
   scenario = "share-folder";
-  await page(`/s/${shareToken}`, [/class="share-browser"/, /docs/, /photo.png/, /files\/9\/download/, /加载更多/], [/id="public-share-view"/]);
+  await page(`/s/${shareToken}`, [/class="share-browser"/, /docs/, /photo.png/, /files\/9\/download/, /加载更多/, /类型<\/dt><dd>文件夹/, /最大下载次数<\/dt><dd>不限/], [/id="public-share-view"/]);
   assert.ok(shareEntryQueries.some((value) => value.includes("limit=50")));
+  scenario = 'share-retry';
+  for (const size of ['1280,900', '390,844']) {
+    shareReads.length = 0;
+    await page(`/s/${shareToken}`, [/data-share-retry="passed"/], [], 12000, size);
+    assert.deepEqual(shareReads, ['metadata', 'metadata', '?limit=50', '?limit=50', '?limit=50&cursor=opaque-cursor', '?limit=50&cursor=opaque-cursor', '?limit=50&folder_id=5', '?limit=50&folder_id=5', '?limit=50&folder_id=4']);
+  }
+  process.stdout.write('P8_SHARE_RETRY_PASS\n');
   process.stdout.write("P8_BROWSER_SMOKE_PASS\n");
 } finally {
   await new Promise((resolve) => server.close(resolve));

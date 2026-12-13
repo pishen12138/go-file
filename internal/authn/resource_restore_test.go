@@ -80,9 +80,22 @@ func TestResourceRecycleRestoreRecycleKeepsRevokedShares(t *testing.T) {
 	if _, err := environment.manager.VerifyAuditChain(context.Background()); err != nil {
 		t.Fatalf("VerifyAuditChain(restored) error = %v", err)
 	}
+	published, err := environment.manager.PublishResource(context.Background(), session.Session.Actor, PublishResourceRequest{ResourceID: resource.ID, Audit: requestAudit(SourceWeb)})
+	if err != nil || published.Publication == nil {
+		t.Fatalf("publish restored resource: %v", err)
+	}
+	if page, err := environment.manager.ListPublications(context.Background(), PublicPublicationQuery{}); err != nil || len(page.Publications) != 1 || page.Publications[0].Title != "Before recycle" {
+		t.Fatalf("public list after restore: %+v, %v", page, err)
+	}
+	if descriptor, err := environment.manager.ResolvePublicDownload(context.Background(), published.Publication.PublicID); err != nil || descriptor.ResourceID != resource.ID {
+		t.Fatalf("public download after restore: %v", err)
+	}
 	environment.clock.Set(environment.clock.Now().Add(time.Second))
 	if err := environment.manager.DeleteResource(context.Background(), session.Session.Actor, resource.ID, requestAudit(SourceWeb)); err != nil {
 		t.Fatalf("DeleteResource(second) error = %v", err)
+	}
+	if _, err := environment.manager.ResolvePublicDownload(context.Background(), published.Publication.PublicID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("public download after second recycle: %v", err)
 	}
 	if err := environment.manager.VerifyCommittedResourceProjection(context.Background()); err != nil {
 		t.Fatalf("VerifyCommittedResourceProjection(second delete) error = %v", err)

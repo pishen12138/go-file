@@ -1,0 +1,18 @@
+# Fixed-directory application; also used by compose.mysql.yml.
+services:
+  app:
+    image: ${APP_IMAGE:?immutable application image required}
+    pull_policy: never
+    restart: unless-stopped
+    user: "${GFP_UID:?service UID required}:${GFP_GID:?service GID required}"
+    network_mode: host
+    working_dir: /var/lib/${GFP_INSTANCE}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/bin/sh", "-ec", "test -r /run/gfp-state; test -x /run/gfp-state; test ! -e /run/gfp-state/pending; exec /go-file serve --config /etc/${GFP_INSTANCE:?instance required}/config.yaml"]
+    volumes:
+      - /etc/${GFP_INSTANCE}:/etc/${GFP_INSTANCE}:ro
+      - /etc/${GFP_INSTANCE}-state:/run/gfp-state:ro
+      - /var/lib/${GFP_INSTANCE}:/var/lib/${GFP_INSTANCE}
+    stop_grace_period: 40s

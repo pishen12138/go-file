@@ -520,7 +520,7 @@ func createMySQLContentProofFixture(ctx context.Context, db *sql.DB, resources b
 	}
 	maintenance, err := authn.NewMaintenance(authn.MaintenanceOptions{
 		DB: db, Dialect: migrate.MySQL, Clock: clock.Now, Keys: keys, ShareHMACKey: shareKey,
-		SessionIdle: authn.SessionIdleLifetime, SessionAbsolute: authn.SessionAbsoluteLifetime,
+		Random: rand.Reader, PasswordHasher: hasher, SessionIdle: authn.SessionIdleLifetime, SessionAbsolute: authn.SessionAbsoluteLifetime,
 	})
 	if err != nil {
 		return fail("constructing installed-v7 MySQL content maintenance failed")
@@ -893,11 +893,27 @@ func verifyMySQLV8IdentityContinuity(ctx context.Context, db *sql.DB, fixture *m
 		}
 	}
 	fixture.clock.advance()
-	if err := fixture.maintenance.FinalizeRestore(ctx); err != nil {
+	if err := fixture.maintenance.FinalizeRestore(ctx, "mysql84-content-admin", []byte("new mysql84 content recovery password")); err != nil {
 		return errors.New("finalizing the MySQL v8 identity restore failed")
 	}
 	if err := fixture.maintenance.VerifyRestoreComplete(ctx); err != nil {
 		return errors.New("the finalized MySQL v8 identity restore failed verification")
+	}
+	var resetCount int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_users WHERE username = 'mysql84-content-user' AND reset_required = '1' AND auth_version > 1`).Scan(&resetCount); err != nil || resetCount != 1 {
+		return errors.New("the MySQL ordinary restored account was not marked for password reset")
+	}
+	for _, entry := range []struct{ username, oldPassword string }{
+		{"mysql84-content-admin", "mysql84 content administrator password"},
+		{"mysql84-content-user", "mysql84 content ordinary user password"},
+	} {
+		preauth, err := fixture.manager.BeginLogin(ctx, authn.AuditMetadata{RequestID: "mysql84-old-restore-password", Source: authn.SourceCLI})
+		if err != nil {
+			return errors.New("starting the old-password MySQL v8 restore check failed")
+		}
+		if _, err := fixture.manager.Login(ctx, authn.LoginRequest{Username: entry.username, Password: []byte(entry.oldPassword), PreAuthCookie: preauth.Cookie.Value, PreAuthCSRF: preauth.CSRFToken, Audit: authn.AuditMetadata{RequestID: "mysql84-old-restore-password", Source: authn.SourceCLI}}); !errors.Is(err, authn.ErrInvalidCredentials) {
+			return errors.New("a restored MySQL v8 snapshot password still authenticates")
+		}
 	}
 	if _, err := fixture.manager.VerifyAuditChain(ctx); err != nil {
 		return errors.New("the restored MySQL v8 audit chain failed normal verification")

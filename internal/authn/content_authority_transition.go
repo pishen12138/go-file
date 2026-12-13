@@ -399,11 +399,15 @@ func (m *Manager) createContentAuthorityRootTx(ctx context.Context, tx *sql.Tx, 
 }
 
 func (m *Manager) contentAuthorityRootTx(ctx context.Context, tx *sql.Tx, userID int64) (int64, error) {
+	return m.readContentAuthorityRootTx(ctx, tx, userID, true)
+}
+
+func (m *Manager) readContentAuthorityRootTx(ctx context.Context, tx *sql.Tx, userID int64, lock bool) (int64, error) {
 	if userID <= 0 {
 		return 0, ErrAuditIntegrity
 	}
 	query := `SELECT id, owner_user_id, parent_folder_id, root_owner_user_id, name, active_name, status, created_at, updated_at, recycled_at FROM m4_folders WHERE owner_user_id = ? AND parent_folder_id IS NULL ORDER BY id`
-	if m.dialect == migrate.MySQL {
+	if lock && m.dialect == migrate.MySQL {
 		query += ` FOR UPDATE`
 	}
 	rows, err := tx.QueryContext(ctx, query, userID)
@@ -817,7 +821,7 @@ func (m *Manager) verifyContentAuthorityRootEventsTx(ctx context.Context, tx *sq
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM m1_audit_events WHERE action = 'folder.root.create'`).Scan(&totalRootEvents); err != nil || totalRootEvents != int64(len(roots)) {
 		return 0, ErrAuditIntegrity
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE event_id > ? AND ((target_type = 'user' AND action IN ('install.bootstrap', 'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require')) OR (target_type = 'membership' AND action = 'membership.assign') OR (target_type = 'policy_override' AND action = 'policy_override.initialize') OR action = 'folder.root.create') ORDER BY event_id`, boundary.eventID)
+	rows, err := tx.QueryContext(ctx, `SELECT event_id, occurred_at, actor_user_id, auth_method, target_type, target_id, action, result, reason, request_id, source_channel, before_json, after_json, previous_hash, event_hash FROM m1_audit_events WHERE event_id > ? AND ((target_type = 'user' AND action IN ('install.bootstrap', 'user.authority_seal', 'user.create', 'user.password.change', 'user.password.reset', 'user.password.rehash', 'credentials.revoke', 'user.enable', 'user.disable', 'user.promote', 'user.demote', 'user.password_reset.require', 'user.restore_rebind')) OR (target_type = 'membership' AND action = 'membership.assign') OR (target_type = 'policy_override' AND action = 'policy_override.initialize') OR action = 'folder.root.create') ORDER BY event_id`, boundary.eventID)
 	if err != nil {
 		return 0, ErrAuditIntegrity
 	}

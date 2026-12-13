@@ -769,6 +769,34 @@ func TestSQLiteResourceAuthorityTransitionSerializesConcurrentCalls(t *testing.T
 	}
 }
 
+func TestSQLiteSettingsWaitForConcurrentSchemaLock(t *testing.T) {
+	db := openSQLiteWithConnections(t, 2)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), `BEGIN EXCLUSIVE; CREATE TABLE settings_lock_probe (id INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), `ROLLBACK`)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- VerifyDatabaseSettings(ctx, db, SQLite) }()
+	select {
+	case err := <-done:
+		t.Fatalf("settings returned before schema lock released: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("settings after schema lock released: %v", err)
+	}
+}
+
 func insertSQLiteResourceTransitionFixture(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
 	applySQLiteCatalogPrefix(t, db, 4)

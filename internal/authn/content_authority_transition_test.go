@@ -61,6 +61,75 @@ func TestRestoreProjectionAcceptsOriginalAndDerivativeIndependently(t *testing.T
 	}
 }
 
+func TestRestoreRebindIncludesDerivative(t *testing.T) {
+	environment := newTestEnvironmentAtVersion(t, 4, 14)
+	admin := bootstrapAdmin(t, environment)
+	session := beginAndLogin(t, environment, admin.Username, testPassword, SourceWeb)
+	service := newIntakeService(t, environment)
+	resource := uploadAuditedResource(t, environment, service, session.Session.Actor, "original.bin")
+	ctx := context.Background()
+	bound, err := environment.manager.BindActor(ctx, session.Session.Actor, requestAudit(SourceWeb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload bytes.Buffer
+	if err := png.Encode(&payload, image.NewNRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	size := int64(payload.Len())
+	if _, err := service.Upload(ctx, intake.Request{Principal: bound, OriginalFilename: "thumbnail.png", DeclaredMIME: "image/png", ExpectedSize: &size,
+		Payload: bytes.NewReader(payload.Bytes()), Metadata: intake.Metadata{Derivative: &intake.DerivativeMetadata{ResourceID: resource.ID, Kind: "thumbnail", GeneratorVersion: 1, Width: 1, Height: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	maintenance, err := NewMaintenance(maintenanceOptions(environment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := maintenance.VerifyAuditChain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := maintenance.BeginRestore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store, err := maintenance.RestoreStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := store.ListRestoreArtifacts(ctx, "")
+	if err != nil || len(records) != 2 {
+		t.Fatalf("restore inventory = %+v, %v", records, err)
+	}
+	var derivative bool
+	for _, record := range records {
+		if !record.Derivative {
+			prepareAndCommitRestoreArtifact(t, store, record, strings.Repeat("1", 48))
+		}
+	}
+	tx, err := environment.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.manager.verifyCurrentRestoreArtifactsTx(ctx, tx); !errors.Is(err, ErrAuditIntegrity) {
+		t.Fatalf("restore coverage without derivative = %v, want ErrAuditIntegrity", err)
+	}
+	_ = tx.Rollback()
+	for index, record := range records {
+		derivative = derivative || record.Derivative
+		if record.Derivative {
+			prepareAndCommitRestoreArtifact(t, store, record, strings.Repeat(strconv.Itoa(index+2), 48))
+		}
+	}
+	if !derivative {
+		t.Fatal("derivative absent from restore inventory")
+	}
+	if err := maintenance.FinalizeRestore(ctx, "admin", []byte("new recovery password for restore")); err != nil {
+		t.Fatalf("FinalizeRestore() = %v", err)
+	}
+	if _, err := maintenance.VerifyAuditChain(ctx); err != nil {
+		t.Fatalf("VerifyAuditChain() = %v", err)
+	}
+}
+
 func TestContentAuthorityAuditSchemaIsCanonical(t *testing.T) {
 	record := auditRecord{
 		AuthMethod: AuthMethodSystem,

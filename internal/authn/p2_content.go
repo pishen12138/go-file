@@ -1845,6 +1845,10 @@ func (m *Manager) verifyResourceV2AuditReplayTx(ctx context.Context, tx *sql.Tx,
 	if err := rows.Close(); err != nil {
 		return ErrAuditIntegrity
 	}
+	authorized, err := m.lifecycleAuthoritiesTx(ctx, tx, events, legacy.OwnerID, boundary)
+	if err != nil {
+		return err
+	}
 	initialized := false
 	for _, item := range events {
 		eventID, occurred, record := item.id, item.occurred, item.record
@@ -1856,10 +1860,8 @@ func (m *Manager) verifyResourceV2AuditReplayTx(ctx context.Context, tx *sql.Tx,
 			if !ok {
 				return ErrAuditIntegrity
 			}
-			if eventID > boundary {
-				if err := m.verifyResourceDeleteActorAuthorityTx(ctx, tx, eventID, legacy.OwnerID, record); err != nil {
-					return ErrAuditIntegrity
-				}
+			if eventID > boundary && !authorized[eventID] {
+				return ErrAuditIntegrity
 			}
 			state = next
 		case "resource_v2.initialize":

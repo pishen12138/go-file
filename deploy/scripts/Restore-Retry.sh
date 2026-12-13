@@ -10,7 +10,8 @@ fail() {
 }
 
 [[ ${EUID} -eq 0 ]] || fail 'run Restore-Retry.sh as root'
-[[ $# -eq 2 ]] || fail 'usage: Restore-Retry.sh DEPLOY_TARGET BACKUP_SET'
+[[ $# -eq 3 ]] || fail 'usage: Restore-Retry.sh DEPLOY_TARGET BACKUP_SET RECOVERY_ADMIN_USER'
+[[ -t 0 && -t 1 ]] || fail 'recovery administrator password requires an interactive terminal'
 for utility in bash docker stat realpath grep sed awk flock install chown chmod sort python3 dirname; do
     command -v "$utility" >/dev/null 2>&1 || fail "required utility is unavailable: $utility"
 done
@@ -184,7 +185,7 @@ mysql_container=$("${compose[@]}" ps -q mysql)
 [[ $mysql_container =~ ^[0-9a-f]{64}$ && $(docker inspect --format '{{.State.Health.Status}}' "$mysql_container") == healthy ]] || fail 'restore MySQL is not healthy'
 bash "$control_dir/scripts/Assert-Managed-Networks.sh" optional required >/dev/null
 validate_resource_consumers || fail 'unknown container consumes a restore network or restored data volume before operator startup'
-"${compose[@]}" run --rm --no-deps app operator restore-rebind
+"${compose[@]}" run --rm --no-deps app operator restore-rebind "$3"
 bash "$control_dir/scripts/Restore-CloseFrontends.sh" >/dev/null
 validate_resource_consumers || fail 'restore isolation changed after operator completion'
 [[ $(manifest_value transport_mode) == "$GFP_TRANSPORT_MODE" ]] || fail 'restore transport mode differs from backup evidence'

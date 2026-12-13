@@ -69,6 +69,7 @@ var auditReasonCodes = map[string]bool{
 	"purge_completed":                                   true,
 	"purge_outcome_unknown":                             true,
 	"restored_v2_credentials_invalidated":               true,
+	"restored_password_invalidated":                     true,
 	"user_credentials_revoked":                          true,
 	"audit_integrity_probe":                             true,
 	"authenticated_session_created":                     true,
@@ -677,6 +678,16 @@ func validateAuditSchema(record auditRecord) error {
 		}
 		valid = event.TargetType == "user" && event.Result == "success" && methodOK && record.ActorUserID != nil && targetOK && transitionOK
 
+	case "user.restore_rebind":
+		targetID, targetOK := auditPositiveDecimal(event.TargetID)
+		oldState, oldOK := readUserAuditState(targetID, event.Before)
+		newState, newOK := readUserAuditState(targetID, event.After)
+		valid = event.TargetType == "user" && event.Result == "success" && event.Reason == "restored_password_invalidated" &&
+			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI &&
+			targetOK && oldOK && newOK && newState.Username == oldState.Username && newState.CreatedAt == oldState.CreatedAt &&
+			newState.UpdatedAt >= oldState.UpdatedAt && newState.AuthVersion == oldState.AuthVersion+1 &&
+			newState.Role == oldState.Role && newState.Status == oldState.Status && newState.Password != oldState.Password
+
 	case "session.global_invalidate":
 		oldEpoch, oldOK := auditIntegerField(event.Before, "global_epoch")
 		newEpoch, newOK := auditIntegerField(event.After, "global_epoch")
@@ -969,12 +980,14 @@ func validateAuditSchema(record auditRecord) error {
 		loginRows, loginOK := auditIntegerField(event.After, "login_rows_revoked")
 		apiRows, apiOK := auditIntegerField(event.After, "api_rows_revoked")
 		shareRows, shareOK := auditIntegerField(event.After, "share_rows_revoked")
+		recoveryID, recoveryOK := auditIntegerField(event.After, "recovery_user_id")
+		userCount, userCountOK := auditIntegerField(event.After, "user_rows_rebound")
 		valid = event.TargetType == "install" && event.TargetID == "1" && event.Result == "success" && event.Reason == "restored_credentials_invalidated" &&
 			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI &&
-			auditExactFields(event.Before, "global_epoch") && auditExactFields(event.After, "anonymous_login_id_cutoff", "anonymous_login_rows_deleted", "api_id_cutoff", "api_projection", "api_rows_bound", "api_rows_revoked", "global_epoch", "login_id_cutoff", "login_projection", "login_rows_bound", "login_rows_revoked", "share_rows_revoked") &&
+			auditExactFields(event.Before, "global_epoch") && auditExactFields(event.After, "anonymous_login_id_cutoff", "anonymous_login_rows_deleted", "api_id_cutoff", "api_projection", "api_rows_bound", "api_rows_revoked", "global_epoch", "login_id_cutoff", "login_projection", "login_rows_bound", "login_rows_revoked", "share_rows_revoked", "recovery_user_id", "user_rows_rebound") &&
 			beforeOK && beforeEpoch >= 0 && afterOK && afterEpoch == beforeEpoch+1 && anonymousCutoffOK && anonymousCutoff >= 0 && anonymousDeletedOK && anonymousDeleted >= 0 &&
 			loginCutoffOK && loginCutoff == anonymousCutoff && loginBoundOK && loginBound >= 0 && loginProjectionOK && validLowerHex(loginProjection, 64) &&
-			apiCutoffOK && apiCutoff >= 0 && apiBoundOK && apiBound >= 0 && apiProjectionOK && validLowerHex(apiProjection, 64) && loginOK && loginRows >= 0 && apiOK && apiRows >= 0 && shareOK && shareRows >= 0
+			apiCutoffOK && apiCutoff >= 0 && apiBoundOK && apiBound >= 0 && apiProjectionOK && validLowerHex(apiProjection, 64) && loginOK && loginRows >= 0 && apiOK && apiRows >= 0 && shareOK && shareRows >= 0 && recoveryOK && recoveryID > 0 && userCountOK && userCount >= 1
 
 	case "operator.restore_begin":
 		valid = event.TargetType == "install" && event.TargetID == "1" && event.Result == "success" && event.Reason == "restored_operation_started" &&
@@ -1217,9 +1230,20 @@ func validateLegacyHistoricalAuditSchema(record auditRecord) error {
 		loginRows, loginOK := auditIntegerField(event.After, "login_rows_revoked")
 		apiRows, apiOK := auditIntegerField(event.After, "api_rows_revoked")
 		shareRows, shareOK := auditIntegerField(event.After, "share_rows_revoked")
+		anonymousCutoff, anonymousCutoffOK := auditIntegerField(event.After, "anonymous_login_id_cutoff")
+		anonymousDeleted, anonymousDeletedOK := auditIntegerField(event.After, "anonymous_login_rows_deleted")
+		loginCutoff, loginCutoffOK := auditIntegerField(event.After, "login_id_cutoff")
+		loginBound, loginBoundOK := auditIntegerField(event.After, "login_rows_bound")
+		loginProjection, loginProjectionOK := auditStringField(event.After, "login_projection")
+		apiCutoff, apiCutoffOK := auditIntegerField(event.After, "api_id_cutoff")
+		apiBound, apiBoundOK := auditIntegerField(event.After, "api_rows_bound")
+		apiProjection, apiProjectionOK := auditStringField(event.After, "api_projection")
+		oldModern := auditExactFields(event.After, "anonymous_login_id_cutoff", "anonymous_login_rows_deleted", "api_id_cutoff", "api_projection", "api_rows_bound", "api_rows_revoked", "global_epoch", "login_id_cutoff", "login_projection", "login_rows_bound", "login_rows_revoked", "share_rows_revoked") &&
+			anonymousCutoffOK && anonymousCutoff >= 0 && anonymousDeletedOK && anonymousDeleted >= 0 && loginCutoffOK && loginCutoff == anonymousCutoff && loginBoundOK && loginBound >= 0 && loginProjectionOK && validLowerHex(loginProjection, 64) &&
+			apiCutoffOK && apiCutoff >= 0 && apiBoundOK && apiBound >= 0 && apiProjectionOK && validLowerHex(apiProjection, 64)
 		valid = event.TargetType == "install" && event.TargetID == "1" && event.Result == "success" && event.Reason == "restored_credentials_invalidated" &&
 			record.AuthMethod == AuthMethodSystem && record.ActorUserID == nil && record.Metadata.Source == SourceCLI &&
-			auditExactFields(event.Before, "global_epoch") && auditExactFields(event.After, "api_rows_revoked", "global_epoch", "login_rows_revoked", "share_rows_revoked") &&
+			auditExactFields(event.Before, "global_epoch") && (auditExactFields(event.After, "api_rows_revoked", "global_epoch", "login_rows_revoked", "share_rows_revoked") || oldModern) &&
 			beforeOK && beforeEpoch >= 0 && afterOK && afterEpoch == beforeEpoch+1 && loginOK && loginRows >= 0 && apiOK && apiRows >= 0 && shareOK && shareRows >= 0
 	}
 	if !valid {
@@ -1818,6 +1842,9 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 	var pendingRestore auditRecord
 	var pendingRestoreID int64
 	operatorRestorePending := false
+	legacyRestoreUnrebound := false
+	reboundUsers := make(map[int64]bool)
+	recoveryUser := int64(0)
 	legacyAuthoritySealed := false
 	var expectedEpoch int64
 	for rows.Next() {
@@ -1839,7 +1866,8 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 			pendingRestore = record
 			pendingRestoreID = eventID
 		}
-		if (legacyAuthoritySealed || isP1AuditAction(record.Event.Action)) && validateAuditSchema(record) != nil {
+		if (legacyAuthoritySealed || isP1AuditAction(record.Event.Action)) && validateAuditSchema(record) != nil &&
+			(record.Event.Action != "operator.restore_finalize" || validateLegacyHistoricalAuditSchema(record) != nil) {
 			_ = rows.Close()
 			return ErrAuditIntegrity
 		}
@@ -1850,6 +1878,23 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 				return ErrAuditIntegrity
 			}
 			operatorRestorePending = true
+			reboundUsers = make(map[int64]bool)
+			recoveryUser = 0
+		case "user.restore_rebind":
+			id, ok := auditPositiveDecimal(record.Event.TargetID)
+			reset, resetOK := auditBoolField(record.Event.After, "reset_required")
+			role, roleOK := auditStringField(record.Event.After, "role")
+			status, statusOK := auditStringField(record.Event.After, "status")
+			if !operatorRestorePending || !ok || !resetOK || !roleOK || !statusOK || reboundUsers[id] ||
+				!reset && (recoveryUser != 0 || role != RoleAdmin || status != UserStatusActive) ||
+				reset && recoveryUser == 0 {
+				_ = rows.Close()
+				return ErrAuditIntegrity
+			}
+			if !reset {
+				recoveryUser = id
+			}
+			reboundUsers[id] = true
 		case "upload.restore_rebind.prepare", "upload.restore_rebind", "share.restore_revoke", "listener.http.restore_disable", "credential_v2.restore_revoke":
 			if !operatorRestorePending {
 				_ = rows.Close()
@@ -1868,10 +1913,16 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 				return ErrAuditIntegrity
 			}
 		case "operator.restore_finalize":
-			if !operatorRestorePending || pendingRestoreID != 0 {
+			recoveryID, recoveryOK := auditIntegerField(record.Event.After, "recovery_user_id")
+			userCount, countOK := auditIntegerField(record.Event.After, "user_rows_rebound")
+			legacy := validateLegacyHistoricalAuditSchema(record) == nil
+			if !operatorRestorePending || pendingRestoreID != 0 ||
+				!(legacy && recoveryUser == 0 && len(reboundUsers) == 0) &&
+					(recoveryUser == 0 || !recoveryOK || recoveryID != recoveryUser || !countOK || userCount != int64(len(reboundUsers))) {
 				_ = rows.Close()
 				return ErrAuditIntegrity
 			}
+			legacyRestoreUnrebound = legacy
 			operatorRestorePending = false
 		default:
 			if operatorRestorePending {
@@ -1917,7 +1968,7 @@ func (m *Manager) verifyAuditEventsTx(ctx context.Context, tx *sql.Tx, expectedI
 	if previousID != expectedID || len(expectedHash) != 32 || subtle.ConstantTimeCompare(previousHash, expectedHash) != 1 {
 		return ErrAuditIntegrity
 	}
-	if (pendingRestoreID != 0 || operatorRestorePending) && !allowPendingRestore {
+	if (pendingRestoreID != 0 || operatorRestorePending || legacyRestoreUnrebound) && !allowPendingRestore {
 		return ErrAuditIntegrity
 	}
 	var durableEpoch int64
