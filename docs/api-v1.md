@@ -2,7 +2,7 @@
 
 ## 文档效力
 
-本文从属于 `docs/product-requirements.md`，定义 V1 的路由命名、认证方式和关键响应语义。P1-P4、P5/v12 统计读取和 P6 Resource 回收/恢复的机器可读合同是 `docs/openapi-v1.yaml`。当前仓库尚不存在由该合同生成的 client；未来引入 Vue TypeScript client 时，应从同一合同生成或据此校验，不能声称尚未交付的生成物已经存在。
+本文说明 V1 的路由、认证方式和响应语义。机器可读的接口定义见 [OpenAPI](openapi-v1.yaml)。
 
 当前无 `/api` 前缀的安全 MVP 路由是历史实现，不是 V1 的最终 HTTP surface。V1 继续使用显式 route inventory 和严格方法匹配，但不固定路由数量。P1 authority cutover 后，所有无前缀历史路由一律拒绝 Bearer Token；尚未被 `/api/v1/*` 替代的浏览器 Session 路径只能作为过渡 UI adapter 存在，并在对应 V1 slice 上线时删除。P6 接管 Resource 回收后，旧 `DELETE /resources/{resourceID}` 不再提供。
 

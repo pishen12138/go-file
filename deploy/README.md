@@ -25,14 +25,7 @@ For a new isolated installation using encrypted snapshots, choose one fixed-dire
 These profiles use `systemd/snapshot.py`. Keep the complete `systemd/` directory together:
 the MySQL template inherits the app service from `compose.sqlite.yml`. The historical
 quickstart volume archives and managed stack backups below are not interchangeable with these snapshots.
-As of 2026-11-01, Debian 13 isolated checks bound to one development source
-snapshot and application binary cover encrypted
-backup/restore, both MySQL application launch methods, Nginx proxy headers/log
-redaction, and same-schema upgrade/executable-failure fallback. MySQL itself
-still runs in Compose even with a native systemd application. These are
-development checks, not clean-host or release-candidate acceptance. See the
-[development evidence index](../docs/development-plan.md#统一开发快照回归2026-11-01)
-for exact source/binary hashes and results.
+See the [Docker installation guide](../docs/docker.md) for offline image import.
 
 The historical controllers below manage two separate Compose topologies:
 
@@ -721,7 +714,7 @@ volumes, and SQL were restored by an external procedure. A passing retry still
 leaves the app stopped, with no published ports and no frontend network members.
 Do not construct a production recovery procedure around it.
 
-P9 in `docs/development-plan.md` will replace this blocked path with the V1
+Production recovery requires the following V1
 baseline: encrypted backup, a versioned SHA-256 manifest, complete clean-host
 restore, sampled file verification, and rollback documentation for SQLite and
 MySQL 8.4 under both deployment methods. The existing high-assurance detached

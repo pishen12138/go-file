@@ -35,6 +35,29 @@ sudo ls -ld /etc/go-file-platform{,-state,.restore-pending} /var/lib/go-file-pla
 
 两次 `getent` 应没有输出，服务列表应是 0 项，端口表只有标题，最后的 `ls` 应逐项显示不存在。**若出现已有账号、目录、服务、监听或恢复标记，先查明归属**。安装过 Docker 的机器还要检查 `sudo docker compose ls -a`，避免与已有项目重名。不要删除旧实例来通过检查。
 
+## 使用预编译包
+
+如果已有维护者提供的 Linux amd64 安装包和对应的 `SHA256SUMS`，可跳过编译。候选文件尚未公开发行。使用 Docker 的读者请改看 [Docker 安装](docker.md)。
+
+在空目录中放入安装包和校验文件，以下以 `v1.0.0-rc.1` 为例。核对文件来源后执行：
+
+```bash
+pkg=go-file-platform-v1.0.0-rc.1-linux-amd64.tar.gz
+grep -F "  $pkg" SHA256SUMS | sha256sum -c -
+```
+
+确认该文件显示 `OK` 后再解压：
+
+```bash
+tar xzf "$pkg"
+cd go-file-platform
+work=$PWD
+"$work/gfp" version
+sha256sum "$work/gfp"
+```
+
+核对版本和提交号，记下程序摘要。保持当前终端和目录，直接跳到[安装](#安装)。下文的 `source` 根目录对预编译包用户就是当前解压目录。遇到 `GLIBC_… not found` 时改用 Docker 或在目标系统从源码构建，不要手动替换系统 libc。
+
 ## 构建程序
 
 构建器要求准确的 Go 版本，并检查 Git 提交。直接下载源码 ZIP 缺少 Git 历史；普通 `go build` 缺少启动所需的版本信息。下面在自己的家目录创建独立工作区，不替换系统 Go。
@@ -60,7 +83,7 @@ git status --short
 ls cmd/buildartifact/main.go deploy/systemd/init_keys.py docs/deployment.md
 ```
 
-应看到 `go1.26.12 linux/amd64`、完整提交号、干净的 Git 状态和三个文件。**若远端还没有本文对应版本，停在这里**，改用维护者提供的同版本 Git 仓库；切勿套用旧版安装说明。记录提交号，核对来源后再构建。首次下载依赖需要访问 Go 模块服务。
+应看到 `go1.26.12 linux/amd64`、完整提交号、干净的 Git 状态和三个文件。若版本不符或缺少文件，请先检查仓库地址与分支。记录提交号，核对来源后再构建。首次下载依赖需要访问 Go 模块服务。
 
 ```bash
 revision=$(git rev-parse HEAD)

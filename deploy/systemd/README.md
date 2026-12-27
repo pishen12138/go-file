@@ -4,9 +4,7 @@
 
 本页步骤默认使用 **systemd + SQLite**。容器应用见 [Compose + SQLite](SQLITE-COMPOSE.md)；MySQL 数据库始终在 Compose 中运行，见 [MySQL](MYSQL.md)。同一实例只能选择一个启动入口。
 
-状态（2026-11-02）：上述部署路径已在2026-11-01以同一源码快照/开发二进制完成适用综合回归，包含systemd + SQLite HTTP/HTTPS、两种MySQL应用启动方式的HTTPS恢复、Nginx可信代理和同schema升级/失败回退；证据索引见[开发计划](../../docs/development-plan.md#统一开发快照回归2026-11-01)。生产/公网/发布仍NO-GO；独立clean-host、host reboot/断电及正式目标宿主当前候选未测试。MySQL的准备、固定目录和重试操作见[MYSQL.md](MYSQL.md)，不是原生mysqld安装或任意外部数据库恢复工具。
-
-2026-12-13：[固定目录四组合](../../docs/development-plan.md#2026-12-13-固定目录四组合回归) 和 [HTTP 与代理回归](../../docs/development-plan.md#2026-12-13-http-与代理回归) 已分批通过 Debian 13.6 开发验证。已有 systemd + MySQL 实例升级时先按 [MySQL 初始化与运行](MYSQL.md#初始化与运行) 更新两条启动前检查。
+仅用于隔离测试，见[支持范围](../../docs/support-matrix.md)。已有 systemd + MySQL 实例升级时先按 [MySQL 初始化与运行](MYSQL.md#初始化与运行) 更新两条启动前检查。
 
 ## 文件与权限
 
@@ -79,7 +77,6 @@ doctor检查已安装状态、数据库设置/schema和authority/审计，不监
 
 使用`config.https-sqlite.example.yaml`替代HTTP示例，填写真实访问authority与证书路径。证书须覆盖访问DNS/IP且客户端信任签发者；证书文件0444，私钥服务账号拥有0400，祖先目录遵循上述严格所有权规则。默认高位3443端口无需额外capability；unit无需修改。不要通过关闭客户端证书校验进行验收。
 
-2026-10-18的证书信任/拒绝、Secure Cookie和Origin负向证据来自Python客户端。2026-11-01另以真实Chromium验证HTTP/HTTPS双尺寸认证及Share历史分页/忙态键盘，证书例外仅限本次SPKI，secure context与Secure/HttpOnly Session通过（`gfp-real-browser-1793468612544192800.log`）；未修改系统信任库。该浏览器切片不包括HTTPS图片上传或代理浏览器路径，完整部署恢复另有同快照证据。
 
 ## 同机 Nginx 终止 HTTPS
 
@@ -147,7 +144,7 @@ with os.fdopen(fd, 'wb') as stream:
 PY
 ```
 
-## 证据边界
+## SQLite 快照操作
 
 ### 仓库内原生 SQLite 工具（2026-10-19）
 
@@ -183,27 +180,3 @@ systemctl start go-file-platform.service
 ```
 
 若phase=copying中断，不自动finalize，也不覆盖半恢复目录。保留门禁和三目录调查；需要重做时，先保持服务停止并由管理员把半恢复目录及标记移动到受保护的调查目录，再从原密文重新restore。若离线终结已提交但清标记前中断，重试必须使用另一新密码，不能复用快照或已提交恢复密码。不会把未知结果当成成功。
-
-开发证据：`gfp-real-browser-1792424945115441700.log`直接调用仓库入口，通过unit漂移拒绝、篡改密文拒绝且不落地、错误管理员保持门禁且原unit不变、finalize重试，以及完整多账号/Token/Share/Publication/Derivative恢复和重启撤销检查。前三轮失败（锁目录权限、SQLite sidecar、密码祖先读取权限）保留日志，未放宽应用校验。该2026-10-19切片仅SQLite；后续MySQL能力和限制见[MYSQL.md](MYSQL.md)。未验证真实host reboot/断电/强杀、复制期自动恢复、跨宿主clean-host。
-
-有限收口补证（2026-10-22）：`gfp-real-browser-1792680401188276500.log`验证加密进程失败后phase=backup阻断start，重新backup成功；合法加密但缺文件/hash错误归档不落地，copying阶段拒绝finalize且标记不变。原子标记改用随机独占临时文件，仓库内`python3 -I deploy/systemd/snapshot_test.py`检查旧临时文件/symlink不影响重试或改变其他文件。完整HTTPS恢复回归及清理继续通过；首轮仅夹具reset-failed调用失败（1792680311056876500）保留。该copying检查是状态拒绝验证，不是强杀/断电模拟。
-
-最终SQLite回归（2026-10-23）：共享工具扩展MySQL后，`gfp-real-browser-1792688352605092700.log`重跑上述完整HTTPS恢复、负向门禁、多账号/Derivative/链接撤销及清理通过；默认SQLite/systemd入口保持可用。
-
-2026-10-18原生恢复开发补证：HTTPS隔离服务停机后将数据、全部五个密钥、TLS证书/私钥、配置和当前二进制连同逐文件SHA-256清单打包并age加密。篡改密文拒绝，删除原数据和控制目录后解密校验、重建权限，离线restore-rebind后旧密码/Session返回401，新密码下载正文一致。证据 `gfp-real-browser-1792293620786565500.log`。
-
-多账号续验 `gfp-real-browser-1792294755115063600.log`：恢复前验证管理员、普通用户Session及普通用户scoped Token上传、文件Share和Publication匿名下载可用。恢复后及再次服务重启后，旧两账号密码/Session和Token均401，旧Share详情/metadata/下载及公开原图均404；新管理员下载正文一致。离线SQL确认普通账号reset_required、管理员无需重置、Publication head为空。
-
-图片/文件夹续验 `gfp-real-browser-1792295851983405100.log`：真实上传PNG并创建thumbnail，备份前核对Derivative数据库大小/SHA-256及磁盘正文；文件夹Share匿名entries及图片直链可读。恢复后Derivative关系与字节保持一致；恢复后及再次服务重启后，原图所有者下载一致，旧文件夹Share详情/metadata/entries及图片直链均404。未单独验证thumbnail HTTP预览端点。
-
-恢复门禁续验 `gfp-real-browser-1792296717515492600.log`：将恢复期间的mask置于`/etc/systemd/system/唯一测试unit.service`而非/run。不存在的恢复管理员使离线终结精确退出1并匹配凭据终结失败；daemon-reload后仍LoadState=masked、start拒绝、服务inactive且端口未监听。随后有效终结成功仍保持mask，完成SQL核对后才解除并运行全部恢复回归。持久mask及隔离资源最终定向清理通过。
-
-以上2026-10-18记录为仓库外夹具的历史证据；2026-10-19仓库入口已改为持久标记配合unit ExecStartPre，保留正式unit，见前述操作章节。正式恢复验收、真实host reboot/断电及独立目标仍待完成。
-
-隔离演练用唯一unit、专用无登录账号及StateDirectory，调用生产install/serve和真实HTTP接口。源码归档SHA-256保存在仓库外日志；构建携带历史HEAD元数据，属于工作树开发版本。演练直接读取本目录unit与HTTP/HTTPS配置模板，仅替换隔离账号、路径及端口/allowlist地址。绑定0.0.0.0，客户端来自本机回环；跨机局域网、系统默认目录及开机自启未计通过。MySQL/代理后续证据如下，独立clean-host仍未测试。
-
-## 2026-10-23 代理与升级开发证据
-
-- Nginx固定digest容器复用`deploy/examples/proxy/nginx.conf`，仅替换隔离证书/authority/端口：TLS回环入口转发到应用HTTP `127.0.0.1`，应用只信任代理`/32`。真正后端探针确认伪造Forwarded/X-Real-IP/X-Forwarded-Host清除、XFF覆盖为回环客户端、XFP=https和精确Host；真实应用恢复回归及Share日志脱敏通过，证据`gfp-real-browser-1792684129456975600.log`。未验证外部客户端地址、Caddy或HTTPS真实浏览器。
-- 同schema升级证据`gfp-real-browser-1792684327110423100.log`：真实旧HEAD构建初始化和上传；替换成退出77的可执行文件后精确核对systemd退出状态，恢复旧文件下载hash一致，再原子换当前工作树文件并核对version/hash/配置/完整恢复回归。没有修改冻结迁移/checksum，不证明schema降级。
-- MySQL两种应用启动方式及归档版本限制详见[MYSQL.md](MYSQL.md)。所有演练隔离资源有定向清理回执；不同归档的记录不拼作同一正式候选。

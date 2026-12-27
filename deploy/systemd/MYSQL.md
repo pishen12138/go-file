@@ -139,16 +139,4 @@ python3 -I deploy/systemd/snapshot.py --database mysql --deployment compose \
 
 备份在停应用后先用应用账号执行离线 `doctor`，通过后才执行 `mysqldump`。仅数据库可连接不足以证明应用已安装。若检查失败，保留 `backup` 标记，核查实例配置、数据库及密钥，排除问题后重试备份。不要重新初始化已有实例。
 
-## 开发证据
-
-- 2026-12-13 备份前检查：`1797098825668589300` 空应用 schema 被拒绝，无输出且未创建表；`1797098866418517600` Compose 和 `1797098940419495500` systemd 使用正常实例通过 HTTPS 加密备份、恢复和重启验证。
-
-- 2026-12-13 更新后的 systemd unit 在目录不可遍历时拒绝启动。`1797097776301628600` HTTPS 使用新清单；`1797097863685770300` HTTP 使用按旧版 unit 格式生成的清单，两组均通过恢复和重启验证。工具仅兼容清单内的旧模板，宿主仍须安装新版 unit，恢复不会把它换回旧版。
-
-- 2026-12-13 固定目录 HTTPS：Compose `1797096821687851200`（含终端交互初始化和离线 doctor）、systemd `1797096897772053200`（密码文件初始化）。两组均使用 age 1.2.1 完成恢复和重启验证，见[开发计划](../../docs/development-plan.md#2026-12-13-固定目录四组合回归)。
-
-- 2026-11-01同快照/同开发二进制最终回归：Compose应用`gfp-real-browser-1793468879569488600.log`、systemd应用`gfp-real-browser-1793469078031529200.log`，上述完整HTTPS恢复/门禁/重启撤销及清理通过。数据库语义另有同源OFF/ON liveproof `1793468014106228500`/`1793468273720764500`；恢复演练本身仍仅ON。固定缓存引用与canonical引用区分、源码/binary hash见[开发计划](../../docs/development-plan.md#统一开发快照回归2026-11-01)。
-
-- Compose MySQL最终：`gfp-real-browser-1792689194316398000.log`；systemd应用 + MySQL最终：`gfp-real-browser-1792689408263661400.log`。两者直接读取交付模板，覆盖HTTPS、多账号/Token/Share/Publication/PNG/Derivative、不可遍历state目录拒绝、加密失败重试、缺成员/hash/密文/copying拒绝、错误管理员门禁/finalize、恢复后数据库容器重建、重启撤销及定向清理。此前`1792687385331547400`/`1792687756436259900`记录保留。
-- 同轮验证清除恶意继承APP_IMAGE/MYSQL_IMAGE/MYSQL_PORT/COMPOSE_PROFILES，绑定数据库项目/卷/DSN监听。仅partial_revokes=ON；不能当成OFF/ON全部liveproof。
-- Debian 12/Ubuntu 24.04当前候选、独立clean-host、host reboot/断电/强杀、外部MySQL、原生mysqld和大数据集未测试。测试镜像与identity仍来自已准备的开发环境，不能声称全冷启动重建。
+旧版备份的清单可能含旧服务模板。宿主仍须安装新版 unit，恢复不会把它换回旧版。当前测试范围见[支持范围](../../docs/support-matrix.md)。
