@@ -1,6 +1,8 @@
 # go-file-platform
 
-本仓库是基于 `songquanpeng/go-file` MIT 代码和产品理念开发的自托管文件分享、图片托管与公开资源展示平台。V1 的唯一产品范围权威是 [`docs/product-requirements.md`](docs/product-requirements.md)，领域、API、安全、支持矩阵和实施计划均从属于该文件。
+把文件保存在自己的 Linux 服务器上，按需分享给指定的人，或发布到可搜索的公开目录。支持文件夹、批量操作、图片托管、文本上传、回收站和访问统计。适合在一台机器上运行一个实例，文件存放在本地磁盘。
+
+**[从零安装](docs/deployment.md) · [第一次使用](docs/usage.md) · [文档导航](docs/README.md) · [开发与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)**
 
 > [!WARNING]
 > **当前状态：`NO-GO`（不可用于公网、生产数据或发布）。**
@@ -24,8 +26,9 @@
 ## 产品方向
 
 - 公开主页用于搜索、筛选和下载用户主动发布的资源。
-- 私密 Share 同时提供高熵详情页和无需登录的直接下载链接。
-- 图片托管优先兼容 PicGo、Typora 和 curl。
+- 私密分享提供详情页和直接下载链接。拿到链接的人即可访问，请把链接当作密码保管。
+- 图片上传后可复制原图地址、Markdown、HTML 或 BBCode。第三方客户端兼容性以实际测试为准。
+- 管理员可以查看最近 7 天或 30 天的公开浏览、下载开始次数和热门资源。
 - 用户组、单用户覆盖、存储配额、月度流量和三级带宽形成实用的管理边界。
 - SQLite 与 Oracle MySQL 8.4、Docker Compose 与 systemd、HTTP 与 HTTPS 都进入 V1 正式支持目标。
 - 产品保持单机、本地磁盘和单应用实例，不扩展为多存储企业云盘。
@@ -46,13 +49,13 @@
 | [`docs/development-plan.md`](docs/development-plan.md) | 从属于 V1 需求的阶段实施计划 |
 | [`docs/legal/THIRD_PARTY_NOTICES.md`](docs/legal/THIRD_PARTY_NOTICES.md) | 第三方组件、归属、发布义务和开放项总表 |
 | [`docs/legal/LICENSES-DEBIAN-RUNTIME.md`](docs/legal/LICENSES-DEBIAN-RUNTIME.md) | Debian runtime 源码包、许可证标签和随镜像法律材料索引 |
-| [`docs/HANDOFF.md`](docs/HANDOFF.md) | 交接说明与接手顺序 |
 
 <details>
 <summary>历史基线、治理资料与上游归属（非 V1 前置流程）</summary>
 
 | 文档 | 用途 |
 |---|---|
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | 历史交接快照，不能用作当前部署步骤 |
 | [`docs/mvp-requirements.md`](docs/mvp-requirements.md) | 已实现收缩版安全 MVP 的历史需求基线 |
 | [`docs/mvp-development-plan.md`](docs/mvp-development-plan.md) | 已实现收缩版安全 MVP 的历史执行计划 |
 | [`docs/requirements-v1.md`](docs/requirements-v1.md) | 历史 v1.0 需求与严格治理设计，非当前 V1 权威 |
@@ -88,7 +91,7 @@
 ## 本地开发约束
 
 - 仅在本机或用户明确授权的隔离测试环境构建和测试。
-- 不向 `upstream` push；`upstream` push URL 已设为 `DISABLED`。
+- 请向本项目提交变更；自行克隆后请核对远端地址，不要向上游项目误推。
 - `docs/requirements-v1.md`、`docs/development-plan-v1.md` 和 `docs/governance/` 中的 Layer A-D/CAS/witness 规则属于历史 SOLO_V1 模型。未来若重新采用，必须通过新的显式基线决议，不能静默恢复效力。
 - V1 promotion 必须由候选绑定测试、扫描、备份恢复、支持矩阵和明确人工批准共同关闭；构建成功、测试摘要或本地签名本身不授权 push、tag、Release 或生产部署。
 - 审计证据保存在仓库外受控目录，不提交凭据、测试机地址、完整 Token、生产 DSN 或原始敏感日志。

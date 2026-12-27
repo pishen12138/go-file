@@ -89,7 +89,7 @@ _✨ 文件分享工具，仅单个可执行文件，开箱即用，可用于局
 8. 设置文件上传路径（默认为工作目录下面的 `upload` 目录），请设置 `UPLOAD_PATH` 环境变量。
 9. 禁止自动打开浏览器，启动时请指定 `no-browser` 参数：`./go-file.exe --no-browser true`。
 10. 如果想要使用 Token 访问 API，请先前往个人账户管理页面生成 Token，之后在请求时加上 `Authorization` HTTP 头部，值为 `YOUR_TOKEN` 或者 `Bearer YOUR_TOKEN`。
-    + 例如作为 Typora 的 Image Uploader：[./script/typora.py](../script/typora.py)
+    + 例如作为 Typora 的 Image Uploader：[上游历史脚本](https://github.com/songquanpeng/go-file/blob/825fd7f404df93f38a7c100841dc9cc43f8b906b/script/typora.py)（仅供追溯，当前版本请参考[图片上传接口](api-v1.md#p7-b-图片上传与图床合同)）
 
 **如果你不知道怎么加参数：**
 1. 打开 go-file 所在的文件夹，

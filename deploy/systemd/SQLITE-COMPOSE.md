@@ -6,7 +6,7 @@
 
 在可信仓库根目录用 root 操作，需要 Linux amd64、Docker 本地 socket、Compose、Python 3.11+（含 `tarfile.data_filter`）、`runuser`、`age`。使用与二进制同版、含 `/bin/sh` 和 `/go-file` 的不可变镜像，先行离线导入或按 digest 拉取；模板不自动拉取。每步出错即停。
 
-1. 确认无同名 Compose 项目、systemd unit、旧数据或恢复标记。按[新安装](README.md#新安装)创建服务账号、三目录、备份目录，安装二进制、配置并生成五个密钥。**只执行到生成密钥的 Python 片段为止**，下方用容器执行 validate/install，不安装 unit。推荐 [HTTPS](README.md#direct-https)，配置实际证书和访问地址。若明确选 HTTP，密码和正文均为明文。容器使用宿主网络，端口由应用配置决定。
+1. 确认无同名 Compose 项目、systemd unit、旧数据或恢复标记。按[新安装](README.md#新安装)创建服务账号、三目录、备份目录，安装二进制、配置并生成五个密钥。**执行完 `init_keys.py` 就停下**，下方用容器执行 validate/install，不安装 unit。推荐 [HTTPS](README.md#direct-https)，配置实际证书和访问地址。若明确选 HTTP，密码和正文均为明文。容器使用宿主网络，端口由应用配置决定。
 2. 新建启动门禁目录和非秘密配置文件：
 
 ```sh

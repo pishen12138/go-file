@@ -1,5 +1,7 @@
 # systemd / 固定目录 Compose 开发部署
 
+第一次安装？请从[从源码到首次登录](../../docs/deployment.md)开始。下文供需要自行选择网络、数据库和恢复方式的管理员查阅。
+
 本页步骤默认使用 **systemd + SQLite**。容器应用见 [Compose + SQLite](SQLITE-COMPOSE.md)；MySQL 数据库始终在 Compose 中运行，见 [MySQL](MYSQL.md)。同一实例只能选择一个启动入口。
 
 状态（2026-11-02）：上述部署路径已在2026-11-01以同一源码快照/开发二进制完成适用综合回归，包含systemd + SQLite HTTP/HTTPS、两种MySQL应用启动方式的HTTPS恢复、Nginx可信代理和同schema升级/失败回退；证据索引见[开发计划](../../docs/development-plan.md#统一开发快照回归2026-11-01)。生产/公网/发布仍NO-GO；独立clean-host、host reboot/断电及正式目标宿主当前候选未测试。MySQL的准备、固定目录和重试操作见[MYSQL.md](MYSQL.md)，不是原生mysqld安装或任意外部数据库恢复工具。
@@ -36,21 +38,12 @@ install -o root -g root -m 0755 -- "${GFP_BINARY:?请先指定已核验的二进
 install -o root -g root -m 0644 deploy/systemd/config.http-sqlite.example.yaml /etc/go-file-platform/config.yaml
 ```
 
-编辑配置，将 `allowed_hosts` 中的 `files.example.invalid:3000` 替换为浏览器实际使用的主机名或 IP 和端口（不含协议或路径）。该示例绑定所有IPv4接口以支持局域网；网络防火墙和客户端可达性需要在实际安装环境另验。
+HTTP 示例监听所有 IPv4 接口 `0.0.0.0:3000`。将 `allowed_hosts` 中的 `files.example.invalid` 换成服务器局域网 IPv4，保留 `:3000` 和本机检查地址。也可用[新手教程](../../docs/deployment.md#安装)中的自动填写命令。仅允许可信测试网段访问，禁止公网映射。浏览器用 `http://服务器内网IP:3000/`；HTTP 会明文传输密码和文件。
 
-用Python标准库生成密钥，不打印内容，不覆盖既有文件：
+仅在新实例上，以服务账号生成五个密钥。root 负责读取脚本，服务账号无需进入源码目录。已有任一密钥时会拒绝执行；若曾中断，先检查原因和文件归属，不要删除已有密钥重来。
 
 ```sh
-python3 - <<'PY'
-import base64, os, pathlib, pwd, secrets
-account = pwd.getpwnam('gfp')
-for name in ('session', 'token', 'audit', 'csrf', 'share'):
-    path = pathlib.Path('/etc/go-file-platform/secrets') / (name + '.key')
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-    with os.fdopen(fd, 'wb') as stream:
-        os.fchown(stream.fileno(), account.pw_uid, account.pw_gid)
-        stream.write(base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b'='))
-PY
+runuser -u gfp -- python3 -I - < deploy/systemd/init_keys.py
 ```
 
 以下仅用于 systemd 应用。Compose 应用在此转到对应的 [SQLite](SQLITE-COMPOSE.md) 或 [MySQL](MYSQL.md) 初始化命令。MySQL 必须先完成数据库准备。

@@ -1,5 +1,7 @@
 # Deployment guide
 
+**中文入口：[第一次安装与日常维护](../docs/deployment.md)**。新实例使用 `systemd/` 下的固定目录方案。下方 `gfpctl`、quickstart 和 managed stack 是其他布局，命令和备份不能混用。
+
 > [!WARNING]
 > **Status: Internal Alpha / Developer Preview / NO-GO.**
 > This deployment tree is not approved for public exposure, production data,

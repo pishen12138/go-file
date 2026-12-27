@@ -1,5 +1,5 @@
 # Explicit HTTP development profile: passwords and content travel in plaintext.
-# Replace the allowlist with the exact LAN address or DNS name users will visit.
+# Isolated LAN only. Replace files.example.invalid with the server's LAN IPv4.
 version: 1
 transport:
   mode: direct-http
@@ -15,6 +15,7 @@ storage:
 security:
   host_policy: allowlist
   allowed_hosts:
+    - "127.0.0.1:3000"
     - "files.example.invalid:3000"
   session_hmac_key_file: "/etc/go-file-platform/secrets/session.key"
   token_hmac_key_file: "/etc/go-file-platform/secrets/token.key"

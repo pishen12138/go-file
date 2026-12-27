@@ -10,3 +10,12 @@ deploy/secrets/
 deploy/mysql-tls/
 deploy/backups/
 web/node_modules/
+__pycache__/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.age
+*.bundle
+*.key
+*.dsn
