@@ -36,6 +36,9 @@ func TestSecureLoadKeyPairLinuxUsesProtectedStableFiles(t *testing.T) {
 	if err := os.Chmod(keyFile, 0400); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(certFile, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(certFile, []byte("not a certificate"), 0444); err != nil {
 		t.Fatal(err)
 	}

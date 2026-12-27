@@ -10,6 +10,8 @@ type commandKind uint8
 
 const (
 	commandServe commandKind = iota + 1
+	commandQuickHTTP
+	commandQuickRestore
 	commandHelp
 	commandVersion
 	commandConfigInit
@@ -41,12 +43,14 @@ const helpText = `Usage:
   gfp help
   gfp version
   gfp serve [--config ABS]
+  gfp quick-http [ABS]        Single-directory SQLite; plaintext HTTP on all IPv4 interfaces (default ./data)
   gfp config init --config ABS
   gfp config validate --config ABS
   gfp doctor --config ABS
   gfp install [--config ABS] [--admin-username USER --admin-password-file ABS]
 
 Offline operator commands:
+  gfp quick-restore ABS USER  Rebind a restored quick-http directory; invalidates prior credentials
   gfp operator restore-rebind USER [--password-file ABS] [--config ABS]
   gfp operator legacy-seal USER [--password-file ABS] [--config ABS]
   gfp operator resource-authority-inspect [--config ABS]
@@ -69,6 +73,20 @@ func parseCommand(args []string) (command, error) {
 		return command{kind: commandServe}, nil
 	}
 	switch args[0] {
+	case "quick-restore":
+		if len(args) != 3 || !canonicalAbsolutePath(args[1]) || !validInstallUsername(args[2]) {
+			return command{}, invalidConfig("quick restore arguments")
+		}
+		return command{kind: commandQuickRestore, operand: args[1], adminUsername: args[2]}, nil
+	case "quick-http":
+		if len(args) == 1 {
+			path, err := filepath.Abs("data")
+			return command{kind: commandQuickHTTP, operand: path}, err
+		}
+		if len(args) != 2 || !canonicalAbsolutePath(args[1]) {
+			return command{}, invalidConfig("quick data directory")
+		}
+		return command{kind: commandQuickHTTP, operand: args[1]}, nil
 	case "help", "-h", "--help":
 		if len(args) != 1 {
 			return command{}, invalidConfig("command")

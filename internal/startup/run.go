@@ -54,7 +54,29 @@ func run(ctx context.Context, args, environ []string, dependencies Dependencies,
 	}
 
 	var config Config
-	if parsed.configPath != "" {
+	if parsed.kind == commandQuickHTTP || parsed.kind == commandQuickRestore {
+		if err := rejectFileConfigEnvironment(environ); err != nil {
+			return err
+		}
+		if goos != "linux" {
+			return ErrUnsupportedPlatform
+		}
+		if parsed.kind == commandQuickRestore {
+			config, err := loadQuickConfig(parsed.operand, false)
+			if err != nil {
+				return err
+			}
+			defer config.EraseSecrets()
+			if err := writeLine(dependencies.Output, "Restoring: old credentials and links will be revoked. Enter a new administrator password:"); err != nil {
+				return err
+			}
+			return runRestoreRebind(ctx, config, dependencies, goos, parsed.adminUsername, "")
+		}
+		config, err = quickConfig(parsed.operand)
+		if err == nil && dependencies.Warn != nil {
+			dependencies.Warn("Quick HTTP: passwords and files travel in plaintext. Restrict access to a trusted LAN. For first setup read secrets/setup.key in the data directory.")
+		}
+	} else if parsed.configPath != "" {
 		if err := rejectFileConfigEnvironment(environ); err != nil {
 			return err
 		}
@@ -97,7 +119,7 @@ func run(ctx context.Context, args, environ []string, dependencies Dependencies,
 		return runShareAuthorityTransition(ctx, config, dependencies, goos, "")
 	case commandShareAuthorityTransition:
 		return runShareAuthorityTransition(ctx, config, dependencies, goos, parsed.operand)
-	case commandServe:
+	case commandServe, commandQuickHTTP:
 	default:
 		return invalidConfig("command")
 	}

@@ -19,3 +19,4 @@ __pycache__/
 *.bundle
 *.key
 *.dsn
+/data/

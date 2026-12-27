@@ -31,6 +31,19 @@ install -o root -g root -m 0600 deploy/systemd/deployment.env.example /etc/go-fi
 
 首次安装时用 `config.https-mysql.example.yaml` 代替 README 中的 SQLite 配置源文件，按实际访问地址填写 Host 和应用 TLS 路径。若选择明文 HTTP，改用 `config.http-sqlite.example.yaml`，将整个 `database` 块替换为 MySQL 模板中的 `database` 块，保留 HTTP 风险确认。登录密码和文件将明文传输。两种入口的数据库连接都使用 TLS，应用 DSN 固定格式为 `gfp_app:<base64url或hex密码>@tcp(127.0.0.1:33307)/gfp?parseTime=true&tls=true&loc=UTC&multiStatements=false`，不得附加 charset 等额外参数。
 
+### 新装：自动生成数据库凭据和证书
+
+默认实例和 `gfp` 账号可在完成上面的目录准备后执行以下命令（OpenSSL 3）。先确认没有旧数据库卷、旧凭据或恢复任务，`/var/backups/gfp` 为 root 管理的专用目录。已有实例禁止执行。
+
+```sh
+install -d -o root -g root -m 0700 /var/backups/gfp
+python3 -I deploy/systemd/init_mysql.py
+```
+
+工具独占创建两套随机密码、DSN、初始化 SQL、数据库专用 CA 和含 `127.0.0.1` 的服务器证书。将 `/var/backups/gfp/mysql-ca` 安全转存离线并核验后移出主机。服务器证书有效期 365 天，提前安排续签；CA 有效期 10 年。中断时保留现场检查，禁止覆盖重试。成功后直接进入[初始化与运行](#初始化与运行)。应用 HTTPS 证书另行准备。
+
+### 手动准备（与自动生成二选一）
+
 在新的空目录独占创建随机凭据和bootstrap SQL，不打印秘密、不把密码放参数：
 
 ```sh

@@ -77,6 +77,8 @@ type Config struct {
 	Keys                 authn.KeySet
 	ShareHMACKey         []byte
 	BootstrapSecret      []byte
+	quickSetupFile       string
+	quickFresh           bool
 	MaxUploadBytes       int64
 	DownloadBandwidthBPS int64
 	MaxDownloads         int
@@ -221,33 +223,57 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 		return nil, startupFailure("authenticate database before migration", err)
 	}
 	var authorityPhase *authn.Maintenance
-	if preflight.pristine {
-		if len(config.BootstrapSecret) != 32 {
-			return nil, startupFailure("validate bootstrap policy", ErrBootstrapRequired)
-		}
-	} else {
-		installed, err := inspectInstallation(ctx, db)
+	installedBefore := false
+	if !preflight.pristine {
+		installedBefore, err = inspectInstallation(ctx, db)
 		if err != nil {
 			return nil, startupFailure("inspect pre-migration installation state", err)
 		}
-		if installed && len(config.BootstrapSecret) != 0 {
-			return nil, startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
+	}
+	if config.quickSetupFile != "" {
+		if preflight.pristine != config.quickFresh {
+			return nil, startupFailure("check quick database identity", ErrUnsafeInstallState)
 		}
-		if !installed && len(config.BootstrapSecret) != 32 {
-			return nil, startupFailure("validate bootstrap policy", ErrBootstrapRequired)
-		}
-		if !preflight.current || installed {
-			authorityPhase, err = authn.NewMaintenance(authn.MaintenanceOptions{
-				DB: db, Dialect: config.DatabaseDialect, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey,
-				SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
-			})
+		if installedBefore {
+			if err := removeQuickSetup(config.quickSetupFile); err != nil {
+				return nil, err
+			}
+		} else {
+			encoded, err := readSecretFile(config.quickSetupFile, maximumEncodedSecretFileSize)
 			if err != nil {
-				return nil, startupFailure("construct pre-migration audit verifier", err)
+				return nil, startupFailure("read quick setup key", err)
 			}
-			defer authorityPhase.Close()
-			if err := authorityPhase.VerifyRestoreComplete(ctx); err != nil {
-				return nil, startupFailure("verify pre-migration audit chain", err)
+			secret, valid := decodeSecret(encoded)
+			eraseBytes(encoded)
+			defer eraseBytes(secret)
+			if !valid {
+				return nil, ErrBootstrapRequired
 			}
+			for _, key := range [][]byte{config.Keys.Sessions.Material, config.Keys.Tokens.Material, config.Keys.Audit.Material, config.Keys.CSRF.Material, config.ShareHMACKey} {
+				if bytes.Equal(secret, key) {
+					return nil, ErrBootstrapForbidden
+				}
+			}
+			config.BootstrapSecret = secret
+		}
+	}
+	if installedBefore && len(config.BootstrapSecret) != 0 {
+		return nil, startupFailure("validate bootstrap policy", ErrBootstrapForbidden)
+	}
+	if !installedBefore && len(config.BootstrapSecret) != 32 {
+		return nil, startupFailure("validate bootstrap policy", ErrBootstrapRequired)
+	}
+	if !preflight.pristine && (!preflight.current || installedBefore) {
+		authorityPhase, err = authn.NewMaintenance(authn.MaintenanceOptions{
+			DB: db, Dialect: config.DatabaseDialect, Clock: dependencies.Clock, Keys: config.Keys, ShareHMACKey: config.ShareHMACKey,
+			SessionIdle: config.SessionIdle, SessionAbsolute: config.SessionAbsolute,
+		})
+		if err != nil {
+			return nil, startupFailure("construct pre-migration audit verifier", err)
+		}
+		defer authorityPhase.Close()
+		if err := authorityPhase.VerifyRestoreComplete(ctx); err != nil {
+			return nil, startupFailure("verify pre-migration audit chain", err)
 		}
 	}
 
@@ -410,6 +436,12 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 	if config.Mode == DirectDualMode {
 		httpListener = newDynamicHTTPListener(config.Network, config.HTTPAddress, dependencies.Listen)
 	}
+	finishSetup := sync.OnceValue(func() error {
+		if config.quickSetupFile != "" && !installed {
+			return removeQuickSetup(config.quickSetupFile)
+		}
+		return nil
+	})
 	applicationOptions := secureapp.Options{
 		Auth:                  manager,
 		Intake:                intakeService,
@@ -431,6 +463,9 @@ func build(ctx context.Context, config Config, dependencies Dependencies, goos s
 				return err
 			}
 			if runtimeHolder.HealthyLease() {
+				if err := finishSetup(); err != nil {
+					return err
+				}
 				return purgeWorker.Start()
 			}
 			return nil

@@ -1,0 +1,15 @@
+services:
+  app:
+    image: ${APP_IMAGE:?Set APP_IMAGE to a build with quick-http support}
+    command: ["quick-http", "/data"]
+    restart: unless-stopped
+    stop_grace_period: 40s
+    ports:
+      - "3000:3000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - data:/data
+volumes:
+  data:
