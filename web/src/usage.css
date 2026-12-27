@@ -1,77 +1,15 @@
-.usage-panel {
-  margin-top: 84px;
-  padding-top: 26px;
-  border-top: 1px solid var(--line, #3b4144);
-}
-
-.usage-heading {
-  display: flex;
-  align-items: end;
-  justify-content: space-between;
-  gap: 24px;
-}
-
-.usage-heading h2,
-.usage-card h3,
-.usage-card p {
-  margin: 0;
-}
-
-.usage-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 28px;
-}
-
-.usage-card {
-  min-height: 164px;
-  padding: 22px;
-  border: 1px solid #3b4144;
-  background: #181d20;
-}
-
-.usage-card h3 {
-  color: #a8b0b4;
-  font-size: 0.76rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.usage-card strong {
-  display: block;
-  margin-top: 30px;
-  font-size: clamp(1.2rem, 2.2vw, 1.8rem);
-}
-
-.usage-card p {
-  margin-top: 14px;
-  color: #a8b0b4;
-  font-size: 0.82rem;
-}
-
-.usage-card progress {
-  width: 100%;
-  height: 5px;
-  margin-top: 16px;
-  accent-color: #d6ff43;
-}
-
-.usage-card-accent {
-  color: #111416;
-  background: #d6ff43;
-}
-
-.usage-card-accent h3 {
-  color: #343c17;
-}
-
-@media (max-width: 760px) {
-  .usage-panel {
-    margin-top: 64px;
-  }
-
-  .usage-grid {
-    grid-template-columns: 1fr;
-  }
+.usage-heading, .usage-notes, .usage-meter { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.usage-heading h2, .usage-card h3, .usage-card p { margin: 0; }
+.usage-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin-top: 16px; }
+.usage-card { display: grid; gap: 8px; padding: 16px; border: 1px solid var(--line); background: var(--tint); color: var(--paper-muted); font-variant-numeric: tabular-nums; }
+.usage-card strong { font-size: clamp(1.4rem,2vw,1.8rem); color: var(--paper); }
+.usage-card:nth-child(2) { --meter: #08796c; }
+.usage-card:nth-child(3) { --meter: #684bb0; }
+.workspace .usage-card h3 { font-size: .9rem; color: var(--meter,var(--acid)); }
+.usage-meter { font-size: .85rem; color: var(--paper); }
+.usage-meter progress { flex: 1; min-width: 0; height: 12px; accent-color: var(--meter,var(--acid)); }
+.usage-notes { flex-wrap: wrap; margin-top: 16px; color: var(--paper-muted); font-size: .875rem; }
+@media (max-width: 900px) {
+  .usage-grid { grid-template-columns: 1fr; }
+  .usage-card { padding: 12px; gap: 4px; }
 }

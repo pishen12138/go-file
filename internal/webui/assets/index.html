@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#111416">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f3f6fb">
   <title>GFS 文件中转台</title>
   <link rel="stylesheet" href="/assets/app.css">
   <link rel="stylesheet" href="/assets/vue.css">
@@ -36,32 +36,33 @@
         <span class="brand-mark" aria-hidden="true">GFS</span>
         <span data-i18n="brand.name">文件中转台</span>
       </a>
+      <div id="search-slot"></div>
       <div class="account-block">
         <span class="account-label" data-i18n="account.signedIn">已登录</span>
         <strong id="account-name">账户</strong>
       </div>
     </header>
 
-    <main id="workspace" class="workspace">
-      <section class="workspace-heading" aria-labelledby="workspace-title">
-        <div>
-          <p class="eyebrow" data-i18n="workspace.eyebrow">文件管理空间</p>
-          <h1 id="workspace-title" data-i18n="workspace.title">你的文件台账</h1>
-        </div>
-        <p data-i18n="workspace.description">原始文件私有保存在你的账户下。分享访问相互独立、可设置期限，并可随时撤销。</p>
-      </section>
+    <div class="workspace-layout">
+    <nav id="workspace-nav" class="workspace-nav" aria-label="文件管理空间" data-i18n-aria-label="workspace.eyebrow"></nav>
+    <main id="workspace" class="workspace" tabindex="-1">
       <p id="workspace-status" class="status-line" role="status" aria-live="polite"></p>
-
-      <div id="upload-app"></div>
-
-      <div id="usage-app"></div>
-
-      <div id="token-app"></div>
 
       <div id="library-app"></div>
 
-      <div id="recycle-app"></div>
+      <div id="upload-app" hidden></div>
+      <div id="shares-app" hidden></div>
 
+      <div id="recycle-app" hidden></div>
+
+      <div id="usage-app" hidden></div>
+
+      <div id="token-app" hidden></div>
+      <div id="catalog-app" hidden></div>
+
+
+      <div id="admin-app" hidden></div>
+      <div id="listener-slot" hidden>
       <section id="http-listener-panel" class="listener-panel" aria-labelledby="http-listener-title" hidden>
         <div class="listener-heading">
           <div>
@@ -103,8 +104,9 @@
         </div>
         <p id="http-listener-status" class="status-line" role="status" aria-live="polite"></p>
       </section>
-      <div id="admin-app"></div>
+      </div>
     </main>
+    </div>
   </div>
 
   <div id="share-app"></div>

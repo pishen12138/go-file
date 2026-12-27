@@ -3,7 +3,9 @@ package authn
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 )
 
 func TestGetMyStatsUsesCurrentPolicyAndCurrentMonthBucket(t *testing.T) {
@@ -110,6 +112,9 @@ func TestAdminStatsAggregatesCurrentMonthAndRequiresAdmin(t *testing.T) {
 		if _, err := environment.manager.GetAdminStats(context.Background(), userSession.Session.Actor); !errors.Is(err, ErrPermissionDenied) {
 			t.Fatalf("non-admin GetAdminStats() error = %v", err)
 		}
+		if _, err := environment.manager.GetPublicationStats(context.Background(), userSession.Session.Actor, 7); !errors.Is(err, ErrPermissionDenied) {
+			t.Fatalf("non-admin publication stats error = %v", err)
+		}
 		if err := environment.manager.ReleaseTrafficDownload(context.Background(), reserved.TrafficAttemptID); err != nil {
 			t.Fatal(err)
 		}
@@ -128,6 +133,76 @@ func TestAdminStatsAggregatesCurrentMonthAndRequiresAdmin(t *testing.T) {
 			t.Fatalf("monthly egress = %+v", stats.MonthlyEgress)
 		}
 	})
+}
+
+func TestPublicationStatsBoundariesAndWithdrawal(t *testing.T) {
+	env := newTestEnvironmentAtVersion(t, 2, 12)
+	admin := bootstrapAdmin(t, env)
+	actor := beginAndLogin(t, env, admin.Username, testPassword, SourceWeb).Session.Actor
+	ctx := context.Background()
+	read := func(days int) PublicationStats {
+		t.Helper()
+		stats, err := env.manager.GetPublicationStats(ctx, actor, days)
+		if err != nil || len(stats.Daily) != days {
+			t.Fatalf("stats: %+v %v", stats, err)
+		}
+		return stats
+	}
+	if read(7).HasHistory {
+		t.Fatal("unexpected event history")
+	}
+	r := uploadAuditedResource(t, env, newIntakeService(t, env), actor, "daily.txt")
+	p, err := env.manager.PublishResource(ctx, actor, PublishResourceRequest{ResourceID: r.ID, Audit: requestAudit(SourceWeb)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := env.clock.Now().UTC()
+	start := now.Truncate(24*time.Hour).AddDate(0, 0, -6).UnixMicro()
+	// Synthetic timestamps belong only to the aggregation test, never to the audited fixture.
+	tx, err := env.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollback(tx)
+	window := func(days int) PublicationStats {
+		t.Helper()
+		s, err := publicationStatsTx(ctx, tx, now, days)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for i, at := range []int64{start - 1, start, now.UnixMicro(), now.UnixMicro() + 1} {
+		_, err := tx.Exec(`INSERT INTO m5_publication_access_events(event_id,publication_id,kind,occurred_at) VALUES (?,?,?,?)`, fmt.Sprintf("%043d", i), p.Publication.ID, []string{"view", "view", "download", "download"}[i], at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			s := window(7)
+			if !s.HasHistory || len(s.Top) != 0 {
+				t.Fatalf("older history: %+v", s)
+			}
+		}
+	}
+	s := window(7)
+	if s.Daily[0].Views != 1 || s.Daily[6].Downloads != 1 || len(s.Top) != 1 || s.Top[0].Views != 1 || s.Top[0].Downloads != 1 || s.Top[0].Name != "daily.txt" || window(30).Daily[22].Views != 1 {
+		t.Fatalf("boundary: %+v", s)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.manager.GetPublicPublication(ctx, p.Publication.PublicID); err != nil {
+		t.Fatal(err)
+	}
+	if s := read(7); len(s.Top) != 1 || s.Top[0].Views != 1 {
+		t.Fatalf("active: %+v", s)
+	}
+	if _, err := env.manager.UnpublishPublication(ctx, actor, UnpublishPublicationRequest{PublicationID: p.Publication.ID, Audit: requestAudit(SourceWeb)}); err != nil {
+		t.Fatal(err)
+	}
+	if s := read(7); len(s.Top) != 0 || s.Daily[6].Views != 1 {
+		t.Fatalf("withdrawn: %+v", s)
+	}
 }
 
 func TestTrafficStatsRequireV12(t *testing.T) {

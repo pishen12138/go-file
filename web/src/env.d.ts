@@ -75,6 +75,7 @@ interface Window {
     revoke(shareID: number): Promise<unknown>;
   };
   gfsAdminAPI: {
+    publicationStats(days: 7 | 30): Promise<unknown>;
     stats(): Promise<unknown>;
     getIndexing(): Promise<unknown>;
     setIndexing(enabled: boolean, expectedVersion: number): Promise<unknown>;

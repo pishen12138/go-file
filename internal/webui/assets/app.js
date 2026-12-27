@@ -63,7 +63,12 @@ window.addEventListener("gfs:auth-ready", function () {
       "account.fallback": "账户",
       "account.logout": "退出登录",
       "workspace.eyebrow": "文件管理空间",
-      "workspace.title": "你的文件台账",
+      "workspace.title": "我的文件",
+      "nav.public": "返回公开资源",
+      "nav.upload": "上传文件",
+      "nav.usage": "用量统计",
+      "nav.recycle": "回收站",
+      "nav.admin": "系统管理",
       "workspace.description": "原始文件私有保存在你的账户下。分享访问相互独立、可设置期限，并可随时撤销。",
       "upload.sequence": "新建资源",
       "upload.title": "上传文件",
@@ -215,7 +220,12 @@ window.addEventListener("gfs:auth-ready", function () {
       "account.fallback": "Account",
       "account.logout": "Log out",
       "workspace.eyebrow": "Owner workspace",
-      "workspace.title": "Your transfer ledger",
+      "workspace.title": "My files",
+      "nav.public": "Back to public files",
+      "nav.upload": "Upload",
+      "nav.usage": "Usage",
+      "nav.recycle": "Recycle bin",
+      "nav.admin": "Administration",
       "workspace.description": "Private originals stay under your account. Share access is separate, temporary, and revocable.",
       "upload.sequence": "NEW RESOURCE",
       "upload.title": "Put a file on the desk",
@@ -655,6 +665,10 @@ window.addEventListener("gfs:auth-ready", function () {
   }
   window.gfsAdminAPI = Object.freeze({
     stats: function () { return adminJSON("/api/v1/admin/stats"); },
+    publicationStats: function (days) {
+      if (days !== 7 && days !== 30) return Promise.reject(new APIError(400, "invalid_request", "invalid period", null));
+      return adminJSON("/api/v1/admin/publication-stats?days=" + days);
+    },
     getIndexing: function () { return adminJSON("/api/v1/settings/indexing"); },
     setIndexing: function (enabled, expectedVersion) { return typeof enabled === "boolean" && adminID(expectedVersion) ? adminMutation("/api/v1/settings/indexing", "PUT", { enabled: enabled, expected_version: expectedVersion }, 200) : Promise.reject(new APIError(400, "invalid_request", "invalid indexing request", null)); },
     listAdminResources: function (beforeID) { if (!adminCursor(beforeID)) return Promise.reject(new Error("invalid admin resource cursor")); return adminJSON("/api/v1/admin/resources" + adminPageQuery(beforeID)); },
@@ -1060,12 +1074,25 @@ window.addEventListener("gfs:auth-ready", function () {
     setTranslatedStatus(elements.setupStatus, "setup.enterDetails");
   }
 
-  function showLogin(message, tone, messageKey) {
+  function guestView(login) {
+    elements.skipLink.hidden = login;
+    elements.skipLink.href = "#public-results";
+    window.dispatchEvent(new CustomEvent("gfs:auth-view", { detail: { view: login ? "login" : "public" } }));
+    window.dispatchEvent(new CustomEvent("gfs:session", { detail: { authenticated: false, public: !login } }));
+    if (login) elements.username.focus();
+  }
+
+  function guestNavigation() {
+    if (!state.authenticated) guestView(elements.loginView.matches(":target"));
+  }
+
+  function showLogin(message, tone, messageKey, landing = false) {
     state.sessionEpoch++;
     state.authenticated = false;
     state.loggingOut = false;
-    window.dispatchEvent(new CustomEvent("gfs:auth-view", { detail: { view: "login" } }));
-    window.dispatchEvent(new CustomEvent("gfs:session", { detail: { authenticated: false, public: true } }));
+    if (landing) guestNavigation();
+    else guestView(true);
+    window.addEventListener("hashchange", guestNavigation);
     state.accountRole = "";
     delete document.body.dataset.role;
     setStatus(elements.workspaceStatus, "");
@@ -1080,6 +1107,9 @@ window.addEventListener("gfs:auth-ready", function () {
   }
 
   function showApp(user) {
+    window.removeEventListener("hashchange", guestNavigation);
+    elements.skipLink.hidden = false;
+    elements.skipLink.href = "#workspace";
     state.sessionEpoch++;
     state.authenticated = true;
     state.loggingOut = false;
@@ -1090,6 +1120,7 @@ window.addEventListener("gfs:auth-ready", function () {
     setStatus(elements.loginStatus, "");
     window.dispatchEvent(new CustomEvent("gfs:session", { detail: { authenticated: true, public: false, role: user.role } }));
   }
+  window.addEventListener('gfs:leave-settings', clearHTTPListenerFields);
 
   function reportError(error, node) {
     if (error instanceof APIError && error.status === 401 && error.code === "authentication_failed" && state.authenticated) {
@@ -1358,6 +1389,7 @@ window.addEventListener("gfs:auth-ready", function () {
       return;
     }
     if (/^\/r\/[A-Za-z0-9_-]{43}$/.test(location.pathname)) {
+      elements.skipLink.hidden = true;
       window.dispatchEvent(new CustomEvent("gfs:auth-view", { detail: { view: "public" } }));
       return;
     }
@@ -1377,7 +1409,7 @@ window.addEventListener("gfs:auth-ready", function () {
       await loadHTTPListenerControl();
     } catch (error) {
       if (error instanceof APIError && error.status === 401) {
-        showLogin("");
+        showLogin("", "", "", true);
       } else {
         showLogin("", "error", "login.statusUnavailable");
       }

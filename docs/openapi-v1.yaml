@@ -1453,6 +1453,44 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/admin/publication-stats:
+    get:
+      tags: [Stats]
+      operationId: getPublicationStats
+      summary: Public access by UTC day and leading active publications
+      description: Active administrator browser session only. No body or additional parameters. Counts recorded public views and download starts through as_of_utc inclusive, including withdrawn history.
+      security:
+        - HTTPSessionCookie: []
+        - HTTPInsecureSessionCookie: []
+      parameters:
+        - in: query
+          name: days
+          required: true
+          schema: {type: integer, enum: [7, 30]}
+      responses:
+        '200':
+          description: UTC window including the current partial day.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            X-Content-Type-Options:
+              $ref: '#/components/headers/ContentTypeOptions'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicationStatsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/PermissionDenied'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/tokens:
     get:
       tags: [Tokens]
@@ -4113,6 +4151,42 @@ components:
         effective_download_bandwidth_bps:
           $ref: '#/components/schemas/NonnegativeInt64'
           description: Current strictest nonzero global, Group, and User limit in bytes/second; zero means unlimited.
+    PublicationStatsResponse:
+      type: object
+      additionalProperties: false
+      required: [as_of_utc, has_history, daily, top]
+      properties:
+        as_of_utc: {type: string, format: date-time}
+        has_history:
+          type: boolean
+          description: Any recorded public event through the sample time, even before the window.
+        daily:
+          type: array
+          description: Exactly days consecutive UTC dates in ascending order, zero filled.
+          oneOf:
+            - {minItems: 7, maxItems: 7}
+            - {minItems: 30, maxItems: 30}
+          items:
+            type: object
+            additionalProperties: false
+            required: [date, views, downloads]
+            properties:
+              date: {type: string, format: date}
+              views: {type: integer, minimum: 0}
+              downloads: {type: integer, minimum: 0}
+        top:
+          type: array
+          maxItems: 20
+          description: Union of the top ten positive counts per metric among active unblocked publications, ties by ascending publication ID. Returned in ascending ID order.
+          items:
+            type: object
+            additionalProperties: false
+            required: [publication_id, name, views, downloads]
+            properties:
+              publication_id: {type: integer, minimum: 1}
+              name: {type: string, minLength: 1, maxLength: 1024}
+              views: {type: integer, minimum: 0}
+              downloads: {type: integer, minimum: 0}
     AdminStatsResponse:
       type: object
       additionalProperties: false

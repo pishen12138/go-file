@@ -23,6 +23,10 @@ func (f *fakeTrafficStats) GetAdminStats(ctx context.Context, actor authn.Actor)
 	return f.adminStats(ctx, actor)
 }
 
+func (f *fakeTrafficStats) GetPublicationStats(_ context.Context, _ authn.Actor, days int) (authn.PublicationStats, error) {
+	return authn.PublicationStats{Daily: make([]authn.PublicationDay, days), Top: []authn.PublicationRank{}}, nil
+}
+
 func newP5Handler(t *testing.T, service *fakeTrafficStats) http.Handler {
 	t.Helper()
 	options := validOptions(t, service.fakeAuth, &fakeIntake{})
@@ -59,7 +63,14 @@ func TestP5StatsRoutesAreSessionOnlyAndValidateQueries(t *testing.T) {
 		t.Fatalf("admin stats = %d %s", result.Code, result.Body.String())
 	}
 
-	for _, path := range []string{"/api/v1/me/stats", "/api/v1/admin/stats"} {
+	for query, want := range map[string]int{"": 400, "?days=1": 400, "?days=07": 400, "?days=7&days=30": 400, "?days=7&extra=1": 400, "?days=7": 200, "?days=30": 200} {
+		r := request(http.MethodGet, "/api/v1/admin/publication-stats"+query, nil)
+		r.Header.Set("Cookie", authn.SessionCookieName+"=session")
+		if got := serve(handler, r); got.Code != want {
+			t.Fatalf("publication stats %s: %d", query, got.Code)
+		}
+	}
+	for _, path := range []string{"/api/v1/me/stats", "/api/v1/admin/stats", "/api/v1/admin/publication-stats?days=7"} {
 		bearer := request(http.MethodGet, path, nil)
 		bearer.Header.Set("Authorization", "Bearer gfp_v2_rejected")
 		if result = serve(handler, bearer); result.Code != http.StatusUnauthorized || !strings.Contains(result.Body.String(), `"code":"unauthenticated"`) {

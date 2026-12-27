@@ -1,5 +1,6 @@
 import { createApp } from "vue";
 import AuthShell from "./AuthShell.vue";
+import WorkspaceNav from "./WorkspaceNav.vue";
 import PublicCatalog from "./PublicCatalog.vue";
 import AdminPanel from "./AdminPanel.vue";
 import LibraryPanel from "./LibraryPanel.vue";
@@ -17,8 +18,10 @@ import "./share.css";
 import "./tokens.css";
 import "./uploads.css";
 import "./usage.css";
+import "./workspace.css";
 
 const uploadMount = document.getElementById("upload-app");
+createApp(WorkspaceNav).mount("#workspace-nav");
 const authMount = document.getElementById("auth-app");
 if (authMount) createApp(AuthShell).mount(authMount);
 window.dispatchEvent(new Event("gfs:auth-ready"));

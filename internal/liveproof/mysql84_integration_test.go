@@ -468,6 +468,12 @@ func verifyMySQLTrafficLedger(ctx context.Context, db *sql.DB, manager *authn.Ma
 		return fmt.Errorf("MySQL administrator traffic stats differ: stats=%+v err=%v", adminStats, err)
 	}
 	var settled, shareSources, publicationSources, authenticatedSources, publicationEvents int64
+	for _, days := range []int{7, 30} {
+		window, err := manager.GetPublicationStats(ctx, actor, days)
+		if err != nil || len(window.Daily) != days || !window.HasHistory || len(window.Top) != 1 || window.Top[0].PublicationID != published.Publication.ID || window.Top[0].Downloads != 1 {
+			return fmt.Errorf("MySQL publication stats differ: days=%d items=%d err=%v", days, len(window.Top), err)
+		}
+	}
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*), SUM(r.settlement_state = 'settled'), SUM(a.source_type = 'share_download'), SUM(a.source_type = 'publication_download'), SUM(a.source_type = 'authenticated_download') FROM traffic_attempts a JOIN traffic_attempt_reservations r ON r.traffic_attempt_id = a.id`).Scan(&attempts, &settled, &shareSources, &publicationSources, &authenticatedSources); err != nil || attempts != 4 || settled != 4 || shareSources != 2 || publicationSources != 1 || authenticatedSources != 1 {
 		return fmt.Errorf("MySQL traffic ledger source closure differs: attempts=%d settled=%d sources=%d/%d/%d err=%v", attempts, settled, shareSources, publicationSources, authenticatedSources, err)
 	}

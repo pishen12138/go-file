@@ -18,7 +18,7 @@ function onView(event: Event) {
   if (setupView.value) setupView.value.hidden = next !== "setup";
   if (loginView.value) loginView.value.hidden = next !== "login";
   if (workspace) workspace.hidden = next !== "app";
-  if (next === "login" && password.value) password.value.value = "";
+  if (password.value) password.value.value = "";
 }
 onMounted(() => {
   window.addEventListener("gfs:auth-view", onView);
@@ -129,6 +129,7 @@ async function submitLogin() {
         <button id="login-button" ref="loginButton" class="button button-primary button-wide" type="submit" :disabled="loginBusy" data-i18n="login.button">登录</button>
       </form>
       <p id="login-status" class="status-line" role="status" aria-live="polite" data-i18n-runtime="login.checking" data-i18n-values="{}">正在检查会话...</p>
+      <a class="login-back" href="/" data-i18n="nav.public">返回公开资源</a>
     </section>
   </main>
 </template>

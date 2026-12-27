@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatBytes, parseAdminStats, parseUsageStats, usagePercent } from "./stats.ts";
+import { formatBytes, parseAdminStats, parsePublicationStats, parseUsageStats, usagePercent } from "./stats.ts";
+
+test('UTC windows reject gaps, untrusted rankings and impossible counts', () => {
+  const daily = Array.from({length: 7}, (_,i) => ({date: new Date(Date.UTC(2024,1,25+i)).toISOString().slice(0,10), views: i, downloads: 0}));
+  const entry = {publication_id: 3, name: 'notes.txt', views: 2, downloads: 0};
+  const stats = {as_of_utc:'2024-03-02T00:00:00Z',has_history:true,daily,top:[entry]};
+  assert.equal(parsePublicationStats(stats,7),stats);
+  for (const patch of [{daily: daily.toReversed()}, {has_history:false}, {top:[entry,entry]}, {top:[{...entry, downloads:1}]}, {top:[{...entry,url:'private'}]}]) {
+    assert.throws(() => parsePublicationStats({...stats,...patch},7));
+  }
+  assert.throws(() => parsePublicationStats(stats,30));
+});
 
 const valid = {
   storage: { committed_bytes: 1024, reserved_bytes: 512, limit_bytes: 4096, committed_count: 1, reserved_count: 1, limit_count: 4 },

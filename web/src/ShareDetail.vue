@@ -121,10 +121,19 @@ onBeforeUnmount(() => window.removeEventListener("gfs:locale", onLocale));
           <div>
             <h1 id="share-title">{{ metadata.name || text.browse }}</h1>
             <p>{{ text.sharedBy }} <strong>{{ metadata.sharer_display_name }}</strong></p>
+            <p v-if="metadata.size_bytes !== null">{{ formatBytes(metadata.size_bytes, locale) }} · {{ resourceType(metadata) }}</p>
+            <p>{{ text.expires }}：{{ date(metadata.expires_at) }} · {{ text.remaining }}：{{ metadata.remaining_downloads ?? text.unlimited }}</p>
           </div>
           <img v-if="metadata.thumbnail_url" class="share-preview" :src="metadata.thumbnail_url" alt="">
         </div>
 
+        <p v-if="copied === 'failed'" role="alert">{{ locale === 'en' ? 'Copy failed. Copy the download link manually.' : '复制失败，请手动复制下载链接。' }}</p>
+        <div v-if="metadata.download_url" class="share-actions">
+          <a class="button button-primary" :href="metadata.download_url" :aria-label="`${text.download}: ${metadata.name}`">{{ text.download }}</a>
+          <button class="button button-secondary" type="button" :aria-label="`${text.copy}: ${metadata.name}`" @click="copy(metadata.download_url)">{{ copied === metadata.download_url ? text.copied : text.copy }}</button>
+        </div>
+
+        <details class="share-info"><summary>{{ locale === 'en' ? 'Share details' : '分享详情' }}</summary>
         <dl class="share-facts">
           <div><dt>{{ text.created }}</dt><dd>{{ date(metadata.created_at) }}</dd></div>
           <div><dt>{{ text.expires }}</dt><dd>{{ date(metadata.expires_at) }}</dd></div>
@@ -135,12 +144,7 @@ onBeforeUnmount(() => window.removeEventListener("gfs:locale", onLocale));
           <div><dt>{{ text.maximum }}</dt><dd>{{ metadata.max_downloads ?? text.unlimited }}</dd></div>
           <div><dt>{{ text.remaining }}</dt><dd>{{ metadata.remaining_downloads === null ? text.unlimited : metadata.remaining_downloads }}</dd></div>
         </dl>
-
-        <p v-if="copied === 'failed'" role="alert">{{ locale === 'en' ? 'Copy failed. Copy the download link manually.' : '复制失败，请手动复制下载链接。' }}</p>
-        <div v-if="metadata.download_url" class="share-actions">
-          <a class="button button-primary" :href="metadata.download_url" :aria-label="`${text.download}: ${metadata.name}`">{{ text.download }}</a>
-          <button class="button button-secondary" type="button" :aria-label="`${text.copy}: ${metadata.name}`" @click="copy(metadata.download_url)">{{ copied === metadata.download_url ? text.copied : text.copy }}</button>
-        </div>
+        </details>
 
         <section v-if="metadata.target_type === 'folder'" class="share-browser" :aria-label="text.browse">
           <button v-if="page?.parent_folder" class="button button-quiet share-parent" type="button" :disabled="entriesLoading" @click="loadFolder(page.parent_folder.folder_id)">{{ text.parent }}</button>

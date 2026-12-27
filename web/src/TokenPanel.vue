@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { panel } from "./workspace";
 import { copyText } from "./linkTools";
 import { parseTokenCreation, parseTokenPage, parseTokenRevocation, tokenScopes, type APIToken, type TokenScope } from "./tokens";
 
@@ -15,6 +16,11 @@ const name = ref("");
 const expiry = ref("");
 const selectedScopes = ref<TokenScope[]>(["upload:file"]);
 const secret = ref("");
+const creating = ref(false);
+const confirmation = ref<HTMLDialogElement>();
+let displayEpoch = 0;
+const missedTokenID = ref<number | null>(null);
+watch(panel, () => { onPageHide(); creating.value = false; confirmingID.value = null; }, { flush: "sync" });
 const secretTokenID = ref<number | null>(null);
 const copied = ref<boolean | null>(null);
 const confirmingID = ref<number | null>(null);
@@ -58,6 +64,9 @@ function clearSecret() {
 }
 
 function clearAll() {
+  missedTokenID.value = null;
+  confirmation.value?.close();
+  creating.value = false;
   epoch++;
   loading.value = false;
   setBusy(false);
@@ -101,7 +110,8 @@ async function load(append = false) {
 }
 
 async function createToken() {
-  if (!authenticated.value || busy.value || loading.value) return;
+  if (!authenticated.value || panel.value !== 'token' || !creating.value || busy.value || loading.value) return;
+  const requestDisplay = displayEpoch;
   if (selectedScopes.value.length === 0) {
     failed.value = true;
     errorKind.value = "scope";
@@ -123,25 +133,31 @@ async function createToken() {
     const created = parseTokenCreation(await window.gfsTokenAPI.create({ name: name.value, scopes: selectedScopes.value, expires_at: expires.toISOString() }));
     if (!authenticated.value || requestEpoch !== epoch) return;
     tokens.value = [created.token, ...tokens.value.filter((token) => token.id !== created.token.id)];
+    creating.value = false;
+    resetForm();
+    if (requestDisplay !== displayEpoch) { missedTokenID.value = created.token.id; return; }
     secret.value = created.secret;
     secretTokenID.value = created.token.id;
-    resetForm();
     await nextTick();
-    secretPanel.value?.focus();
+    if (requestEpoch === epoch && requestDisplay === displayEpoch) secretPanel.value?.focus();
   } catch (error) {
-    if (authenticated.value && requestEpoch === epoch) failed.value = true;
+    if (!authenticated.value || requestEpoch !== epoch) return;
+    failed.value = true;
     if (errorCode(error) === "permission_denied") errorKind.value = "permission";
   } finally {
     if (requestEpoch === epoch) setBusy(false);
   }
 }
 
-async function revoke(token: APIToken) {
+async function revoke(token: APIToken, confirmed = false) {
   if (token.revoked_at || busy.value || loading.value) return;
-  if (confirmingID.value !== token.id) {
+  if (!confirmed) {
     confirmingID.value = token.id;
+    confirmation.value?.showModal();
     return;
   }
+  if (token.id !== confirmingID.value) return;
+  confirmation.value?.close();
   const requestEpoch = epoch;
   setBusy(true);
   failed.value = false;
@@ -194,6 +210,7 @@ function onLocale(event: Event) {
 }
 
 function onPageHide() {
+  displayEpoch++;
   clearSecret();
 }
 
@@ -229,7 +246,8 @@ onBeforeUnmount(() => {
       <button class="button button-quiet" type="button" :disabled="loading || busy" @click="load(false)">{{ text.refresh }}</button>
     </header>
 
-    <form class="token-form" @submit.prevent="createToken">
+    <button class="button button-secondary token-new" :disabled="busy" :aria-expanded="creating" @click="creating = !creating">＋ {{ text.create }}</button>
+    <form class="token-form" :hidden="!creating" @submit.prevent="createToken">
       <label>
         <span>{{ text.name }}</span>
         <input v-model.trim="name" name="token-name" type="text" maxlength="255" :placeholder="text.nameHint" required>
@@ -270,6 +288,7 @@ onBeforeUnmount(() => {
         <div class="token-name">
           <strong>{{ token.name }}</strong>
           <span :data-state="status(token)">{{ status(token) }}</span>
+          <small v-if="token.id === missedTokenID && !token.revoked_at" role="status">{{ locale === 'en' ? 'Created after leaving this page. The secret cannot be shown again. Revoke this token if unused.' : '离开页面后已创建，密钥无法再次显示。若未使用，请撤销此 Token。' }}</small>
         </div>
         <div class="token-scopes"><code v-for="scope in token.scopes" :key="scope">{{ scope }}</code></div>
         <dl>
@@ -282,6 +301,17 @@ onBeforeUnmount(() => {
         </button>
       </li>
     </ul>
+    <dialog ref="confirmation" class="danger-dialog" aria-labelledby="revoke-title" @close="confirmingID = null">
+      <h3 id="revoke-title">{{ text.confirmRevoke }}</h3>
+      <template v-for="token in tokens" :key="token.id">
+        <template v-if="token.id === confirmingID">
+          <strong>{{ token.name }}</strong>
+          <p>{{ locale === 'en' ? 'Clients using this token will lose access.' : '使用此 Token 的客户端将失去访问权限。' }}</p>
+          <button autofocus class="button button-quiet" @click="confirmation?.close()">{{ locale === 'en' ? 'Cancel' : '取消' }}</button>
+          <button class="button button-danger" @click="revoke(token, true)">{{ text.confirmRevoke }}</button>
+        </template>
+      </template>
+    </dialog>
     <button v-if="hasMore" class="button button-secondary token-more" type="button" :disabled="loading || busy" @click="load(true)">{{ text.loadMore }}</button>
   </section>
 </template>

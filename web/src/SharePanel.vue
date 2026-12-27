@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { panel } from "./workspace";
 import { copyText } from "./linkTools";
 import {
   parseShareCreation, parseSharePage, parseSharePolicy, parseShareRevocation,
@@ -14,6 +15,10 @@ const dialog = ref<HTMLDialogElement | null>(null);
 const target = ref<ShareTarget | null>(null);
 const policy = ref<SharePolicy | null>(null);
 const shares = ref<ShareManagement[]>([]);
+const visibleShares = computed(() => {
+  const item = target.value;
+  return item ? shares.value.filter(s => s.target_type === item.targetType && s.target_id === item.targetID) : shares.value;
+});
 const loading = ref(false);
 const policyLoading = ref(false);
 const busy = ref(false);
@@ -98,7 +103,7 @@ async function load(append = false): Promise<boolean> {
   if (!append) setStatus("", "");
   try {
     const page = parseSharePage(await window.gfsShareAPI.list(beforeID), beforeID);
-    if (!authenticated.value || requestEpoch !== epoch || !target.value) return false;
+    if (!authenticated.value || requestEpoch !== epoch) return false;
     if (append) {
       const ids = new Set(shares.value.map((share) => share.id));
       if (page.shares.some((share) => ids.has(share.id))) throw new Error("duplicate Share page");
@@ -238,12 +243,20 @@ function clear(close = false) {
 }
 
 function close() { if (!busy.value) { dialog.value?.close(); clear(); } }
-function onClose() { if (!dialog.value?.open) clear(); }
-function onSession(event: Event) { authenticated.value = Boolean((event as CustomEvent<{ authenticated?: boolean }>).detail?.authenticated); if (!authenticated.value) clear(true); }
+function onClose() { if (!dialog.value?.open && target.value) clear(); }
+function onSession(event: Event) { authenticated.value = Boolean((event as CustomEvent<{ authenticated?: boolean }>).detail?.authenticated); clear(true); }
 function onLocale(event: Event) { locale.value = (event as CustomEvent<{ locale?: string }>).detail?.locale === "en" ? "en" : "zh-CN"; }
 function requestLocale(value: "zh-CN" | "en") { window.dispatchEvent(new CustomEvent("gfs:locale-request", { detail: { locale: value } })); }
-function onPageHide() { clearCapability(); }
+function onPageHide() { clear(true); }
+watch(panel, next => {
+  confirmingID.value = null;
+  if (next === 'shares' && authenticated.value && !busy.value) {
+    clear(true);
+    void load();
+  }
+});
 function onOpen(event: Event) {
+  if (busy.value) return;
   const detail = (event as CustomEvent<ShareTarget>).detail;
   if (!authenticated.value || !detail || detail.targetType !== "resource" && detail.targetType !== "folder" || !Number.isSafeInteger(detail.targetID) || detail.targetID <= 0 || !(detail.name === null || typeof detail.name === "string" && detail.name.length > 0)) return;
   clear();
@@ -280,8 +293,9 @@ onBeforeUnmount(() => {
       <div class="share-manager-header-actions"><nav class="language-switcher language-switcher-inline" :aria-label="locale === 'en' ? 'Interface language' : '界面语言'"><button type="button" :aria-pressed="locale === 'zh-CN'" @click="requestLocale('zh-CN')">中文</button><button type="button" :aria-pressed="locale === 'en'" @click="requestLocale('en')">EN</button></nav><button class="icon-button" type="button" :aria-label="text.close" :disabled="busy" @click="close">{{ text.close }}</button></div>
     </header>
 
-    <section class="share-manager-create" aria-labelledby="share-create-title">
+    <section v-if="target" class="share-manager-create" aria-labelledby="share-create-title">
       <h3 id="share-create-title">{{ text.createTitle }}</h3>
+      <p>{{ locale === 'en' ? 'Anyone with the link can access this item within the limits below.' : '持有链接的人可在以下限制内访问此内容。' }}</p>
       <p v-if="policy && !policy.can_create_private_share" class="status-line error" role="status">{{ text.denied }}</p>
       <p v-else-if="policy && target?.targetType === 'folder' && !policy.can_share_folder" class="status-line error" role="status">{{ text.folderDenied }}</p>
       <form class="share-manager-form" @submit.prevent="createShare">
@@ -299,12 +313,14 @@ onBeforeUnmount(() => {
       </aside>
     </section>
 
+    <Teleport to="#shares-app" :disabled="!!target">
     <section class="share-manager-index" aria-labelledby="share-index-title">
-      <div class="share-manager-index-heading"><h3 id="share-index-title">{{ text.issued }}</h3><button class="button button-quiet" type="button" :disabled="loading || busy" @click="load(false)">{{ text.refresh }}</button></div>
+      <div class="share-manager-index-heading"><h3 id="share-index-title">{{ target ? (locale === 'en' ? 'Links for this item' : '此项目的分享') : text.issued }}</h3><button class="button button-quiet" type="button" :disabled="loading || busy" @click="load(false)">{{ text.refresh }}</button></div>
+      <p v-if="!target && statusMessage" class="status-line" :role="statusKind === 'error' ? 'alert' : 'status'">{{ statusMessage }}</p>
       <p v-if="loading && !shares.length" class="status-line" role="status">{{ text.loading }}</p>
-      <p v-else-if="!shares.length" class="share-manager-empty">{{ text.empty }}</p>
+      <p v-else-if="!visibleShares.length" class="share-manager-empty">{{ hasMore ? (locale === 'en' ? 'No matching links on loaded pages.' : '已加载的记录中没有匹配项。') : text.empty }}</p>
       <ul v-else class="share-manager-list" aria-live="polite">
-        <li v-for="share in shares" :key="share.id" :class="{ current: target && share.target_type === target.targetType && share.target_id === target.targetID }">
+        <li v-for="share in visibleShares" :key="share.id" :class="{ current: target }">
           <div class="share-manager-identity"><strong>{{ format(text.share, { id: share.id }) }}</strong><span>{{ targetLabel(share) }}</span><span class="share-manager-state" :data-state="share.status">{{ stateLabel(share.status) }}</span></div>
           <dl><div><dt>{{ text.created }}</dt><dd>{{ date(share.created_at) }}</dd></div><div><dt>{{ text.expires }}</dt><dd>{{ date(share.expires_at) }}</dd></div><div><dt>{{ text.views }}</dt><dd>{{ share.page_views }}</dd></div><div><dt>{{ text.used }}</dt><dd>{{ share.consumed_downloads }}</dd></div><div><dt>{{ text.remaining }}</dt><dd>{{ share.remaining_downloads ?? text.unlimitedValue }}</dd></div></dl>
           <button v-if="share.status !== 'revoked'" class="button button-danger" type="button" :disabled="busy || loading || blockedIDs.includes(share.id)" @click="revoke(share)">{{ busy && confirmingID === share.id ? text.revoking : confirmingID === share.id ? text.confirm : text.revoke }}</button>
@@ -312,5 +328,6 @@ onBeforeUnmount(() => {
       </ul>
       <button v-if="hasMore" class="button button-secondary share-manager-more" type="button" :disabled="loading || busy" @click="load(true)">{{ text.more }}</button>
     </section>
+    </Teleport>
   </dialog>
 </template>

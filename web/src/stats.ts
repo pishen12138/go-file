@@ -81,6 +81,40 @@ export function parseAdminStats(value: unknown): AdminStats {
   return stats as unknown as AdminStats;
 }
 
+interface Counts { views: number; downloads: number }
+export interface PublicationStats {
+  as_of_utc: string;
+  has_history: boolean;
+  daily: (Counts & { date: string })[];
+  top: (Counts & { publication_id: number; name: string })[];
+}
+
+export function parsePublicationStats(value: unknown, days: 7 | 30): PublicationStats {
+  const s = record(value);
+  const invalid = new Error('invalid publication stats');
+  if (!s || !exact(s, ['as_of_utc','has_history','daily','top']) || !timestamp(s.as_of_utc) ||
+      typeof s.has_history !== 'boolean' || !Array.isArray(s.daily) || s.daily.length !== days || !Array.isArray(s.top) || s.top.length > 20) throw invalid;
+  let views = 0, downloads = 0, lastID = 0;
+  for (const [index, raw] of s.daily.entries()) {
+    const row = record(raw);
+    const date = new Date(Date.parse(s.as_of_utc) - (days - 1 - index) * 86400000).toISOString().slice(0, 10);
+    if (!row || !exact(row, ['date','views','downloads']) || row.date !== date ||
+        !isNonnegativeInteger(row.views) || !isNonnegativeInteger(row.downloads)) throw invalid;
+    views += row.views; downloads += row.downloads;
+  }
+  if (!Number.isSafeInteger(views) || !Number.isSafeInteger(downloads) || (!s.has_history && (views || downloads))) throw invalid;
+  for (const raw of s.top) {
+    const row = record(raw);
+    if (!row || !exact(row, ['publication_id','name','views','downloads']) || !isNonnegativeInteger(row.publication_id) ||
+        row.publication_id <= lastID || typeof row.name !== 'string' || !row.name || [...row.name].length > 1024 ||
+        !isNonnegativeInteger(row.views) || !isNonnegativeInteger(row.downloads) || (!row.views && !row.downloads)) throw invalid;
+    lastID = row.publication_id;
+    views -= row.views; downloads -= row.downloads;
+    if (views < 0 || downloads < 0) throw invalid;
+  }
+  return value as PublicationStats;
+}
+
 export function usagePercent(committed: number, reserved: number, limit: number): number | null {
   if (limit === 0) return null;
   return Math.min(100, Math.round(((committed + reserved) / limit) * 100));

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { panel } from "./workspace";
+import { computed, nextTick, watch, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import {
   parseFolderList, parseFolderResponse, parseResourcePage, parseResourceResponse, parseRootFolderResponse,
   parseTagDeletion, parseTagList, parseTagResponse, resourceQuery, runResourceBatch,
@@ -7,10 +8,40 @@ import {
 } from "./resources";
 import { parseResourcePublication, type ResourcePublication } from "./publications";
 import ImagePreview from "./ImagePreview.vue";
+import FolderPicker from './FolderPicker.vue';
+import { folderOptions } from './resources';
 
 interface ResourceDraft { folder_id: number; name: string; title: string; description: string; tag_ids: number[] }
 
 const locale = ref(document.documentElement.lang === "en" ? "en" : "zh-CN");
+const tool = ref<"" | "folder" | "tags" | "filters">("");
+const more = ref<number | null>(null);
+const mobileTools = ref<HTMLDetailsElement>();
+function closeTools() { if (mobileTools.value) mobileTools.value.open = false; }
+const publicationDialog = ref<HTMLDialogElement>();
+function toggleTool(next: typeof tool.value) {
+  tool.value = tool.value === next ? "" : next;
+}
+function toggleMore(id: number, event: MouseEvent) {
+  if (selected.value.length || busy.value || editingResource.value === id) return;
+  const row = (event.currentTarget as HTMLElement).closest('li');
+  const menu = row?.querySelector<HTMLDialogElement>('.row-options');
+  const trigger = row?.querySelector<HTMLButtonElement>('.row-more');
+  if (!menu || !trigger) return;
+  more.value = id;
+  confirmingResource.value = null;
+  trigger.focus({ preventScroll: true });
+  const anchor = trigger.getBoundingClientRect();
+  menu.showModal();
+  menu.style.setProperty('--menu-top', `${Math.max(8,Math.min(anchor.bottom + 4,innerHeight - menu.offsetHeight - 8))}px`);
+  menu.style.setProperty('--menu-left', `${Math.max(8,anchor.right - menu.offsetWidth)}px`);
+}
+function closeMore() {
+  document.querySelector<HTMLDialogElement>('.row-options[open]')?.close();
+  more.value = null;
+  confirmingResource.value = null;
+}
+watch(panel, () => { closeTools(); closeMore(); });
 const authenticated = ref(false);
 const loading = ref(false);
 const resourceLoading = ref(false);
@@ -21,6 +52,11 @@ const root = ref<Folder | null>(null);
 const trail = ref<Folder[]>([]);
 const children = ref<Folder[]>([]);
 const knownFolders = ref<Folder[]>([]);
+const destinations = computed(() => folderOptions(knownFolders.value));
+function chooseFolder(path: Folder[]) {
+  remember(path);
+  return path[path.length - 1].id;
+}
 const tags = ref<Tag[]>([]);
 const resources = ref<Resource[]>([]);
 const cursor = ref<string | null>(null);
@@ -63,7 +99,13 @@ let folderRequestID = 0;
 let publicationRequestID = 0;
 let createFolderBlocked = false;
 let createTagBlocked = false;
-let applied: NonNullable<Parameters<typeof resourceQuery>[0]> = {};
+const applied = ref<NonNullable<Parameters<typeof resourceQuery>[0]>>({});
+const activeFilters = computed(() => {
+  const f = applied.value;
+  return [f.query, f.type && text.value[f.type], f.tagID && (tags.value.find(t => t.id === f.tagID)?.name ?? `#${f.tagID}`),
+    f.publication && (f.publication === 'public' ? text.value.publicOnly : text.value.privateOnly),
+    f.createdFrom && `≥ ${f.createdFrom}`, f.createdTo && `≤ ${f.createdTo}`].filter(Boolean).join(' · ');
+});
 const imagePage = ref(false);
 const resourceError = ref<"" | "invalidFilters" | "failed">("");
 
@@ -146,11 +188,17 @@ function publishContext() {
   window.dispatchEvent(new CustomEvent("gfs:library-context", { detail: { folderID: current.value.id, folders: knownFolders.value, tags: tags.value } }));
 }
 
+function quickUpload() {
+  if (!current.value || loading.value) return;
+  publishContext();
+  window.dispatchEvent(new CustomEvent('gfs:quick-upload', { detail: current.value.id }));
+}
+
 async function loadResources(append = false, nextView = view.value): Promise<boolean> {
   if (!authenticated.value || !current.value || resourceLoading.value) return false;
   const currentEpoch = epoch;
   const currentRequest = ++requestID;
-  const filters = append ? { ...applied, cursor: cursor.value ?? undefined } : {
+  const filters = append ? { ...applied.value, cursor: cursor.value ?? undefined } : {
     folderID: current.value.id,
     query: query.value || undefined,
     tagID: tagFilter.value ?? undefined,
@@ -184,7 +232,7 @@ async function loadResources(append = false, nextView = view.value): Promise<boo
     }
     cursor.value = page.next_cursor;
     hasMore.value = page.has_more;
-    if (!append) { applied = filters; imagePage.value = filters.type === "image"; }
+    if (!append) { applied.value = filters; imagePage.value = filters.type === "image"; }
     window.dispatchEvent(new Event("gfs:resources-changed"));
     return true;
   } catch {
@@ -213,6 +261,7 @@ async function loadFolder(folder: Folder, nextTrail: Folder[]): Promise<boolean>
   if (!authenticated.value) return false;
   clearSelection();
   const currentEpoch = epoch;
+  closeMore();
   const currentRequest = ++folderRequestID;
   requestID++;
   resourceLoading.value = false;
@@ -284,7 +333,7 @@ async function createFolder() {
   try {
     const folder = parseFolderResponse(await window.gfsLibraryAPI.createFolder({ name: newFolderName.value, parent_id: current.value.id }));
     if (!authenticated.value || requestEpoch !== epoch) return;
-    newFolderName.value = "";
+    newFolderName.value = ""; tool.value = "";
     remember([folder]);
     await loadFolder(current.value, [...trail.value]);
     setStatus("success", text.value.created);
@@ -413,7 +462,9 @@ async function removeTag(tag: Tag) {
 }
 
 function editResource(resource: Resource) {
+  closeMore();
   editingResource.value = resource.id;
+  void nextTick(() => document.querySelector<HTMLInputElement>('.resource-editor input')?.focus());
   confirmingResource.value = null;
   drafts.set(resource.id, { folder_id: resource.folder_id, name: resource.name, title: resource.title, description: resource.description, tag_ids: [...resource.tag_ids] });
 }
@@ -424,9 +475,11 @@ function openFolderShares() { if (current.value) window.gfsLibraryAPI.openFolder
 
 async function openPublication(resource: Resource) {
   if (busy.value) return;
+  closeMore();
   const requestEpoch = epoch;
   const currentRequest = ++publicationRequestID;
   publicationResource.value = resource;
+  void nextTick(() => publicationDialog.value?.showModal());
   publicationState.value = null;
   publicationLoading.value = true;
   try {
@@ -482,7 +535,7 @@ function removeFromPage(id: number) {
 
 function applyPublication(next: ResourcePublication) {
   const status = next.publication?.state === "active" ? "public" : "private";
-  if (applied.publication && applied.publication !== status) removeFromPage(next.resource_id);
+  if (applied.value.publication && applied.value.publication !== status) removeFromPage(next.resource_id);
   else publicationState.value = next;
 }
 
@@ -562,7 +615,7 @@ async function saveResource(resource: Resource) {
 async function recycle(resource: Resource) {
   if (busy.value || blockedResources.value.includes(resource.id)) return;
   if (confirmingResource.value !== resource.id) { confirmingResource.value = resource.id; editingResource.value = null; return; }
-  confirmingResource.value = null;
+  closeMore();
   const requestEpoch = epoch;
   const applyRecycle = () => {
     removeFromPage(resource.id);
@@ -596,6 +649,8 @@ async function recycle(resource: Resource) {
 function clearSelection() { selected.value = []; batchConfirming.value = false; }
 function toggleSelection(id: number, checked: boolean) {
   if (busy.value) return;
+  more.value = null;
+  confirmingResource.value = null;
   selected.value = checked ? [...new Set([...selected.value, id])] : selected.value.filter((value) => value !== id);
   batchConfirming.value = false;
 }
@@ -623,7 +678,7 @@ async function runBatch() {
       if (result.state !== "success") continue;
       selected.value = selected.value.filter((id) => id !== result.id);
       if (input.action === "recycle" || result.resource && result.resource.folder_id !== current.value?.id ||
-          result.resource && applied.tagID !== undefined && !result.resource.tag_ids.includes(applied.tagID)) {
+          result.resource && applied.value.tagID !== undefined && !result.resource.tag_ids.includes(applied.value.tagID)) {
         resources.value = resources.value.filter((item) => item.id !== result.id);
       } else if (result.resource) resources.value = resources.value.map((item) => item.id === result.id ? result.resource! : item);
       if (publicationResource.value?.id === result.id) { publicationRequestID++; publicationResource.value = null; publicationState.value = null; publicationLoading.value = false; }
@@ -635,6 +690,10 @@ async function runBatch() {
 }
 
 function clear() {
+  tool.value = ""; more.value = null;
+  newFolderName.value = ""; newTagName.value = ""; tagName.value = "";
+  editingTag.value = null; confirmingTag.value = null;
+  publicationDialog.value?.close();
   epoch++;
   requestID++;
   folderRequestID++;
@@ -643,7 +702,7 @@ function clear() {
   resourceLoading.value = false;
   imagePage.value = false;
   resourceError.value = "";
-  applied = {};
+  applied.value = {};
   view.value = "list";
   typeFilter.value = "";
   query.value = "";
@@ -714,22 +773,44 @@ onBeforeUnmount(() => {
 <template>
   <section class="library-panel" aria-labelledby="library-title">
     <header class="library-heading">
-      <div><p class="sequence">{{ text.sequence }}</p><h2 id="library-title">{{ text.title }}</h2><p>{{ text.description }}</p></div>
+      <h1 id="library-title">{{ locale === 'en' ? 'My files' : '我的文件' }}</h1>
+      <button class="button button-primary library-upload" :disabled="!current || loading" @click="quickUpload">↑ {{ locale === 'en' ? 'Upload' : '上传' }}</button>
+      <button class="button button-secondary folder-toggle" :aria-expanded="tool === 'folder'" @click="toggleTool('folder')">＋ {{ text.folders }}</button>
+      <button class="button button-quiet filter-toggle" :aria-expanded="tool === 'filters'" @click="toggleTool('filters')">{{ locale === 'en' ? 'Filters' : '筛选' }}{{ typeFilter || tagFilter || publicationFilter || createdFrom || createdTo ? ' •' : '' }}</button>
+      <button class="button button-quiet tag-toggle" :aria-expanded="tool === 'tags'" @click="toggleTool('tags')">{{ text.tagManager }}</button>
       <button id="refresh-button" class="button button-quiet" type="button" :disabled="loading || busy || !current" @click="current && loadFolder(current, [...trail])">{{ text.refresh }}</button>
+      <details ref="mobileTools" class="mobile-tools" @keydown.esc="closeTools(); mobileTools?.querySelector('summary')?.focus()" @focusout="!mobileTools?.contains($event.relatedTarget as Node) && closeTools()">
+        <summary :aria-label="locale === 'en' ? 'More file tools' : '更多文件工具'">•••</summary>
+        <div @click="closeTools">
+          <button v-for="choice in views" :key="choice" class="button button-quiet" :aria-pressed="view === choice" :disabled="loading || resourceLoading || busy" @click="setView(choice)">{{ text[choice] }}</button>
+          <button class="button button-quiet" @click="toggleTool('tags')">{{ text.tagManager }}</button>
+          <button class="button button-quiet" :disabled="loading || busy || !current" @click="current && loadFolder(current, [...trail])">{{ text.refresh }}</button>
+          <button class="button button-quiet" :disabled="busy || loading || resourceLoading || !resources.length" @click="selected = resources.map(item => item.id); batchConfirming = false">{{ text.selectLoaded }}</button>
+        </div>
+      </details>
     </header>
     <p v-if="statusMessage" class="status-line" :class="{ error: statusKind === 'error' || statusKind === 'uncertain' }" :role="statusKind === 'error' ? 'alert' : 'status'">{{ statusMessage }}</p>
     <p v-if="loading && !current" class="status-line" role="status">{{ text.loading }}</p>
     <template v-else-if="current">
       <div class="library-current"><nav class="library-trail" :aria-label="text.folders"><button type="button" :disabled="busy" @click="navigate(-1)">{{ text.root }}</button><button v-for="(folder, index) in trail" :key="folder.id" type="button" :disabled="busy" @click="navigate(index)">{{ folder.name }}</button></nav><button class="button button-secondary" type="button" :disabled="busy" @click="openFolderShares">{{ text.shareFolder }}</button></div>
 
-      <div class="library-folders">
-        <section><h3>{{ text.folders }}</h3><p v-if="!children.length" class="library-empty">{{ text.emptyFolders }}</p><div class="folder-grid"><button v-for="folder in children" :key="folder.id" type="button" :disabled="busy" @click="enter(folder)"><span aria-hidden="true">/</span><strong>{{ folder.name }}</strong></button></div></section>
+      <div class="library-folders" :hidden="tool !== 'folder'">
         <form class="compact-form" @submit.prevent="createFolder"><strong>{{ text.createFolder }}</strong><label><span>{{ text.folderName }}</span><input v-model="newFolderName" required maxlength="255"></label><button class="button button-secondary" type="submit" :disabled="busy || createFolderBlocked">{{ text.createFolder }}</button></form>
-        <form v-if="current.parent_id !== null" class="compact-form folder-edit-form" @submit.prevent="saveFolder"><strong>{{ text.renameMove }}</strong><label><span>{{ text.folderName }}</span><input v-model="folderName" required maxlength="255"></label><label><span>{{ text.parent }}</span><select v-model.number="folderParent"><option v-for="folder in knownFolders.filter((item) => item.id !== current?.id)" :key="folder.id" :value="folder.id">{{ folder.name ?? text.root }}</option></select></label><button class="button button-secondary" type="submit" :disabled="busy || folderParent === null || blockedFolders.includes(current.id)">{{ text.saveFolder }}</button></form>
+        <form v-if="current.parent_id !== null" class="compact-form folder-edit-form" @submit.prevent="saveFolder">
+          <strong>{{ text.renameMove }}</strong><label><span>{{ text.folderName }}</span><input v-model="folderName" required maxlength="255"></label>
+          <label><span>{{ text.parent }}</span><select v-model.number="folderParent" required><option v-for="folder in folderOptions(knownFolders,current.id)" :key="folder.id" :value="folder.id">{{ folder.path }}</option></select></label>
+          <FolderPicker v-if="root && !busy" :root="root" :locale="locale" :exclude="current.id" @choose="folderParent = chooseFolder($event)" />
+          <button class="button button-secondary" type="submit" :disabled="busy || folderParent === null || blockedFolders.includes(current.id)">{{ text.saveFolder }}</button>
+        </form>
       </div>
 
-      <form class="library-filters" @submit.prevent="!busy && !loading && !resourceLoading && loadResources(false)">
-        <label><span>{{ text.search }}</span><input v-model="query" maxlength="255"></label>
+      <form id="library-search" class="library-filters" :hidden="tool !== 'filters'" @submit.prevent="!busy && !loading && !resourceLoading && loadResources(false)">
+        <Teleport to="#search-slot">
+          <div v-if="panel === 'library'" class="library-searchbox">
+            <input form="library-search" v-model="query" type="search" :placeholder="locale === 'en' ? 'Search files in this folder' : '搜索当前目录中的文件'" :aria-label="text.search" maxlength="255">
+            <button form="library-search" type="submit" :aria-label="text.apply" :disabled="loading || resourceLoading || busy"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
+          </div>
+        </Teleport>
         <label><span>{{ text.type }}</span><select v-model="typeFilter" :disabled="view === 'gallery' || resourceLoading"><option value="">{{ text.allTypes }}</option><option value="image">{{ text.image }}</option><option value="file">{{ text.file }}</option><option value="text">{{ text.text }}</option></select></label>
         <label><span>{{ text.tag }}</span><select v-model="tagFilter"><option :value="null">{{ text.allTags }}</option><option v-for="tag in tags" :key="tag.id" :value="tag.id">{{ tag.name }}</option></select></label>
         <label><span>{{ text.from }}</span><input v-model="createdFrom" type="date" min="1970-01-01" max="9998-12-31"></label>
@@ -738,50 +819,70 @@ onBeforeUnmount(() => {
         <div><button class="button button-secondary" type="submit" :disabled="loading || resourceLoading || busy">{{ text.apply }}</button><button class="button button-quiet" type="button" :disabled="loading || resourceLoading || busy" @click="clearFilters">{{ text.clear }}</button></div>
       </form>
 
-      <section class="tag-manager" aria-labelledby="tag-manager-title"><h3 id="tag-manager-title">{{ text.tagManager }}</h3><form @submit.prevent="createTag"><input v-model="newTagName" required maxlength="255" :aria-label="text.tag"><button class="button button-secondary" type="submit" :disabled="busy || createTagBlocked">{{ text.createTag }}</button></form><p v-if="!tags.length" class="library-empty">{{ text.noTags }}</p><ul><li v-for="tag in tags" :key="tag.id"><template v-if="editingTag === tag.id"><input v-model="tagName" maxlength="255" :aria-label="`${text.rename}: ${tag.name}`"><button class="button button-secondary" type="button" :disabled="busy" @click="saveTag(tag)">{{ text.save }}</button><button class="button button-quiet" type="button" @click="editingTag = null">{{ text.cancel }}</button></template><template v-else><span>{{ tag.name }}</span><button class="button button-quiet" type="button" :disabled="busy || blockedTags.includes(tag.id)" @click="startTagEdit(tag)">{{ text.rename }}</button><button class="button button-danger" type="button" :disabled="busy || blockedTags.includes(tag.id)" @click="removeTag(tag)">{{ confirmingTag === tag.id ? text.confirmRemove : text.remove }}</button></template></li></ul></section>
+      <section :hidden="tool !== 'tags'" class="tag-manager" aria-labelledby="tag-manager-title"><h3 id="tag-manager-title">{{ text.tagManager }}</h3><form @submit.prevent="createTag"><input v-model="newTagName" required maxlength="255" :aria-label="text.tag"><button class="button button-secondary" type="submit" :disabled="busy || createTagBlocked">{{ text.createTag }}</button></form><p v-if="!tags.length" class="library-empty">{{ text.noTags }}</p><ul><li v-for="tag in tags" :key="tag.id"><template v-if="editingTag === tag.id"><input v-model="tagName" maxlength="255" :aria-label="`${text.rename}: ${tag.name}`"><button class="button button-secondary" type="button" :disabled="busy" @click="saveTag(tag)">{{ text.save }}</button><button class="button button-quiet" type="button" @click="editingTag = null">{{ text.cancel }}</button></template><template v-else><span>{{ tag.name }}</span><button class="button button-quiet" type="button" :disabled="busy || blockedTags.includes(tag.id)" @click="startTagEdit(tag)">{{ text.rename }}</button><button class="button button-danger" type="button" :disabled="busy || blockedTags.includes(tag.id)" @click="removeTag(tag)">{{ confirmingTag === tag.id ? text.confirmRemove : text.remove }}</button></template></li></ul></section>
 
       <section class="library-resources" aria-labelledby="resource-list-title">
-        <h3 id="resource-list-title">{{ text.resources }}</h3>
+        <h3 class="sr-only" id="resource-list-title">{{ text.resources }}</h3>
+        <div v-if="activeFilters" class="active-filters">{{ locale === 'en' ? 'Applied' : '已应用' }} · {{ activeFilters }} <button class="button button-quiet" type="button" :disabled="loading || resourceLoading || busy" @click="clearFilters">{{ text.clear }}</button></div>
+        <div class="library-tools" :class="{ selecting: selected.length }">
         <div class="resource-views" role="group" :aria-label="text.view"><button v-for="choice in views" :key="choice" class="button button-quiet" type="button" :aria-pressed="view === choice" :disabled="loading || resourceLoading || busy" @click="setView(choice)">{{ text[choice] }}</button></div>
+        <div class="resource-selection" :hidden="!resources.length"><button class="button button-quiet" type="button" :disabled="busy || resourceLoading || loading" @click="selected = resources.map((item) => item.id); batchConfirming = false">{{ text.selectLoaded }}</button><button class="button button-quiet" type="button" :disabled="busy" @click="clearSelection" :hidden="!selected.length">{{ text.clearSelection }}</button><span :hidden="!selected.length" role="status">{{ format(text.selected, { count: selected.length }) }}</span></div>
+        </div>
         <p v-if="view === 'gallery'" class="library-empty">{{ text.galleryHint }}</p>
-        <div class="resource-selection"><button class="button button-quiet" type="button" :disabled="busy || resourceLoading || loading" @click="selected = resources.map((item) => item.id); batchConfirming = false">{{ text.selectLoaded }}</button><button class="button button-quiet" type="button" :disabled="busy" @click="clearSelection">{{ text.clearSelection }}</button><span role="status">{{ format(text.selected, { count: selected.length }) }}</span></div>
         <form v-if="selected.length" class="resource-batch" @submit.prevent="runBatch">
           <label><span>{{ text.batch }}</span><select v-model="batchAction" :disabled="busy" @change="batchConfirming = false"><option v-for="action in (['move', 'add_tags', 'remove_tags', 'recycle'] as const)" :key="action" :value="action">{{ text[action] }}</option></select></label>
-          <label v-if="batchAction === 'move'"><span>{{ text.destination }}</span><select v-model="batchFolder" :disabled="busy"><option :value="null">—</option><option v-for="folder in knownFolders" :key="folder.id" :value="folder.id">{{ folder.name ?? text.root }}</option></select></label>
+          <label v-if="batchAction === 'move'"><span>{{ text.destination }}</span><select v-model="batchFolder" :disabled="busy" required><option :value="null">—</option><option v-for="folder in destinations" :key="folder.id" :value="folder.id">{{ folder.path }}</option></select></label>
+          <FolderPicker v-if="batchAction === 'move' && root && !busy" :root="root" :locale="locale" @choose="batchFolder = chooseFolder($event)" />
           <fieldset v-if="batchAction === 'add_tags' || batchAction === 'remove_tags'"><legend>{{ text.selectedTags }}</legend><label v-for="tag in tags" :key="tag.id"><input v-model="batchTags" type="checkbox" :value="tag.id" :disabled="busy"> {{ tag.name }}</label></fieldset>
           <div v-if="batchConfirming" class="batch-confirmation" role="alert"><p>{{ format(text.batchConfirm, { count: batchTargets.length }) }}</p><ul><li v-for="resource in batchTargets" :key="resource.id">{{ resource.name }} (#{{ resource.id }})</li></ul></div>
           <button class="button" :class="batchAction === 'recycle' ? 'button-danger' : 'button-secondary'" type="submit" :disabled="busy || loading || resourceLoading || !batchReady">{{ batchConfirming ? text.confirmRecycle : text.runBatch }}</button><button v-if="batchConfirming" class="button button-quiet" type="button" @click="batchConfirming = false">{{ text.cancel }}</button>
         </form>
         <ul v-if="batchResults.length" class="batch-results" aria-live="polite"><li v-for="result in batchResults" :key="result.id" :data-state="result.state">{{ result.name }} (#{{ result.id }}): {{ result.state === 'failed' ? text.failedItem : result.state === 'uncertain' ? text.uncertainItem : text[result.state] }} <code v-if="result.code">{{ result.code }}</code></li></ul>
+        <div v-if="view === 'list'" class="file-columns" aria-hidden="true"><span></span><span>{{ text.name }}</span><span>{{ locale === 'en' ? 'Size' : '大小' }}</span><span>{{ locale === 'en' ? 'Modified' : '修改时间' }}</span><span>{{ locale === 'en' ? 'Actions' : '操作' }}</span></div>
+        <div class="folder-grid" :class="{ 'folder-rows': view === 'list' }"><button v-for="folder in children" :key="folder.id" type="button" :disabled="busy" @click="enter(folder)"><span aria-hidden="true">/</span><strong>{{ folder.name }}</strong></button></div>
         <p v-if="resourceLoading" class="status-line" role="status">{{ text.loading }}</p>
         <p v-else-if="resourceError" class="status-line error" role="alert">{{ text[resourceError] }}</p>
         <p v-else-if="!resources.length" class="library-empty">{{ text.emptyResources }}</p>
         <ul v-if="resources.length" id="resource-list" class="library-list" :class="`library-${view}`" aria-live="polite">
-          <li v-for="resource in resources" :key="resource.id">
-            <label class="resource-checkbox"><input type="checkbox" :checked="selected.includes(resource.id)" :disabled="busy || loading || resourceLoading" @change="toggleSelection(resource.id, ($event.target as HTMLInputElement).checked)">{{ text.select }} #{{ resource.id }}</label>
+          <li v-for="resource in resources" :key="resource.id" @contextmenu="if (editingResource !== resource.id && !selected.length) { $event.preventDefault(); toggleMore(resource.id,$event) }">
+            <label class="resource-checkbox"><input type="checkbox" :checked="selected.includes(resource.id)" :disabled="busy || loading || resourceLoading" @change="toggleSelection(resource.id, ($event.target as HTMLInputElement).checked)"><span class="sr-only">{{ text.select }} {{ resource.name }} #{{ resource.id }}</span></label>
             <template v-if="editingResource === resource.id && drafts.get(resource.id)">
               <form class="resource-editor" @submit.prevent="saveResource(resource)">
                 <label><span>{{ text.name }}</span><input v-model="drafts.get(resource.id)!.name" required maxlength="1024"></label>
                 <label><span>{{ text.resourceTitle }}</span><input v-model="drafts.get(resource.id)!.title" maxlength="255"></label>
                 <label class="wide"><span>{{ text.resourceDescription }}</span><textarea v-model="drafts.get(resource.id)!.description" maxlength="4096" rows="3"></textarea></label>
-                <label><span>{{ text.destination }}</span><select v-model.number="drafts.get(resource.id)!.folder_id"><option v-for="folder in knownFolders" :key="folder.id" :value="folder.id">{{ folder.name ?? text.root }}</option></select></label>
+                <label><span>{{ text.destination }}</span><select v-model.number="drafts.get(resource.id)!.folder_id" required><option v-for="folder in destinations" :key="folder.id" :value="folder.id">{{ folder.path }}</option></select></label>
+                <FolderPicker v-if="root && !busy" :root="root" :locale="locale" @choose="drafts.get(resource.id)!.folder_id = chooseFolder($event)" />
                 <fieldset class="wide"><legend>{{ text.selectedTags }}</legend><label v-for="tag in tags" :key="tag.id"><input v-model="drafts.get(resource.id)!.tag_ids" type="checkbox" :value="tag.id"> {{ tag.name }}</label></fieldset>
                 <div class="wide resource-actions"><button class="button button-secondary" type="submit" :disabled="busy">{{ text.save }}</button><button class="button button-quiet" type="button" @click="editingResource = null; drafts.delete(resource.id)">{{ text.cancel }}</button></div>
               </form>
             </template>
             <template v-else>
               <ImagePreview v-if="view === 'gallery' && imagePage" :key="`${epoch}-${resource.id}`" :src="`/api/v1/resources/${resource.id}/preview`" :name="resource.name" :unavailable="text.previewFailed" />
-              <div class="resource-identity"><strong>{{ resource.name }}</strong><span v-if="resource.title">{{ resource.title }}</span><code>{{ format(text.id, { id: resource.id }) }}</code></div>
+              <div class="resource-identity">
+                <span class="file-symbol" :data-kind="imagePage ? 'image' : resource.type" aria-hidden="true">{{ imagePage ? 'IMG' : resource.type === 'text' ? 'TXT' : resource.name.match(/\.([a-z0-9]{1,4})$/i)?.[1].toUpperCase() || 'FILE' }}</span>
+                <strong>{{ resource.name }}</strong><span v-if="resource.title && resource.title !== resource.name">{{ resource.title }}</span>
+              </div>
               <div class="resource-facts"><span>{{ formatBytes(resource.size_bytes) }}</span><span>{{ new Date(resource.updated_at).toLocaleString(locale) }}</span><span>{{ resource.tag_ids.map((id) => tags.find((tag) => tag.id === id)?.name).filter(Boolean).join(', ') }}</span></div>
-              <div class="resource-actions"><a class="button button-secondary" :href="downloadURL(resource.id)" :download="resource.name">{{ text.download }}</a><button class="button button-secondary" type="button" @click="openShares(resource)">{{ text.shares }}</button><button class="button button-quiet" type="button" :disabled="busy || blockedResources.includes(resource.id)" @click="editResource(resource)">{{ text.edit }}</button><button class="button button-danger" type="button" :disabled="busy || blockedResources.includes(resource.id)" @click="recycle(resource)">{{ confirmingResource === resource.id ? text.confirmRecycle : text.recycle }}</button></div>
+              <div class="resource-actions"><a class="button button-secondary" :href="downloadURL(resource.id)" :download="resource.name">{{ text.download }}</a><button class="button button-secondary" type="button" @click="openShares(resource)">{{ text.shares }}</button><button class="button row-more" :aria-label="`${locale === 'en' ? 'More' : '更多操作'}: ${resource.name}`" aria-haspopup="dialog" :aria-expanded="more === resource.id" @click="toggleMore(resource.id,$event)">•••</button></div>
+              <dialog class="row-options" :aria-label="resource.name" @click.self="closeMore" @cancel.prevent="closeMore">
+                <strong>{{ resource.name }}</strong>
+                <small>{{ format(text.id, { id: resource.id }) }}</small>
+                <button class="button button-secondary publish-entry" :disabled="busy" @click="openPublication(resource)">{{ text.publicationTitle }}</button>
+                <button class="button button-quiet" type="button" :disabled="busy || blockedResources.includes(resource.id)" @click="editResource(resource)">{{ text.edit }}</button>
+                <p v-if="confirmingResource === resource.id" role="alert">{{ locale === 'en' ? 'Recycling revokes the publication and direct shares.' : '回收将撤销公开发布和该文件的直接分享。' }}</p>
+                <button class="button button-danger" type="button" :disabled="busy || blockedResources.includes(resource.id)" @click="recycle(resource)">{{ confirmingResource === resource.id ? text.confirmRecycle : text.recycle }}</button>
+                <button class="button button-quiet" type="button" @click="closeMore">{{ text.cancel }}</button>
+              </dialog>
             </template>
           </li>
         </ul>
         <button v-if="hasMore" id="load-more-button" class="button button-secondary library-more" type="button" :disabled="loading || resourceLoading || busy" @click="loadResources(true)">{{ text.loadMore }}</button>
       </section>
-      <section v-if="resources.length" class="publication-manager" aria-labelledby="publication-manager-title">
-        <h3 id="publication-manager-title">{{ text.publicationTitle }}</h3>
-        <div class="publication-targets"><button v-for="resource in resources" :key="resource.id" class="button button-quiet" type="button" :aria-pressed="publicationResource?.id === resource.id" :disabled="busy" @click="openPublication(resource)">{{ resource.name }}</button></div>
+      <dialog v-if="publicationResource" ref="publicationDialog" class="publication-manager" aria-labelledby="publication-manager-title" @cancel="busy && $event.preventDefault()" @close="publicationResource = null">
+        <header><h3 id="publication-manager-title">{{ text.publicationTitle }} · {{ publicationResource.name }}</h3>
+          <button class="button button-quiet" :disabled="busy" @click="publicationDialog?.close()">{{ locale === 'en' ? 'Close' : '关闭' }}</button></header>
+        <p v-if="statusKind === 'error' || statusKind === 'uncertain'" role="alert">{{ statusMessage }}</p>
         <p v-if="publicationLoading" class="status-line" role="status">{{ text.publicationLoading }}</p>
         <template v-else-if="publicationResource && publicationState">
           <div v-if="publicationState.active_block" class="publication-block" role="status"><strong>{{ text.blocked }}</strong><p>{{ publicationState.active_block.reason }}</p><time :datetime="publicationState.active_block.blocked_at">{{ new Date(publicationState.active_block.blocked_at).toLocaleString(locale) }}</time></div>
@@ -791,9 +892,9 @@ onBeforeUnmount(() => {
             <div v-if="publicationState.publication.state === 'active'" class="publication-links"><a class="button button-secondary" :href="`/r/${publicationState.publication.public_id}`">{{ text.detailLink }}</a><a class="button button-secondary" :href="publicationRawPath()">{{ text.rawLink }}</a></div>
             <div class="publication-actions"><button v-if="publicationState.publication.state === 'active'" class="button button-quiet" type="button" :disabled="busy || blockedPublications.includes(publicationResource.id)" @click="mutatePublication('unpublish')">{{ text.unpublish }}</button><button v-if="publicationState.publication.state === 'unpublished'" class="button button-primary" type="button" :disabled="busy || blockedPublications.includes(publicationResource.id)" @click="mutatePublication('republish')">{{ text.republish }}</button><button v-if="publicationState.publication.state !== 'hidden'" class="button button-quiet" type="button" :disabled="busy || blockedPublications.includes(publicationResource.id)" @click="mutatePublication('rotate')">{{ text.rotate }}</button></div>
           </div>
-          <div v-else class="publication-private"><p>{{ text.publicationNone }}</p><button class="button button-primary" type="button" :disabled="busy || blockedPublications.includes(publicationResource.id)" @click="mutatePublication('publish')">{{ text.publish }}</button></div>
+          <div v-else class="publication-private"><p>{{ text.publicationNone }} {{ locale === 'en' ? 'Publishing lets anyone download this file.' : '发布后所有访客均可下载该文件。' }}</p><button class="button button-primary" type="button" :disabled="busy || blockedPublications.includes(publicationResource.id)" @click="mutatePublication('publish')">{{ text.publish }}</button></div>
         </template>
-      </section>
+      </dialog>
     </template>
   </section>
 </template>

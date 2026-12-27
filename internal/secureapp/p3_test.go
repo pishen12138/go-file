@@ -64,6 +64,7 @@ func p3ManagementState() authn.ResourcePublication {
 func TestP3RouteInventoryIsExact(t *testing.T) {
 	want := []string{
 		"GET /",
+		"GET /api/v1/admin/publication-stats",
 		"GET /api/v1/publications",
 		"GET /api/v1/publications/:publicID",
 		"GET /api/v1/resources/:resourceID/publication",

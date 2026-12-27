@@ -467,6 +467,18 @@ const realBrowserDriver = `(async () => {
     await wait(() => document.getElementById("app-view")?.hidden === false && document.querySelector(".admin-panel"));
     if (document.getElementById("password").value || document.getElementById("setup-token").value) throw Error("credentials retained");
     if (document.querySelector('.admin-panel').getAttribute('aria-labelledby') !== 'admin-title' || !document.getElementById('admin-title')) throw Error('administrator region has no accessible heading');
+    const navigate = async name => {
+      const button = document.querySelector('[data-panel="' + name + '"]');
+      if (!button.offsetWidth) { document.querySelector('.nav-more').click(); await waitDOM(() => button.offsetWidth); }
+      button.click();
+      await waitDOM(() => !document.getElementById(name + '-app').hidden);
+      if (document.documentElement.scrollWidth > document.documentElement.clientWidth) throw Error(name + ' page overflow');
+    };
+    const adminTab = async name => {
+      const button = document.querySelector('[data-tab="' + name + '"]');
+      button.click(); await waitDOM(() => button.getAttribute('aria-pressed') === 'true');
+    };
+    await navigate('upload');
     const resources = document.querySelector(".admin-resources");
     await wait(() => resources && !resources.textContent.includes("正在读取"));
     stage = "publish image";
@@ -481,6 +493,16 @@ const realBrowserDriver = `(async () => {
     const image = await fetch(raw); if (image.status !== 200 || image.headers.get('Content-Type') !== 'image/png') throw Error("anonymous image unavailable: " + image.status);
     stage = "governance";
     await fetch('/assets/real-browser-driver.js?advance=1');
+    await navigate('admin');
+    stage = 'publication stats';
+    await wait(() => document.querySelector('.publication-stats output, .publication-stats [role=alert]'));
+    if (!document.querySelector('.publication-stats output')) throw Error('public access query failed');
+    stage = 'public download ranking';
+    await wait(() => document.querySelector('.publication-stats tbody')?.innerText.includes('real.png'));
+    document.querySelector('.publication-stats header button:last-child').click();
+    stage = '30 day publication stats';
+    await wait(() => document.querySelector('.publication-stats input')?.max === '29');
+    await adminTab('resources');
     await wait(() => !document.querySelector('.admin-heading button').disabled);
     document.querySelector('.admin-heading button').click();
     await wait(() => resources?.querySelector('[data-resource-id]')?.textContent.includes("real.png"));
@@ -493,10 +515,12 @@ const realBrowserDriver = `(async () => {
     stage = "group and user";
     await fetch('/assets/real-browser-driver.js?advance=1');
     const forms = document.querySelectorAll('.admin-grid form');
+    await adminTab('groups'); forms[1].closest('details').open = true;
     fillAdmin(forms[1].querySelector('input'), 'real-e2e-group'); forms[1].requestSubmit();
     await wait(() => [...document.querySelectorAll('.admin-group-row strong')].some(x => x.textContent === 'real-e2e-group'));
     const group = [...document.querySelectorAll('.admin-group-row')].find(x => x.textContent.includes('real-e2e-group'));
     const groupID = group.querySelector('small').textContent.match(/#(\d+)/)?.[1]; if (!groupID) throw Error('missing created group ID');
+    await adminTab('users'); forms[0].closest('details').open = true;
     fillAdmin(forms[0].querySelector('input'), 'real-e2e-user'); fillAdmin(forms[0].querySelector('input[type="password"]'), 'real-e2e-password');
     const groupSelect = forms[0].querySelector('select'); groupSelect.value = groupID; groupSelect.dispatchEvent(new Event('change', { bubbles: true }));
     forms[0].requestSubmit();
@@ -510,11 +534,13 @@ const realBrowserDriver = `(async () => {
     document.querySelector('.admin-override').closest('.admin-card').querySelector('.button-primary').click();
     await wait(() => document.querySelector('.admin-override')?.closest('.admin-card')?.textContent.includes('v2'));
     stage = 'stale group conflict';
+    await adminTab('groups');
     const groupRow = [...document.querySelectorAll('.admin-group-row')].find(x => x.querySelector('strong')?.textContent === 'real-e2e-group');
     const latest = await window.gfsAdminAPI.getGroup(Number(groupID));
     if (latest.group?.policy_version !== 1) throw Error('unexpected group version before conflict');
     const replaced = await window.gfsAdminAPI.replaceGroup(Number(groupID), { expected_policy_version: 1, name: 'real-e2e-renamed', status: latest.group.status, capabilities: latest.group.capabilities, numeric_limits: latest.group.numeric_limits });
     if (replaced.group?.policy_version !== 2 || replaced.group?.name !== 'real-e2e-renamed') throw Error('external group update not applied');
+    groupRow.querySelector('details').open = true;
     fillAdmin(groupRow.querySelector('.admin-inline input'), 'stale-browser-write'); groupRow.requestSubmit();
     await wait(() => document.querySelector('.admin-heading + [role="status"]')?.textContent.includes('数据已变化'));
     if (groupRow.querySelector('strong')?.textContent !== 'real-e2e-group') throw Error('stale group write applied');
@@ -533,11 +559,14 @@ const realBrowserDriver = `(async () => {
     forms[1].requestSubmit();
     stage = "folder and tag";
     await fetch('/assets/real-browser-driver.js?advance=1');
+    await navigate('library');
     const library = document.querySelector('.library-panel');
     await wait(() => library.querySelector('.library-folders form input:not(:disabled)') && !document.getElementById('refresh-button').disabled);
+    library.querySelector('.folder-toggle').click();
     fillAdmin(library.querySelector('.library-folders form input'), 'real-e2e-folder');
     library.querySelector('.library-folders form').requestSubmit();
     await wait(() => [...library.querySelectorAll('.folder-grid strong')].some(x => x.textContent === 'real-e2e-folder'));
+    library.querySelector('.tag-toggle').click();
     fillAdmin(library.querySelector('.tag-manager form input'), 'real-e2e-tag');
     library.querySelector('.tag-manager form').requestSubmit();
     await wait(() => [...library.querySelectorAll('.tag-manager li span')].some(x => x.textContent === 'real-e2e-tag'));
@@ -546,9 +575,10 @@ const realBrowserDriver = `(async () => {
     await wait(() => [...library.querySelectorAll('.tag-manager li span')].some(x => x.textContent === 'real-e2e-delete-tag'));
     stage = "upload into folder";
     [...library.querySelectorAll('.folder-grid button')].find(x => x.textContent.includes('real-e2e-folder')).click();
-    await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-folder' && !document.getElementById('refresh-button').disabled && [...upload.querySelectorAll('.upload-metadata select option')].some(x => x.textContent === 'real-e2e-folder'));
+    await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-folder' && !document.getElementById('refresh-button').disabled && [...upload.querySelectorAll('.upload-metadata select option')].some(x => x.textContent === '/real-e2e-folder'));
+    await navigate('upload'); upload.querySelector('fieldset button').click(); upload.querySelector('.resource-views button:last-child').click();
     const destination = upload.querySelector('.upload-metadata select');
-    destination.value = [...destination.options].find(x => x.textContent === 'real-e2e-folder').value;
+    destination.value = [...destination.options].find(x => x.textContent === '/real-e2e-folder').value;
     destination.dispatchEvent(new Event('change', { bubbles: true }));
     const tag = [...upload.querySelectorAll('.upload-tags label')].find(x => x.textContent.includes('real-e2e-tag'));
     if (!tag) throw Error('created tag missing from upload metadata');
@@ -568,24 +598,27 @@ const realBrowserDriver = `(async () => {
     if (!note.querySelector('.resource-facts').textContent.includes('real-e2e-tag')) throw Error('uploaded tag missing from library');
     stage = 'child folder';
     await fetch('/assets/real-browser-driver.js?advance=1');
+    await navigate('library'); library.querySelector('.folder-toggle').click();
     fillAdmin(library.querySelector('.library-folders form input'), 'real-e2e-child');
     library.querySelector('.library-folders form').requestSubmit();
     await wait(() => [...library.querySelectorAll('.folder-grid strong')].some(x => x.textContent === 'real-e2e-child'));
     [...library.querySelectorAll('.folder-grid button')].find(x => x.textContent.includes('real-e2e-child')).click();
     await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-child' && !document.getElementById('refresh-button').disabled);
+    await navigate('upload');
     const childForm = upload.querySelector('form.upload-metadata');
     fillAdmin(childForm.querySelector('input'), 'real-e2e-child.txt');
     fillAdmin(childForm.querySelector('textarea'), 'nested browser share');
     childForm.requestSubmit();
     await wait(() => [...upload.querySelectorAll('.upload-list > li[data-state="succeeded"] strong')].some(x => x.textContent === 'real-e2e-child.txt'));
     await wait(() => [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-child.txt'));
+    await navigate('library');
     library.querySelector('.library-trail button:nth-child(2)').click();
     await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-folder' && [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt') && !document.getElementById('refresh-button').disabled);
     stage = "folder share";
     await fetch('/assets/real-browser-driver.js?advance=1');
     library.querySelector('.library-current > button').click();
     const dialog = document.querySelector('.share-manager-dialog');
-    await wait(() => dialog.open && !dialog.querySelector('.share-manager-form button').disabled);
+    await wait(() => dialog.open && dialog.querySelector('.share-manager-form button:not(:disabled)'));
     if (dialog.getAttribute('aria-labelledby') !== 'share-manager-title' || !dialog.querySelector('#share-manager-title') || !dialog.querySelector('[name="share-expiry"]')?.closest('label') || !dialog.querySelector('[name="share-max-downloads"]')?.closest('label')) throw Error('Share dialog has missing accessible names');
     const closeShare = dialog.querySelector('.share-manager-header .icon-button');
     closeShare.focus(); if (document.activeElement !== closeShare) throw Error('Share dialog close cannot receive keyboard focus');
@@ -651,8 +684,10 @@ const realBrowserDriver = `(async () => {
     dialog.querySelector('.share-manager-header .icon-button').click();
     stage = "recycle and restore";
     const currentNote = [...library.querySelectorAll('#resource-list > li')].find(x => x.querySelector('.resource-identity strong')?.textContent === 'real-e2e-note.txt');
-    currentNote.querySelector('.resource-actions .button-danger').click(); currentNote.querySelector('.resource-actions .button-danger').click();
+    currentNote.querySelector('.row-more').click();
+    currentNote.querySelector('.row-options .button-danger').click(); currentNote.querySelector('.row-options .button-danger').click();
     await wait(() => ![...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt'));
+    await navigate('recycle');
     const recycle = document.querySelector('.recycle-panel');
     await wait(() => [...recycle.querySelectorAll('.recycle-list .recycle-name strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     const recycled = [...recycle.querySelectorAll('.recycle-list li')].find(x => x.querySelector('.recycle-name strong')?.textContent === 'real-e2e-note.txt');
@@ -663,6 +698,9 @@ const realBrowserDriver = `(async () => {
     await wait(() => ![...recycle.querySelectorAll('.recycle-list .recycle-name strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     await wait(() => [...library.querySelectorAll('#resource-list .resource-identity strong')].some(x => x.textContent === 'real-e2e-note.txt'));
     stage = 'rename tag';
+    await navigate('library');
+    if (library.querySelector('.tag-manager').hidden) library.querySelector('.tag-toggle').click();
+    await waitDOM(() => library.querySelector('.tag-manager').offsetWidth);
     const tagRow = [...library.querySelectorAll('.tag-manager li')].find(x => x.querySelector('span')?.textContent === 'real-e2e-tag');
     if (!tagRow) throw Error('tag disappeared after restore');
     const rename = tagRow.querySelector('.button-quiet');
@@ -691,6 +729,7 @@ const realBrowserDriver = `(async () => {
     if (!noteRow().querySelector('.resource-facts').textContent.includes('real-e2e-tag-renamed') || noteRow().querySelector('.resource-facts').textContent.includes('real-e2e-delete-tag')) throw Error('tag deletion refresh lost unrelated tag or retained deleted tag');
     stage = 'publish from private filter';
     await fetch('/assets/real-browser-driver.js?advance=1');
+    library.querySelector('.filter-toggle').click();
     const filters = library.querySelector('.library-filters');
     const filterByPublication = async value => {
       const status = [...filters.querySelectorAll('select')].at(-1);
@@ -702,7 +741,12 @@ const realBrowserDriver = `(async () => {
       await wait(() => !filters.querySelector('button[type=submit]').disabled && noteRow());
       stage = 'load ' + value + ' publication';
       noteRow().querySelector('.resource-checkbox input').click();
-      [...library.querySelectorAll('.publication-targets button')].find(x => x.textContent === 'real-e2e-note.txt').click();
+      await waitDOM(() => library.querySelector('.resource-batch')?.offsetWidth && !noteRow().querySelector('.row-more').offsetWidth);
+      noteRow().querySelector('.resource-checkbox input').click();
+      await waitDOM(() => noteRow().querySelector('.row-more').offsetWidth);
+      if (!noteRow().querySelector('.publish-entry').offsetWidth) noteRow().querySelector('.row-more').click();
+      await waitDOM(() => noteRow().querySelector('.publish-entry').offsetWidth);
+      noteRow().querySelector('.publish-entry').click();
     };
     await filterByPublication('private');
     await wait(() => library.querySelector('.publication-private button:not(:disabled)'));
@@ -738,7 +782,7 @@ const realBrowserDriver = `(async () => {
     stage = 'move folder outside active Share';
     await fetch('/assets/real-browser-driver.js?advance=1');
     library.querySelector('.library-current > button').click();
-    await wait(() => dialog.open && !dialog.querySelector('.share-manager-form button').disabled);
+    await wait(() => dialog.open && dialog.querySelector('.share-manager-form button:not(:disabled)'));
     dialog.querySelector('.share-manager-form').requestSubmit();
     await wait(() => dialog.querySelector('.share-manager-capability output')?.textContent.startsWith(location.origin + '/s/gfs_v2_'));
     const movingDetail = dialog.querySelector('.share-manager-capability output').textContent;
@@ -756,9 +800,10 @@ const realBrowserDriver = `(async () => {
     childButton.focus(); if (document.activeElement !== childButton) throw Error('child folder keyboard focus unavailable');
     childButton.click();
     await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-child' && !document.getElementById('refresh-button').disabled);
+    library.querySelector('.folder-toggle').click();
     const folderEdit = library.querySelector('.folder-edit-form');
     const parentSelect = folderEdit.querySelector('select');
-    const rootOption = [...parentSelect.options].find(x => x.textContent === '根目录');
+    const rootOption = [...parentSelect.options].find(x => x.textContent === '/');
     if (!rootOption || !parentSelect.closest('label')) throw Error('folder move selector missing label');
     parentSelect.value = rootOption.value; parentSelect.dispatchEvent(new Event('change', { bubbles: true }));
     folderEdit.requestSubmit();
@@ -773,9 +818,11 @@ const realBrowserDriver = `(async () => {
     await wait(() => library.querySelector('.library-trail button:last-child')?.textContent === 'real-e2e-child' && !document.getElementById('refresh-button').disabled);
     const purgeChild = [...library.querySelectorAll('#resource-list > li')].find(x => x.querySelector('.resource-identity strong')?.textContent === 'real-e2e-child.txt');
     stage = 'recycle child for purge';
-    purgeChild.querySelector('.resource-actions .button-danger').click();
+    purgeChild.querySelector('.row-more').click();
+    purgeChild.querySelector('.row-options .button-danger').click();
     await new Promise(resolve => setTimeout(resolve, 0));
-    purgeChild.querySelector('.resource-actions .button-danger').click();
+    purgeChild.querySelector('.row-options .button-danger').click();
+    await navigate('recycle');
     const recycledChild = () => [...recycle.querySelectorAll('.recycle-list li')].find(x => x.querySelector('.recycle-name strong')?.textContent === 'real-e2e-child.txt');
     await wait(() => recycledChild() && !recycledChild().querySelector('.button-danger').disabled);
     const purgeButton = recycledChild().querySelector('.button-danger');
@@ -784,7 +831,7 @@ const realBrowserDriver = `(async () => {
     await wait(() => purgeButton.textContent.trim() === '确认永久删除');
     if ((await (await fetch('/assets/real-browser-driver.js?purge-requests=1')).text()) !== '0') throw Error('first click requested purge');
     stage = 'submit child purge';
-    purgeButton.click();
+    recycle.querySelector('dialog[open] .button-danger').click();
     await wait(() => !recycledChild() && recycle.querySelector('[role="status"]')?.textContent.includes('永久删除请求已提交，文件将由后台清理'));
     if ((await (await fetch('/assets/real-browser-driver.js?purge-requests=1')).text()) !== '1') throw Error('purge request count differs');
     recycle.querySelector('.recycle-heading button').click();
@@ -803,6 +850,7 @@ const realBrowserDriver = `(async () => {
       }, () => finishOldRead({ status: 0, body: '' }));
       return response;
     };
+    await navigate('admin');
     document.querySelector('.admin-heading button').click();
     await waitDOM(() => document.querySelector('.admin-heading button')?.disabled === true);
     const logout = document.getElementById("logout-button");
@@ -825,6 +873,8 @@ const realBrowserDriver = `(async () => {
     await fetch('/assets/real-browser-driver.js?advance=1');
     const forbidden = await fetch('/api/v1/groups?limit=20');
     if (forbidden.status !== 403) throw Error('ordinary session accessed administrator groups: ' + forbidden.status);
+    const deniedStats = await fetch('/api/v1/admin/publication-stats?days=7');
+    if (deniedStats.status !== 403) throw Error('ordinary session publication stats: ' + deniedStats.status);
     document.documentElement.dataset.realBrowserE2e = "passed";
   } catch (error) { document.documentElement.dataset.realBrowserE2e = stage + ": " + error.message + ": " + (document.querySelector('.library-panel .status-line.error')?.textContent || '').slice(0, 40); }
 })();`

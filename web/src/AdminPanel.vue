@@ -1,13 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { panel } from "./workspace";
+import { watchEffect, watch, computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   capabilityKeys, limitKeys, parseAdminResource, parseAdminResourcePage, parseDeletedGroup, parseGroup, parseGroupPage, parseOverride, parseUser, parseUserPage, verifyAdminPublication,
   type AdminPublicationAction, type AdminResourceItem, type Capabilities, type Group, type Limits, type NullableCapabilities, type NullableLimits, type Override, type User
 } from "./admin";
 import type { PublicationManagement } from "./publications";
 import { formatBytes, parseAdminStats, type AdminStats } from "./stats";
+import UsageCards from "./UsageCards.vue";
+import PublicationStats from './PublicationStats.vue';
 
 const locale = ref(document.documentElement.lang === "en" ? "en" : "zh-CN");
+const tab = ref("siteStats");
+const tabs = ["siteStats", "users", "groups", "resources", "indexing"] as const;
+watchEffect(() => {
+  const settings = panel.value === "admin" && tab.value === "indexing";
+  document.getElementById("listener-slot")!.hidden = !settings;
+  if (!settings) window.dispatchEvent(new Event("gfs:leave-settings"));
+});
 const authenticated = ref(false);
 const administrator = ref(false);
 const loading = ref(false);
@@ -75,7 +85,7 @@ function cloneGroup(group: Group) { return { name: group.name, status: group.sta
 function setStatus(kind: "error" | "success" | "", value: string) { messageKind.value = kind; message.value = value; }
 function code(error: unknown): string { return error !== null && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : ""; }
 function setBusy(value: boolean) { busy.value = value; window.dispatchEvent(new CustomEvent("gfs:admin-busy", { detail: { busy: value } })); }
-function clear() { epoch++; loading.value = false; setBusy(false); blocked.value = false; reconcile = null; statsFailed.value = false; resourcesFailed.value = false; indexingFailed.value = false; indexing.value = null; failed.value = false; stats.value = null; groups.value = []; users.value = []; resources.value = []; revokeReasons.value = {}; priorPublications.clear(); selectedUser.value = null; override.value = null; groupsMore.value = false; usersMore.value = false; resourcesMore.value = false; groupsBefore.value = null; usersBefore.value = null; resourcesBefore.value = null; groupDrafts.value = {}; newGroup.value = groupForm(); newUser.value = { username: "", password: "", group_id: "" }; overrideDraft.value = overrideForm(); setStatus("", ""); }
+function clear() { tab.value = "siteStats"; epoch++; loading.value = false; setBusy(false); blocked.value = false; reconcile = null; statsFailed.value = false; resourcesFailed.value = false; indexingFailed.value = false; indexing.value = null; failed.value = false; stats.value = null; groups.value = []; users.value = []; resources.value = []; revokeReasons.value = {}; priorPublications.clear(); selectedUser.value = null; override.value = null; groupsMore.value = false; usersMore.value = false; resourcesMore.value = false; groupsBefore.value = null; usersBefore.value = null; resourcesBefore.value = null; groupDrafts.value = {}; newGroup.value = groupForm(); newUser.value = { username: "", password: "", group_id: "" }; overrideDraft.value = overrideForm(); setStatus("", ""); }
 function parseIndexing(value: unknown): { enabled: boolean; version: number } { if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid indexing setting"); const row = value as Record<string, unknown>; if (Object.keys(row).sort().join() !== "enabled,version" || typeof row.enabled !== "boolean" || !Number.isSafeInteger(row.version) || Number(row.version) <= 0) throw new Error("invalid indexing setting"); return { enabled: row.enabled, version: Number(row.version) }; }
 async function readIndexing() { const next = parseIndexing(await sessionResponse(window.gfsAdminAPI.getIndexing())); indexing.value = next; indexingFailed.value = false; return next; }
 async function loadIndexing() { try { await readIndexing(); } catch { indexing.value = null; indexingFailed.value = true; } }
@@ -114,7 +124,8 @@ async function loadStats() {
   try { const next = parseAdminStats(await window.gfsAdminAPI.stats()); if (request === statsRequest && requestEpoch === epoch && administrator.value) stats.value = next; }
   catch { if (request === statsRequest && requestEpoch === epoch) { stats.value = null; statsFailed.value = true; } }
 }
-function refresh() { void load(); void loadStats(); void loadIndexing(); }
+const statsRevision = ref(0);
+function refresh() { statsRevision.value++; void load(); void loadStats(); void loadIndexing(); }
 async function loadGroups() {
   if (!groupsMore.value || loading.value || busy.value) return;
   const requestEpoch = epoch, beforeID = groupsBefore.value; loading.value = true; failed.value = false;
@@ -246,6 +257,10 @@ async function clearOverride() {
   const check = (value: unknown) => { const next = parseOverride(value, expected); if (next.policy_version <= current.policy_version) throw new Error("override version did not advance"); applyOverride(next); };
   await mutate(async () => check(await sessionResponse(window.gfsAdminAPI.clearOverride(user.id))), async () => check(await sessionResponse(window.gfsAdminAPI.getOverride(user.id))));
 }
+function clearPassword() { newUser.value.password = ''; }
+watch([panel, tab], clearPassword, { flush: 'sync' });
+onMounted(() => window.addEventListener('pagehide', clearPassword));
+onBeforeUnmount(() => window.removeEventListener('pagehide', clearPassword));
 function onSession(event: Event) { const detail = (event as CustomEvent<{ authenticated?: boolean; role?: string }>).detail ?? {}; authenticated.value = Boolean(detail.authenticated); administrator.value = authenticated.value && detail.role === "admin"; clear(); if (administrator.value) refresh(); }
 function onLocale(event: Event) { locale.value = (event as CustomEvent<{ locale?: string }>).detail?.locale === "en" ? "en" : "zh-CN"; }
 onMounted(() => { window.addEventListener("gfs:session", onSession); window.addEventListener("gfs:locale", onLocale); const app = document.getElementById("app-view"); if (app?.hidden === false) { authenticated.value = true; administrator.value = document.body.dataset.role === "admin"; if (administrator.value) refresh(); } });
@@ -254,7 +269,7 @@ onBeforeUnmount(() => { clear(); window.removeEventListener("gfs:session", onSes
 
 <template>
   <section v-if="administrator" class="admin-panel" aria-labelledby="admin-title">
-    <header class="admin-heading"><div><p class="sequence">{{ text.sequence }}</p><h2 id="admin-title">{{ text.title }}</h2><p>{{ text.description }}</p></div><button class="button button-quiet" type="button" :disabled="loading || busy" @click="refresh">{{ text.refresh }}</button></header>
+    <header class="admin-heading"><h2 id="admin-title">{{ locale === 'en' ? 'Administration' : '系统管理' }}</h2><button class="button button-quiet" type="button" :disabled="loading || busy" @click="refresh">{{ text.refresh }}</button></header>
     <p v-if="message" class="status-line" :class="{ error: messageKind === 'error' }" role="status">{{ message }}</p>
     <p v-if="failed" class="status-line error" role="alert">{{ text.error }}</p>
     <p v-if="statsFailed" class="status-line error" role="alert">{{ text.siteStats }}: {{ text.error }}</p>
@@ -262,19 +277,25 @@ onBeforeUnmount(() => { clear(); window.removeEventListener("gfs:session", onSes
     <p v-if="indexingFailed" class="status-line error" role="alert">{{ text.indexing }}: {{ text.error }}</p>
     <p v-if="loading && !users.length && !groups.length" class="status-line" role="status">{{ text.loading }}</p>
 
-    <section v-if="stats" class="admin-stats" aria-labelledby="admin-stats-title"><h3 id="admin-stats-title">{{ text.siteStats }}</h3><div><article><span>{{ text.stored }}</span><strong>{{ bytes(stats.storage.committed_bytes) }}</strong><small>{{ stats.storage.committed_count }} {{ text.files }} · {{ bytes(stats.storage.reserved_bytes) }} {{ text.pending }}</small></article><article><span>{{ text.transfer }}</span><strong>{{ bytes(stats.monthly_egress.committed_bytes) }}</strong><small>{{ bytes(stats.monthly_egress.reserved_bytes) }} {{ text.pending }}</small></article></div></section>
+    <nav class="resource-views admin-tabs" :aria-label="text.title">
+      <button v-for="key in tabs" :key="key" class="button button-quiet" :data-tab="key" :aria-pressed="tab === key" @click="tab = key">{{ key === 'indexing' ? (locale === 'en' ? 'Settings' : '站点设置') : text[key] }}</button>
+    </nav>
+    <section v-if="stats" :hidden="tab !== 'siteStats'" class="admin-stats" :aria-label="text.siteStats">
+      <UsageCards :stats="stats" :locale="locale" />
+    </section>
+    <PublicationStats v-if="panel === 'admin' && tab === 'siteStats'" :key="epoch" :revision="statsRevision" :locale="locale" />
 
     <fieldset class="admin-controls" :disabled="busy || loading || blocked">
     <legend class="sr-only">{{ text.title }}</legend>
-    <section v-if="indexing" class="admin-card"><h3>{{ text.indexing }}</h3><p class="admin-note">{{ text.indexingHint }}</p><div class="admin-actions"><strong>{{ indexing.enabled ? text.active : text.disabled }}</strong><button class="button button-secondary" type="button" :disabled="busy || loading || blocked" @click="toggleIndexing">{{ indexing.enabled ? text.indexingDisable : text.indexingEnable }}</button></div></section>
-    <div class="admin-grid">
-      <section class="admin-card"><h3>{{ text.createUser }}</h3><form class="admin-form" @submit.prevent="createUser"><label><span>{{ text.username }}</span><input v-model.trim="newUser.username" required maxlength="191"></label><label><span>{{ text.password }}</span><input v-model="newUser.password" type="password" required autocomplete="new-password"></label><label><span>{{ text.group }}</span><select v-model="newUser.group_id" required><option value="" disabled>{{ text.group }}</option><option v-for="group in groups" :key="group.id" :value="String(group.id)">{{ group.name }}</option></select></label><button class="button button-primary" type="submit" :disabled="busy || loading">{{ text.create }}</button></form></section>
-      <section class="admin-card"><h3>{{ text.newGroup }}</h3><form class="admin-form" @submit.prevent="createGroup"><label><span>{{ text.name }}</span><input v-model.trim="newGroup.name" required maxlength="255"></label><label><span>{{ text.status }}</span><select v-model="newGroup.status"><option value="active">{{ text.active }}</option><option value="disabled">{{ text.disabled }}</option></select></label><div class="admin-policy"><label v-for="key in capabilityKeys" :key="key"><input v-model="newGroup.capabilities[key]" type="checkbox"><span>{{ capabilityLabels[key] }}</span></label></div><div class="admin-limits"><label v-for="key in limitKeys" :key="key"><span>{{ limitLabels[key] }}</span><input v-model.number="newGroup.numeric_limits[key]" type="number" min="0"></label></div><button class="button button-primary" type="submit" :disabled="busy || loading">{{ text.create }}</button></form></section>
+    <section :hidden="tab !== 'indexing'" v-if="indexing" class="admin-card"><h3>{{ text.indexing }}</h3><p class="admin-note">{{ text.indexingHint }}</p><div class="admin-actions"><strong>{{ indexing.enabled ? text.active : text.disabled }}</strong><button class="button button-secondary" type="button" :disabled="busy || loading || blocked" @click="toggleIndexing">{{ indexing.enabled ? text.indexingDisable : text.indexingEnable }}</button></div></section>
+    <div class="admin-grid" :hidden="tab !== 'users' && tab !== 'groups'">
+      <details class="admin-card" :hidden="tab !== 'users'"><summary>＋ {{ text.createUser }}</summary><form class="admin-form" @submit.prevent="createUser"><label><span>{{ text.username }}</span><input v-model.trim="newUser.username" required maxlength="191"></label><label><span>{{ text.password }}</span><input v-model="newUser.password" type="password" required autocomplete="new-password"></label><label><span>{{ text.group }}</span><select v-model="newUser.group_id" required><option value="" disabled>{{ text.group }}</option><option v-for="group in groups" :key="group.id" :value="String(group.id)">{{ group.name }}</option></select></label><button class="button button-primary" type="submit" :disabled="busy || loading">{{ text.create }}</button></form></details>
+      <details class="admin-card" :hidden="tab !== 'groups'"><summary>＋ {{ text.newGroup }}</summary><form class="admin-form" @submit.prevent="createGroup"><label><span>{{ text.name }}</span><input v-model.trim="newGroup.name" required maxlength="255"></label><label><span>{{ text.status }}</span><select v-model="newGroup.status"><option value="active">{{ text.active }}</option><option value="disabled">{{ text.disabled }}</option></select></label><div class="admin-policy"><label v-for="key in capabilityKeys" :key="key"><input v-model="newGroup.capabilities[key]" type="checkbox"><span>{{ capabilityLabels[key] }}</span></label></div><div class="admin-limits"><label v-for="key in limitKeys" :key="key"><span>{{ limitLabels[key] }}</span><input v-model.number="newGroup.numeric_limits[key]" type="number" min="0"></label></div><button class="button button-primary" type="submit" :disabled="busy || loading">{{ text.create }}</button></form></details>
     </div>
 
-     <section class="admin-card"><div class="admin-section-heading"><h3>{{ text.groups }}</h3><span>{{ groups.length }}</span></div><p v-if="!groups.length && !loading" class="admin-empty">{{ text.empty }}</p><ul class="admin-list"><li v-for="group in groups" :key="group.id"><form class="admin-group-row" @submit.prevent="saveGroup(group)"><div class="admin-identity"><strong>{{ group.name }}</strong><small>#{{ group.id }} · {{ group.system_key || text.policy }}</small></div><div class="admin-inline"><label><span>{{ text.name }}</span><input v-model.trim="draft(group).name" required maxlength="255"></label><label><span>{{ text.status }}</span><select v-model="draft(group).status"><option value="active">{{ text.active }}</option><option value="disabled">{{ text.disabled }}</option></select></label></div><div class="admin-policy"><label v-for="key in capabilityKeys" :key="key"><input v-model="draft(group).capabilities[key]" type="checkbox"><span>{{ capabilityLabels[key] }}</span></label></div><div class="admin-limits"><label v-for="key in limitKeys" :key="key"><span>{{ limitLabels[key] }}</span><input v-model.number="draft(group).numeric_limits[key]" type="number" min="0"></label></div><div class="admin-actions"><button class="button button-secondary" type="submit" :disabled="busy || loading">{{ text.save }}</button><button v-if="!group.system_key" class="button button-quiet" type="button" :disabled="busy || loading" @click="deleteGroup(group)">{{ text.delete }}</button><span v-else class="admin-note">{{ text.system }}</span></div></form></li></ul><button v-if="groupsMore" class="button button-secondary" type="button" :disabled="busy || loading" @click="loadGroups">{{ text.more }}</button></section>
+     <section :hidden="tab !== 'groups'" class="admin-card"><div class="admin-section-heading"><h3>{{ text.groups }}</h3><span>{{ groups.length }}</span></div><p v-if="!groups.length && !loading" class="admin-empty">{{ text.empty }}</p><ul class="admin-list"><li v-for="group in groups" :key="group.id"><form class="admin-group-row" @submit.prevent="saveGroup(group)"><div class="admin-identity"><strong>{{ group.name }}</strong><small>#{{ group.id }} · {{ group.system_key || text.policy }}</small></div><details><summary>{{ text.policy }}</summary><div class="admin-inline"><label><span>{{ text.name }}</span><input v-model.trim="draft(group).name" required maxlength="255"></label><label><span>{{ text.status }}</span><select v-model="draft(group).status"><option value="active">{{ text.active }}</option><option value="disabled">{{ text.disabled }}</option></select></label></div><div class="admin-policy"><label v-for="key in capabilityKeys" :key="key"><input v-model="draft(group).capabilities[key]" type="checkbox"><span>{{ capabilityLabels[key] }}</span></label></div><div class="admin-limits"><label v-for="key in limitKeys" :key="key"><span>{{ limitLabels[key] }}</span><input v-model.number="draft(group).numeric_limits[key]" type="number" min="0"></label></div><div class="admin-actions"><button class="button button-secondary" type="submit" :disabled="busy || loading">{{ text.save }}</button><button v-if="!group.system_key" class="button button-quiet" type="button" :disabled="busy || loading" @click="deleteGroup(group)">{{ text.delete }}</button><span v-else class="admin-note">{{ text.system }}</span></div></details></form></li></ul><button v-if="groupsMore" class="button button-secondary" type="button" :disabled="busy || loading" @click="loadGroups">{{ text.more }}</button></section>
 
-    <section class="admin-card admin-resources">
+    <section :hidden="tab !== 'resources'" class="admin-card admin-resources">
       <div class="admin-section-heading"><h3>{{ text.resources }}</h3><span>{{ resources.length }}</span></div><p v-if="!resources.length && !loading" class="admin-empty">{{ text.empty }}</p>
       <ul class="admin-list"><li v-for="item in resources" :key="item.resource.id" class="admin-resource-row" :data-resource-id="item.resource.id">
         <div class="admin-identity"><strong>{{ item.resource.name }}</strong><small>#{{ item.resource.id }} · {{ item.resource.type }} · owner #{{ item.owner_user_id }}</small></div>
@@ -291,9 +312,17 @@ onBeforeUnmount(() => { clear(); window.removeEventListener("gfs:session", onSes
       </li></ul><button v-if="resourcesMore" class="button button-secondary" type="button" :disabled="busy || loading" @click="loadResources">{{ text.more }}</button>
     </section>
 
-     <section class="admin-card"><div class="admin-section-heading"><h3>{{ text.users }}</h3><span>{{ users.length }}</span></div><p v-if="!users.length && !loading" class="admin-empty">{{ text.empty }}</p><ul class="admin-list"><li v-for="user in users" :key="user.id" class="admin-user-row"><div class="admin-identity"><strong>{{ user.username }}</strong><small>#{{ user.id }} · {{ user.role }} · {{ user.status === 'active' ? text.active : text.disabled }}</small></div><div class="admin-inline"><label><span>{{ text.group }}</span><select :value="String(user.group.id)" :disabled="busy || loading" @change="setUserGroup(user, ($event.target as HTMLSelectElement).value)"><option v-for="group in groups" :key="group.id" :value="String(group.id)">{{ group.name }}</option></select></label><button class="button button-quiet" type="button" :disabled="busy || loading" @click="setUserStatus(user)">{{ user.status === 'active' ? text.disable : text.enable }}</button><button class="button button-secondary" type="button" :disabled="busy || loading" @click="chooseUser(user)">{{ text.override }}</button></div></li></ul><button v-if="usersMore" class="button button-secondary" type="button" :disabled="busy || loading" @click="loadUsers">{{ text.more }}</button></section>
+     <section :hidden="tab !== 'users'" class="admin-card"><div class="admin-section-heading"><h3>{{ text.users }}</h3><span>{{ users.length }}</span></div><p v-if="!users.length && !loading" class="admin-empty">{{ text.empty }}</p><ul class="admin-list"><li v-for="user in users" :key="user.id" class="admin-user-row"><div class="admin-identity"><strong>{{ user.username }}</strong><small>#{{ user.id }} · {{ user.role }} · {{ user.status === 'active' ? text.active : text.disabled }}</small></div><div class="admin-inline"><label><span>{{ text.group }}</span><select :value="String(user.group.id)" :disabled="busy || loading" @change="setUserGroup(user, ($event.target as HTMLSelectElement).value)"><option v-for="group in groups" :key="group.id" :value="String(group.id)">{{ group.name }}</option></select></label><button class="button button-quiet" type="button" :disabled="busy || loading" @click="setUserStatus(user)">{{ user.status === 'active' ? text.disable : text.enable }}</button><button class="button button-secondary" type="button" :disabled="busy || loading" @click="chooseUser(user)">{{ text.override }}</button></div></li></ul><button v-if="usersMore" class="button button-secondary" type="button" :disabled="busy || loading" @click="loadUsers">{{ text.more }}</button></section>
 
-    <section v-if="selectedUser && override" class="admin-card"><div class="admin-section-heading"><h3>{{ text.override }}: {{ selectedUser.username }}</h3><span>v{{ override.policy_version }}</span></div><p class="admin-note">{{ text.chooseUser }}</p><div class="admin-policy admin-override"><label v-for="key in capabilityKeys" :key="key"><span>{{ capabilityLabels[key] }}</span><select v-model="overrideDraft.capabilities[key]"><option value="">{{ text.inherit }}</option><option value="true">{{ text.active }}</option><option value="false">{{ text.disabled }}</option></select></label></div><div class="admin-limits admin-override"><label v-for="key in limitKeys" :key="key"><span>{{ limitLabels[key] }}</span><input v-model="overrideDraft.numeric_limits[key]" type="number" min="0" :placeholder="text.inherit"></label></div><div class="admin-actions"><button class="button button-primary" type="button" :disabled="busy || loading" @click="saveOverride">{{ text.saveOverride }}</button><button class="button button-quiet" type="button" :disabled="busy || loading" @click="clearOverride">{{ text.clearOverride }}</button></div></section>
+    <section :hidden="tab !== 'users'" v-if="selectedUser && override" class="admin-card">
+      <div class="admin-section-heading"><h3>{{ text.override }}: {{ selectedUser.username }}</h3><span>v{{ override.policy_version }}</span></div>
+      <p class="admin-note">{{ locale === 'en' ? 'Inherited values follow the group. Overrides apply only to this account.' : '继承项随用户组策略变化，覆盖项只对该账号生效。' }}</p>
+      <h4>{{ locale === 'en' ? 'Permissions' : '功能权限' }}</h4>
+      <div class="admin-policy admin-override"><label v-for="key in capabilityKeys" :key="key"><span>{{ capabilityLabels[key] }}</span><select v-model="overrideDraft.capabilities[key]"><option value="">{{ text.inherit }}</option><option value="true">{{ text.active }}</option><option value="false">{{ text.disabled }}</option></select></label></div>
+      <h4>{{ locale === 'en' ? 'Quotas and bandwidth' : '配额与带宽' }}</h4>
+      <div class="admin-limits admin-override"><label v-for="key in limitKeys" :key="key"><span>{{ limitLabels[key] }}</span><input v-model="overrideDraft.numeric_limits[key]" type="number" min="0" :placeholder="text.inherit"></label></div>
+      <div class="admin-actions"><button class="button button-primary" type="button" :disabled="busy || loading" @click="saveOverride">{{ text.saveOverride }}</button><button class="button button-quiet" type="button" :disabled="busy || loading" @click="clearOverride">{{ text.clearOverride }}</button></div>
+    </section>
     </fieldset>
   </section>
 </template>

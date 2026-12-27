@@ -1,7 +1,7 @@
 .token-panel {
   margin-top: 84px;
   padding-top: 26px;
-  border-top: 1px solid var(--line, #3b4144);
+  border-top: 1px solid var(--line);
 }
 
 .token-heading {
@@ -25,7 +25,7 @@
 .token-heading > div > p:last-child {
   max-width: 660px;
   margin-top: 10px;
-  color: #a8b0b4;
+  color: var(--paper-muted);
 }
 
 .token-form {
@@ -35,8 +35,8 @@
   align-items: end;
   margin-top: 28px;
   padding: 22px;
-  border: 1px solid #3b4144;
-  background: #181d20;
+  border: 1px solid var(--line);
+  background: var(--tint);
 }
 
 .token-form > label,
@@ -48,7 +48,7 @@
 .token-form label > span,
 .token-form legend,
 .token-list dt {
-  color: #a8b0b4;
+  color: var(--paper-muted);
   font-size: 0.72rem;
   font-weight: 800;
   letter-spacing: 0.07em;
@@ -59,10 +59,10 @@
 .token-form input[type="datetime-local"] {
   width: 100%;
   min-height: 44px;
-  border: 1px solid #697174;
+  border: 1px solid var(--line-light);
   padding: 9px 11px;
-  color: #eef0e8;
-  background: #111416;
+  color: var(--paper);
+  background: white;
 }
 
 .token-form fieldset {
@@ -79,8 +79,8 @@
   min-height: 36px;
 }
 
-.token-scope input { accent-color: #d6ff43; }
-.token-scope code, .token-scopes code { color: #d6ff43; font-size: 0.75rem; }
+.token-scope input { accent-color: var(--acid); }
+.token-scope code, .token-scopes code { color: var(--acid); font-size: 0.75rem; }
 
 .token-secret {
   display: grid;
@@ -89,27 +89,27 @@
   align-items: center;
   margin-top: 20px;
   padding: 20px;
-  border: 2px solid #d6ff43;
-  background: #111416;
+  border: 2px solid var(--acid);
+  background: white;
 }
 
 .token-secret output {
   display: block;
   margin-top: 10px;
   overflow-wrap: anywhere;
-  color: #eef0e8;
+  color: var(--paper);
   font-family: ui-monospace, "Cascadia Mono", monospace;
 }
 
 .token-actions, .token-scopes { display: flex; flex-wrap: wrap; gap: 8px; }
-.token-empty { margin: 24px 0 0; color: #a8b0b4; }
-.token-list { margin-top: 24px; padding: 0; border-top: 1px solid #3b4144; list-style: none; }
-.token-list > li { display: grid; grid-template-columns: minmax(150px, 0.8fr) minmax(190px, 1fr) minmax(300px, 1.4fr) auto; gap: 20px; align-items: center; padding: 18px 4px; border-bottom: 1px solid #3b4144; }
+.token-empty { margin: 24px 0 0; color: var(--paper-muted); }
+.token-list { margin-top: 24px; padding: 0; border-top: 1px solid var(--line); list-style: none; }
+.token-list > li { display: grid; grid-template-columns: minmax(150px, 0.8fr) minmax(190px, 1fr) minmax(300px, 1.4fr) auto; gap: 20px; align-items: center; padding: 18px 4px; border-bottom: 1px solid var(--line); }
 .token-name { display: grid; gap: 7px; min-width: 0; }
 .token-name strong { overflow-wrap: anywhere; }
-.token-name span { color: #d6ff43; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+.token-name span { color: var(--acid); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
 .token-list dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.token-list dd { margin-top: 5px; color: #eef0e8; font-size: 0.78rem; overflow-wrap: anywhere; }
+.token-list dd { margin-top: 5px; color: var(--paper); font-size: 0.78rem; overflow-wrap: anywhere; }
 .token-more { margin-top: 18px; }
 
 @media (max-width: 900px) {

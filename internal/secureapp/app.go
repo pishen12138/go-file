@@ -278,6 +278,7 @@ var routeInventory = []routeSpec{
 	{method: http.MethodGet, path: "/api/v1/me/policy", handler: (*app).p1GetEffectivePolicy},
 	{method: http.MethodGet, path: "/api/v1/me/stats", handler: (*app).p5GetMyStats},
 	{method: http.MethodGet, path: "/api/v1/admin/stats", handler: (*app).p5GetAdminStats},
+	{method: http.MethodGet, path: "/api/v1/admin/publication-stats", handler: (*app).p5PublicationStats},
 	{method: http.MethodGet, path: "/api/v1/settings/indexing", handler: (*app).p8GetIndexing},
 	{method: http.MethodPut, path: "/api/v1/settings/indexing", handler: (*app).p8PutIndexing},
 	{method: http.MethodGet, path: "/api/v1/tokens", handler: (*app).p1ListTokens},
@@ -730,7 +731,7 @@ func allowsPageQuery(r *http.Request) bool {
 	if r.URL.Path == "/api/v1/folders" || r.URL.Path == "/api/v1/resources" {
 		return true
 	}
-	if r.URL.Path == "/api/v1/publications" {
+	if r.URL.Path == "/api/v1/publications" || r.URL.Path == "/api/v1/admin/publication-stats" {
 		return true
 	}
 	parts := strings.Split(r.URL.Path, "/")

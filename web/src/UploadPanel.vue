@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from "vue";
+import { navigatePanel, panel, transfers } from "./workspace";
 import { parseImageUploadResponse, parseUploadResponse, uploadError, type UploadMetadata } from "./uploads";
 import { copyText, imageLinkSet } from "./linkTools";
 import QRCode from "./QRCode.vue";
-import type { Folder, Tag } from "./resources";
+import { folderOptions, type Folder, type Tag } from "./resources";
+import FolderPicker from './FolderPicker.vue';
 
 type UploadState = "queued" | "uploading" | "processing" | "succeeded" | "failed" | "unknown" | "checking";
 
@@ -16,6 +18,7 @@ interface UploadItem {
   errorCode: string;
   errorStatus: number;
   metadata: UploadMetadata;
+  destination: string;
   image: boolean;
   text: boolean;
   imagePublish: boolean;
@@ -31,6 +34,14 @@ const items = ref<UploadItem[]>([]);
 const input = ref<HTMLInputElement | null>(null);
 const folderID = ref<number | null>(null);
 const folders = ref<Folder[]>([]);
+const destinations = computed(() => folderOptions(folders.value));
+const root = computed(() => folders.value.find(f => f.parent_id === null));
+function chooseFolder(path: Folder[]) {
+  const known = new Map(folders.value.map(f => [f.id, f]));
+  for (const f of path) known.set(f.id, f);
+  folders.value = [...known.values()];
+  folderID.value = path[path.length - 1].id;
+}
 const tags = ref<Tag[]>([]);
 const title = ref("");
 const description = ref("");
@@ -70,6 +81,20 @@ const text = computed(() => locale.value === "en" ? {
 });
 
 const pending = computed(() => items.value.some((item) => item.state === "queued" || item.state === "uploading" || item.state === "processing"));
+watchEffect(() => { transfers.value = items.value.filter(item => item.state !== "succeeded").length; });
+const mode = ref<"files" | "text">("files");
+const quick = ref<HTMLDialogElement>();
+const popup = ref(false);
+let libraryFolder: number | null = null;
+function openQuick(event: Event) {
+  if (!authenticated.value || panel.value !== 'library' || document.querySelector('dialog[open]') || !libraryFolder || (event as CustomEvent).detail !== libraryFolder) return;
+  mode.value = 'files';
+  publishImages.value = false;
+  folderID.value = libraryFolder;
+  popup.value = true;
+  quick.value?.showModal();
+}
+const metadataOpen = ref(false);
 const canClear = computed(() => items.value.some((item) => item.state === "succeeded" || item.state === "failed"));
 
 function format(template: string, values: Record<string, string | number>): string {
@@ -91,10 +116,12 @@ function setBusy() {
 
 function add(files: Iterable<File>, textResource = false) {
   if (!authenticated.value || folderID.value === null) return;
+  const destination = destinations.value.find(f => f.id === folderID.value)?.path;
+  if (!destination) return;
   const metadata = { folderID: folderID.value, title: title.value, description: description.value, tagIDs: [...selectedTags.value].sort((a, b) => a - b) };
   for (const file of files) {
     const image = file.type.startsWith("image/") || /\.(?:jpe?g|png|gif|webp)$/i.test(file.name);
-    items.value.push({ id: nextID++, file, state: "queued", progress: 0, resourceID: null, errorCode: "", errorStatus: 0, metadata: { ...metadata, tagIDs: [...metadata.tagIDs] }, image: !textResource && image, text: textResource, imagePublish: !textResource && publishImages.value && image, imageURL: null, copyState: "" });
+    items.value.push({ id: nextID++, file, destination, state: "queued", progress: 0, resourceID: null, errorCode: "", errorStatus: 0, metadata: { ...metadata, tagIDs: [...metadata.tagIDs] }, image: !textResource && image, text: textResource, imagePublish: !textResource && publishImages.value && image, imageURL: null, copyState: "" });
   }
   pump();
 }
@@ -118,7 +145,8 @@ function drop(event: DragEvent) {
 }
 
 function paste(event: ClipboardEvent) {
-  if (!authenticated.value || document.getElementById("app-view")?.hidden !== false) return;
+  if (!authenticated.value || mode.value !== 'files' || document.querySelector('dialog[open]:not(.quick-upload)')) return;
+  if (panel.value !== 'upload' && !(panel.value === 'library' && quick.value?.open)) return;
   if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
   const files = [...(event.clipboardData?.items ?? [])]
     .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
@@ -263,6 +291,9 @@ function errorText(item: UploadItem): string {
 }
 
 function clearAll() {
+  quick.value?.close();
+  popup.value = false;
+  libraryFolder = null;
   epoch++;
   for (const abort of requests.values()) abort();
   requests.clear();
@@ -278,6 +309,8 @@ function clearAll() {
   description.value = "";
   selectedTags.value = [];
   publishImages.value = false;
+  mode.value = "files";
+  metadataOpen.value = false;
   textName.value = "note.txt";
   textBody.value = "";
   if (input.value) input.value.value = "";
@@ -296,9 +329,12 @@ function onLocale(event: Event) {
 function onLibraryContext(event: Event) {
   const detail = (event as CustomEvent<{ folderID?: number; folders?: Folder[]; tags?: Tag[] }>).detail;
   if (!detail || !Number.isSafeInteger(detail.folderID) || Number(detail.folderID) <= 0 || !Array.isArray(detail.folders) || !Array.isArray(detail.tags)) return;
-  folders.value = detail.folders;
+  const known = new Map(folders.value.map(f => [f.id, f]));
+  for (const f of detail.folders) known.set(f.id, f);
+  folders.value = [...known.values()];
   tags.value = detail.tags;
-  folderID.value = Number(detail.folderID);
+  if (!popup.value && (libraryFolder !== detail.folderID || folderID.value === null)) folderID.value = Number(detail.folderID);
+  libraryFolder = Number(detail.folderID);
   const available = new Set(tags.value.map((tag) => tag.id));
   selectedTags.value = selectedTags.value.filter((id) => available.has(id));
 }
@@ -314,6 +350,7 @@ onMounted(() => {
   window.addEventListener("gfs:session", onSession);
   window.addEventListener("gfs:locale", onLocale);
   window.addEventListener("gfs:library-context", onLibraryContext);
+  window.addEventListener('gfs:quick-upload', openQuick);
   window.addEventListener("pagehide", clearAll);
   window.addEventListener("pageshow", onPageShow);
   document.addEventListener("paste", paste);
@@ -325,6 +362,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("gfs:session", onSession);
   window.removeEventListener("gfs:locale", onLocale);
   window.removeEventListener("gfs:library-context", onLibraryContext);
+  window.removeEventListener('gfs:quick-upload', openQuick);
   window.removeEventListener("pagehide", clearAll);
   window.removeEventListener("pageshow", onPageShow);
   document.removeEventListener("paste", paste);
@@ -332,28 +370,42 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <Teleport to="#workspace"><dialog id="quick-upload" ref="quick" class="quick-upload" aria-labelledby="upload-title" @close="popup = false"></dialog></Teleport>
+  <Teleport to="#quick-upload" :disabled="!popup">
   <section class="upload-panel" aria-labelledby="upload-title">
     <div class="panel-index" aria-hidden="true">01</div>
     <div class="panel-heading">
       <p class="sequence">{{ text.sequence }}</p>
-      <h2 id="upload-title">{{ text.title }}</h2>
-      <p>{{ text.description }}</p>
+      <h2 id="upload-title">{{ mode === 'files' ? text.title : text.createText }}</h2>
+      <template v-if="popup">
+        <button class="button button-quiet" @click="quick?.close(); navigatePanel('upload')">{{ locale === 'en' ? 'Transfers' : '传输中心' }}</button>
+        <button class="button button-quiet" @click="quick?.close()">{{ locale === 'en' ? 'Close' : '关闭' }}</button>
+      </template>
+      <button v-else class="button button-quiet" @click="navigatePanel('library')">← {{ locale === 'en' ? 'My files' : '我的文件' }}</button>
     </div>
     <div class="upload-work">
+      <div class="resource-views">
+        <button class="button button-quiet" :aria-pressed="mode === 'files'" @click="mode = 'files'">{{ text.title }}</button>
+        <button class="button button-quiet" :aria-pressed="mode === 'text'" @click="mode = 'text'">{{ text.createText }}</button>
+      </div>
       <fieldset class="upload-metadata" :disabled="pending || folderID === null">
-        <legend>{{ text.metadata }}</legend>
-        <label><span>{{ text.target }}</span><select v-model.number="folderID"><option v-if="folderID === null" :value="null">{{ text.loadingFolders }}</option><option v-for="folder in folders" :key="folder.id" :value="folder.id">{{ folder.name ?? "/" }}</option></select></label>
+        <legend>{{ locale === 'en' ? 'Apply to new files' : '仅应用于之后添加的文件' }}</legend>
+        <label><span>{{ text.target }}</span><select v-model.number="folderID"><option v-if="folderID === null" :value="null">{{ text.loadingFolders }}</option><option v-for="folder in destinations" :key="folder.id" :value="folder.id">{{ folder.path }}</option></select></label>
+        <label class="publish-option" :hidden="mode !== 'files'"><input v-model="publishImages" type="checkbox"> {{ text.publishImages }}</label>
+        <button class="button button-quiet" type="button" :aria-expanded="metadataOpen" @click="metadataOpen = !metadataOpen">{{ metadataOpen ? '−' : '+' }} {{ text.resourceTitle }} · {{ text.resourceDescription }} · {{ text.tags }}</button>
+        <FolderPicker v-if="root" :root="root" :locale="locale" @choose="chooseFolder" />
+        <div class="upload-extra" :hidden="!metadataOpen">
         <label><span>{{ text.resourceTitle }}</span><input v-model="title" type="text" maxlength="255"></label>
         <label class="upload-description"><span>{{ text.resourceDescription }}</span><textarea v-model="description" maxlength="4096" rows="2"></textarea></label>
-        <label><input v-model="publishImages" type="checkbox"> {{ text.publishImages }}</label>
         <div class="upload-tags"><span>{{ text.tags }}</span><label v-for="tag in tags" :key="tag.id"><input v-model="selectedTags" type="checkbox" :value="tag.id"> {{ tag.name }}</label></div>
+        </div>
       </fieldset>
-      <label class="drop-zone" :class="{ 'drag-active': dragging }" @dragenter.prevent="dragging = true" @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="drop">
+      <label :hidden="mode !== 'files'" class="drop-zone" :class="{ 'drag-active': dragging }" @dragenter.prevent="dragging = true" @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="drop">
         <span class="drop-glyph" aria-hidden="true">+</span>
         <span class="drop-copy"><strong>{{ text.choose }}</strong><span>{{ text.paste }}</span></span>
        <input ref="input" type="file" multiple :aria-label="text.choose" :disabled="folderID === null" @change="choose">
       </label>
-      <form class="upload-metadata" @submit.prevent="createText">
+      <form :hidden="mode !== 'text'" class="upload-metadata" @submit.prevent="createText">
         <label><span>{{ text.textName }}</span><input v-model="textName" type="text" required maxlength="255" pattern=".*\.txt" :disabled="pending || folderID === null"></label>
         <label class="upload-description"><span>{{ text.textBody }}</span><textarea v-model="textBody" rows="4" maxlength="1048576" :disabled="pending || folderID === null"></textarea></label>
         <button class="button button-secondary" type="submit" :disabled="pending || folderID === null">{{ text.createText }}</button>
@@ -365,14 +417,14 @@ onBeforeUnmount(() => {
       <p v-else class="upload-empty">{{ text.empty }}</p>
       <ul v-if="items.length" class="upload-list" aria-live="polite">
         <li v-for="item in items" :key="item.id" :data-state="item.state">
-          <div class="upload-file"><strong>{{ item.file.name }}</strong><span>{{ formatBytes(item.file.size) }} / {{ folders.find((folder) => folder.id === item.metadata.folderID)?.name ?? "/" }}</span></div>
+          <div class="upload-file"><strong>{{ item.file.name }}</strong><span>{{ formatBytes(item.file.size) }} · {{ item.destination }}</span></div>
           <progress v-if="item.state === 'uploading' || item.state === 'processing'" max="100" :value="item.progress ?? undefined" :aria-label="format(text.progress, { name: item.file.name })"></progress>
           <p class="upload-result">{{ stateText(item) }}</p>
           <p v-if="item.state === 'failed' || item.state === 'unknown'" class="upload-error" role="alert">{{ errorText(item) }}</p>
           <div class="upload-actions">
             <button v-if="item.state === 'failed'" class="button button-secondary" type="button" @click="retry(item)">{{ text.retry }}</button>
             <button v-if="item.state === 'unknown' && item.resourceID !== null" class="button button-secondary" type="button" @click="recheck(item)">{{ text.recheck }}</button>
-             <button v-if="item.state === 'succeeded' || item.state === 'failed' || item.state === 'unknown'" class="button button-quiet" type="button" @click="remove(item)">{{ text.remove }}</button>
+             <button v-if="item.state === 'succeeded' || item.state === 'failed' || item.state === 'unknown'" class="button button-quiet" type="button" @click="remove(item)">{{ locale === 'en' ? 'Remove from queue' : '从队列移除' }}</button>
            </div>
             <div v-if="item.imageURL" class="image-link-tools">
               <button v-for="tool in Object.entries(imageLinkSet(item.imageURL, item.file.name))" :key="tool[0]" class="button button-quiet" type="button" @click="copyText(tool[1]).then(ok => item.copyState = ok ? tool[0] : 'failed')">{{ tool[0] === 'url' ? text.copyURL : tool[0] === 'markdown' ? text.copyMarkdown : tool[0] === 'html' ? text.copyHTML : text.copyBBCode }}<span v-if="item.copyState === tool[0]"> · {{ text.copied }}</span></button>
@@ -383,4 +435,5 @@ onBeforeUnmount(() => {
       </ul>
     </div>
   </section>
+  </Teleport>
 </template>

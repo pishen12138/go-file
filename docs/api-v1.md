@@ -156,6 +156,7 @@ P1 的 Token 管理 API 只接受浏览器 Session，不接受任何 Bearer Toke
 /api/v1/uploads/*
 /api/v1/me/stats
 /api/v1/admin/stats
+/api/v1/admin/publication-stats
 /api/v1/settings/*
 ```
 
@@ -694,7 +695,15 @@ HEAD 执行相同的初始 visibility/member 解析、visibility-before-Range、
 
 `monthly_egress` 返回 `period_start_utc`、`period_end_utc`（UTC 自然月起点和下一月起点，左闭右开）、`committed_bytes`（已结算的实际发送字节）、`reserved_bytes`（未释放的预留，包含 unknown 保守占用）；当前用户还返回有效 `limit_bytes`，管理员只返回全站合计，不虚构全站 quota。没有当月传输时返回零，不能省略月份。所有流量归属 Resource owner：登录下载（包括管理员读取他人文件）、公开附件/图片、Share 原始 GET 和对外 thumbnail 的正文均计入；上传、应用静态资源、健康检查和失败鉴权不计。GET 发送前按完整响应大小预留；不足时在写正文前按 `traffic_quota_exceeded` 拒绝，结算按实际发送字节，unknown 不静默释放。`HEAD` 无正文、无流量 reservation 或下载计数；P3 公开附件和 Share 均不提供 `304`。只有 P7 有效公开 inline 图片在鉴权及 ETag 命中后可返回 `304`，不增加下载次数或正文流量。
 
-统计 GET 的适用状态为 `200`、`400 invalid_request`（query/正文等）、`401 unauthenticated`、`403 permission_denied`、`429 rate_limited`、`500 internal_error` 和 `503 service_unavailable`；不提供其他 stats methods、按日/来源分析或历史月查询。
+统计 GET 的适用状态为 `200`、`400 invalid_request`（query/正文等）、`401 unauthenticated`、`403 permission_denied`、`429 rate_limited`、`500 internal_error` 和 `503 service_unavailable`。
+
+#### 管理员公开访问分析（独立只读增量）
+
+`GET /api/v1/admin/publication-stats?days=7` 仅限有效管理员浏览器 Session，拒绝 Bearer；必须恰好一个 `days=7` 或 `days=30`，无正文。沿用上述统计响应头和错误码。旧统计接口仍不接受查询参数。
+
+- `as_of_utc` 是 UTC 采样时刻，`daily` 从包含当天的第一个 UTC 日零时起算至采样时刻（含），按日升序恰好 7 或 30 项 `{date,views,downloads}`。缺失日补零；`has_history` 表示截至采样时刻是否存在任一公开事件，包括窗口以前。失败不补零。
+- 只计公开发布的 `view`、`download` 事件；后者为开始发送的计数，非成功传输数或字节。历史合计包含后来撤下的发布。私密分享、登录下载及独立访客不在统计内。
+- `top` 为当前有效、未阻断的发布代次按两种指标各取正值前 10 的并集（并列按发布编号升序），去重后按 `publication_id` 升序。每行 `{publication_id,name,views,downloads}` 使用当前文件名。前端按所选指标排序取前 10。无匹配返回 `[]`。不返回 URL、IP 或账户信息。
 
 ## P6 Resource 回收、恢复与永久删除 API
 

@@ -1,48 +1,56 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { formatBytes, parseUsageStats, usagePercent, type UsageStats } from "./stats";
+import { parseUsageStats, type UsageStats } from "./stats";
+import UsageCards from "./UsageCards.vue";
 
 const locale = ref(document.documentElement.lang === "en" ? "en" : "zh-CN");
 const authenticated = ref(false);
 const loading = ref(false);
 const failed = ref(false);
 const stats = ref<UsageStats | null>(null);
+let epoch = 0;
+let refreshQueued = false;
 
 const text = computed(() => locale.value === "en" ? {
   eyebrow: "Account capacity", title: "Usage at a glance", refresh: "Refresh", loading: "Reading authoritative usage...",
-  error: "Usage is unavailable.", storage: "Stored files", transfer: "Monthly transfer", bandwidth: "Download limit",
-  unlimited: "Unlimited", reserved: "reserved", files: "files", noLimit: "No limit"
+  error: "Usage is unavailable."
 } : {
   eyebrow: "账户容量", title: "用量概览", refresh: "刷新", loading: "正在读取权威用量...",
-  error: "暂时无法读取用量。", storage: "已存文件", transfer: "本月流量", bandwidth: "下载限速",
-  unlimited: "不限", reserved: "预留", files: "个文件", noLimit: "不限速"
+  error: "暂时无法读取用量。"
 });
-
-const storagePercent = computed(() => stats.value ? usagePercent(stats.value.storage.committed_bytes, stats.value.storage.reserved_bytes, stats.value.storage.limit_bytes) : null);
-const egressPercent = computed(() => stats.value ? usagePercent(stats.value.monthly_egress.committed_bytes, stats.value.monthly_egress.reserved_bytes, stats.value.monthly_egress.limit_bytes) : null);
-const bytes = (value: number) => formatBytes(value, locale.value);
-const limit = (value: number) => value === 0 ? text.value.unlimited : bytes(value);
 
 async function load() {
   if (!authenticated.value || loading.value) return;
+  const requestEpoch = epoch;
   loading.value = true;
   failed.value = false;
   try {
     const response = await fetch("/api/v1/me/stats", { credentials: "same-origin", headers: { Accept: "application/json" } });
     if (!response.ok) throw new Error("usage request failed");
-    stats.value = parseUsageStats(await response.json());
+    const next = parseUsageStats(await response.json());
+    if (requestEpoch === epoch) stats.value = next;
   } catch {
+    if (requestEpoch !== epoch) return;
     stats.value = null;
     failed.value = true;
   } finally {
-    loading.value = false;
+    if (requestEpoch === epoch) {
+      loading.value = false;
+      if (refreshQueued) {
+        refreshQueued = false;
+        void load();
+      }
+    }
   }
 }
 
 function onSession(event: Event) {
+  epoch++;
+  refreshQueued = false;
+  loading.value = failed.value = false;
+  stats.value = null;
   authenticated.value = Boolean((event as CustomEvent<{ authenticated?: boolean }>).detail?.authenticated);
   if (authenticated.value) void load();
-  else stats.value = null;
 }
 
 function onLocale(event: Event) {
@@ -50,7 +58,8 @@ function onLocale(event: Event) {
 }
 
 function onResourcesChanged() {
-  void load();
+  if (loading.value) refreshQueued = true;
+  else void load();
 }
 
 onMounted(() => {
@@ -64,6 +73,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  epoch++;
   window.removeEventListener("gfs:session", onSession);
   window.removeEventListener("gfs:locale", onLocale);
   window.removeEventListener("gfs:resources-changed", onResourcesChanged);
@@ -81,23 +91,6 @@ onBeforeUnmount(() => {
     </header>
     <p v-if="loading && !stats" class="status-line" role="status">{{ text.loading }}</p>
     <p v-if="failed" class="status-line error" role="alert">{{ text.error }}</p>
-    <div v-if="stats" class="usage-grid">
-      <article class="usage-card">
-        <h3>{{ text.storage }}</h3>
-        <strong>{{ bytes(stats.storage.committed_bytes) }} / {{ limit(stats.storage.limit_bytes) }}</strong>
-        <progress v-if="storagePercent !== null" :value="storagePercent" max="100">{{ storagePercent }}%</progress>
-        <p>{{ stats.storage.committed_count }} {{ text.files }} · {{ bytes(stats.storage.reserved_bytes) }} {{ text.reserved }}</p>
-      </article>
-      <article class="usage-card">
-        <h3>{{ text.transfer }}</h3>
-        <strong>{{ bytes(stats.monthly_egress.committed_bytes) }} / {{ limit(stats.monthly_egress.limit_bytes) }}</strong>
-        <progress v-if="egressPercent !== null" :value="egressPercent" max="100">{{ egressPercent }}%</progress>
-        <p>{{ bytes(stats.monthly_egress.reserved_bytes) }} {{ text.reserved }}</p>
-      </article>
-      <article class="usage-card usage-card-accent">
-        <h3>{{ text.bandwidth }}</h3>
-        <strong>{{ stats.effective_download_bandwidth_bps === 0 ? text.noLimit : bytes(stats.effective_download_bandwidth_bps) + "/s" }}</strong>
-      </article>
-    </div>
+    <UsageCards v-if="stats" :stats="stats" :locale="locale" />
   </section>
 </template>

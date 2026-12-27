@@ -26,6 +26,20 @@ export interface Folder {
   updated_at: string;
 }
 
+export function folderOptions(folders: Folder[], exclude?: number) {
+  const byID = new Map(folders.map(f => [f.id, f]));
+  return folders.flatMap(folder => {
+    const names: string[] = [];
+    let node: Folder | undefined = folder;
+    while (node && node.id !== exclude && names.length < folders.length) {
+      if (node.parent_id === null) return [{ id: folder.id, path: '/' + names.reverse().join('/') }];
+      names.push(node.name!);
+      node = byID.get(node.parent_id);
+    }
+    return [];
+  });
+}
+
 export interface Tag {
   id: number;
   name: string;

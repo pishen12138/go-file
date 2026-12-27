@@ -10,6 +10,8 @@ const resources = ref<Resource[]>([]);
 const hasMore = ref(false);
 const nextCursor = ref<string | null>(null);
 const confirmingID = ref<number | null>(null);
+const confirmation = ref<HTMLDialogElement>();
+const target = computed(() => resources.value.find(r => r.id === confirmingID.value));
 const blockedIDs = ref<number[]>([]);
 const busyID = ref<number | null>(null);
 const busyAction = ref<"restore" | "purge" | null>(null);
@@ -18,7 +20,7 @@ let epoch = 0;
 let refreshPending = false;
 
 const text = computed(() => locale.value === "en" ? {
-  sequence: "03 / Recycle bin", title: "Recoverable files", description: "Restore resources or request permanent deletion before background cleanup claims them.",
+  sequence: "03 / Recycle bin", title: "Recoverable files", description: "Restore before cleanup starts. Restoring a file does not publish it again.",
   refresh: "Refresh", loading: "Loading recycle bin...", empty: "The recycle bin is empty.", loadMore: "Load more",
   restore: "Restore", restoring: "Restoring...", purge: "Delete permanently", confirmPurge: "Confirm permanent deletion", purging: "Requesting deletion...",
   restored: "Resource restored.", purged: "Permanent deletion requested; background cleanup will remove the file.",
@@ -26,7 +28,7 @@ const text = computed(() => locale.value === "en" ? {
   conflict: "The resource changed concurrently. Current server state was re-read.", error: "The recycle bin request could not be completed.",
   size: "Size", updated: "Updated", id: "Resource {id}"
 } : {
-  sequence: "03 / 回收站", title: "可恢复的文件", description: "在后台清理任务领取前恢复资源，或请求永久删除。",
+  sequence: "03 / 回收站", title: "可恢复的文件", description: "请在清理开始前恢复文件。恢复后不会自动重新公开。",
   refresh: "刷新", loading: "正在读取回收站...", empty: "回收站为空。", loadMore: "加载更多",
   restore: "恢复", restoring: "正在恢复...", purge: "永久删除", confirmPurge: "确认永久删除", purging: "正在提交删除请求...",
   restored: "资源已恢复。", purged: "永久删除请求已提交，文件将由后台清理。",
@@ -128,13 +130,16 @@ async function reconcile(resource: Resource, kind: "uncertain" | "conflict", req
   }
 }
 
-async function mutate(resource: Resource, action: "restore" | "purge") {
+async function mutate(resource: Resource, action: "restore" | "purge", confirmed = false) {
   if (busy.value || loading.value || blockedIDs.value.includes(resource.id)) return;
   if (action === "restore") confirmingID.value = null;
-  if (action === "purge" && confirmingID.value !== resource.id) {
+  if (action === "purge" && !confirmed) {
     confirmingID.value = resource.id;
+    confirmation.value?.showModal();
     return;
   }
+  if (action === "purge" && resource.id !== confirmingID.value) return;
+  confirmation.value?.close();
   const requestEpoch = epoch;
   confirmingID.value = null;
   busyID.value = resource.id;
@@ -179,6 +184,7 @@ async function mutate(resource: Resource, action: "restore" | "purge") {
 }
 
 function clear() {
+  confirmation.value?.close();
   epoch++;
   loading.value = false;
   setBusy(false);
@@ -261,6 +267,13 @@ onBeforeUnmount(() => {
         </div>
       </li>
     </ul>
+    <dialog ref="confirmation" class="danger-dialog" aria-labelledby="purge-title" @close="confirmingID = null">
+      <h3 id="purge-title">{{ text.confirmPurge }}</h3>
+      <strong>{{ target?.name }}</strong>
+      <p>{{ locale === 'en' ? 'This file cannot be restored after deletion.' : '删除后无法恢复该文件。' }}</p>
+      <button autofocus class="button button-quiet" @click="confirmation?.close()">{{ locale === 'en' ? 'Cancel' : '取消' }}</button>
+      <button class="button button-danger" :disabled="!target || busy || loading" @click="target && mutate(target, 'purge', true)">{{ text.confirmPurge }}</button>
+    </dialog>
     <button v-if="hasMore" class="button button-secondary recycle-more" type="button" :disabled="loading || busy" @click="load(true)">{{ text.loadMore }}</button>
   </section>
 </template>
