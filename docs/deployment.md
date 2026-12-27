@@ -37,12 +37,12 @@ sudo ls -ld /etc/go-file-platform{,-state,.restore-pending} /var/lib/go-file-pla
 
 ## 使用预编译包
 
-如果已有维护者提供的 Linux amd64 安装包和对应的 `SHA256SUMS`，可跳过编译。候选文件尚未公开发行。使用 Docker 的读者请改看 [Docker 安装](docker.md)。
+从 [RC2 预发行页](https://github.com/pishen12138/go-file/releases/tag/v1.0.0-rc.2) 下载 Linux amd64 安装包和对应的 `SHA256SUMS`，可跳过编译。使用 Docker 的读者请改看 [Docker 安装](docker.md)。
 
-在空目录中放入安装包和校验文件，以下以 `v1.0.0-rc.1` 为例。核对文件来源后执行：
+在空目录中放入安装包和校验文件，以下以 `v1.0.0-rc.2` 为例。核对文件来源后执行：
 
 ```bash
-pkg=go-file-platform-v1.0.0-rc.1-linux-amd64.tar.gz
+pkg=go-file-platform-v1.0.0-rc.2-linux-amd64.tar.gz
 grep -F "  $pkg" SHA256SUMS | sha256sum -c -
 ```
 

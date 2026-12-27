@@ -1,6 +1,6 @@
 # Docker Compose 安装：GHCR 或离线镜像 + SQLite
 
-本页适用于 `v1.0.0-rc.1` 的固定目录部署。新开发构建可选[单卷简易启动](quick.md)。两种布局不能直接共用数据卷。
+本页适用于 `v1.0.0-rc.2` 的固定目录部署。新建实例可选[单卷简易启动](quick.md)。两种布局不能直接共用数据卷。
 
 适用于一台装有 Docker Engine 和 Compose 插件的 Linux x86_64 测试机。数据库和上传文件保存在宿主机上，容器重建后仍可使用。仅限可信隔离局域网，HTTP 会明文传输密码和文件。模板使用宿主网络，直接监听 `0.0.0.0:3000`，请先限制防火墙来源。
 
@@ -10,8 +10,8 @@
 
 仅离线安装需要将以下文件放入同一个空目录：
 
-- `go-file-platform-v1.0.0-rc.1-docker-linux-amd64.tar.gz`：只在离线安装时需要。
-- `go-file-platform-v1.0.0-rc.1-linux-amd64.tar.gz`：配置、工具及同版程序。备份工具需要保留程序，宿主机不启动它。
+- `go-file-platform-v1.0.0-rc.2-docker-linux-amd64.tar.gz`：只在离线安装时需要。
+- `go-file-platform-v1.0.0-rc.2-linux-amd64.tar.gz`：配置、工具及同版程序。备份工具需要保留程序，宿主机不启动它。
 - `SHA256SUMS`：两个文件的校验值。
 
 先按[准备机器](deployment.md#准备机器)检查系统、账号、端口和旧数据。确认本机 Docker 可用，项目列表没有 `go-file-platform`，镜像列表没有同名标签。已有同名实例请按[升级说明](../deploy/systemd/SQLITE-COMPOSE.md)处理。
@@ -29,8 +29,8 @@ sudo docker image ls go-file-platform
 **在线安装**：直接拉取指定版本，再按固定摘要运行版本检查。请保留 `image` 变量，后面创建容器时还会用到。
 
 ```bash
-sudo docker pull ghcr.io/pishen12138/go-file-platform:v1.0.0-rc.1
-image=ghcr.io/pishen12138/go-file-platform@sha256:69f06d4c4f6436454d8d416ea75f08a9128bbc1dd64648878c5fedaf814e7715
+sudo docker pull ghcr.io/pishen12138/go-file-platform:v1.0.0-rc.2
+image=ghcr.io/pishen12138/go-file-platform@sha256:23741bf3edffc49f2fc97ecdb9153e2813aa68e83e8104989717681b0a498de4
 sudo docker run --pull=never --rm --network none "$image" version
 ```
 
@@ -38,12 +38,12 @@ sudo docker run --pull=never --rm --network none "$image" version
 
 ```bash
 sha256sum -c SHA256SUMS &&
-sudo docker load -i go-file-platform-v1.0.0-rc.1-docker-linux-amd64.tar.gz
-image=go-file-platform@sha256:69f06d4c4f6436454d8d416ea75f08a9128bbc1dd64648878c5fedaf814e7715
+sudo docker load -i go-file-platform-v1.0.0-rc.2-docker-linux-amd64.tar.gz
+image=go-file-platform@sha256:23741bf3edffc49f2fc97ecdb9153e2813aa68e83e8104989717681b0a498de4
 sudo docker run --pull=never --rm --network none "$image" version
 ```
 
-应看到 `v1.0.0-rc.1` 和以 `c697c7f` 开头的提交号。若离线导入后无法按摘要找到镜像，请检查 `sudo docker image inspect go-file-platform:v1.0.0-rc.1 --format '{{json .RepoDigests}}'`。部分旧版镜像存储不会恢复摘要，请使用支持保留摘要的 Docker 环境，勿改成 `latest`。
+应看到 `v1.0.0-rc.2` 和以 `fabf9d0` 开头的提交号。若离线导入后无法按摘要找到镜像，请检查 `sudo docker image inspect go-file-platform:v1.0.0-rc.2 --format '{{json .RepoDigests}}'`。部分旧版镜像存储不会恢复摘要，请使用支持保留摘要的 Docker 环境，勿改成 `latest`。
 
 ## 3. 准备宿主目录
 
@@ -53,12 +53,12 @@ sudo docker run --pull=never --rm --network none "$image" version
 work=$(mktemp -d "$HOME/gfp-docker.XXXXXXXX")
 git init -q "$work/source"
 cd "$work/source"
-git fetch --depth=1 https://github.com/pishen12138/go-file.git c697c7f8f32df46fbd736da481a4a917ec445fc8
+git fetch --depth=1 https://github.com/pishen12138/go-file.git fabf9d098766600f6bd6ec5e410700d1522079b1
 git checkout FETCH_HEAD -- deploy/systemd
 cid=$(sudo docker create --network none "$image" version) &&
   sudo docker cp "$cid:/go-file" "$work/gfp" &&
   sudo docker rm "$cid"
-echo "e18cdf07ad1d7facf1b55566a7996aebbf5b5164a1b7ddbddfefea8eb1052eff  $work/gfp" | sha256sum -c -
+echo "3210303eeb835a209d9de208177f6e15650a4333a280c26c389eb18a0ee04432  $work/gfp" | sha256sum -c -
 ```
 
 看到 `gfp: OK` 后，跳过下一段离线解压命令。校验失败请停止安装。
@@ -66,7 +66,7 @@ echo "e18cdf07ad1d7facf1b55566a7996aebbf5b5164a1b7ddbddfefea8eb1052eff  $work/gf
 **离线安装**：只需解压程序包。
 
 ```bash
-tar xzf go-file-platform-v1.0.0-rc.1-linux-amd64.tar.gz
+tar xzf go-file-platform-v1.0.0-rc.2-linux-amd64.tar.gz
 cd go-file-platform
 work=$PWD
 ```

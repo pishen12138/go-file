@@ -1,6 +1,6 @@
 # 简易启动：一个数据目录，网页创建管理员
 
-适合 Linux 单机、SQLite 和可信隔离局域网。**仅新开发版支持，`v1.0.0-rc.1` 不含本命令**。运行 `./gfp help` 或 `docker run --rm go-file:local help` 应能看到 `quick-http`。已安装的实例继续使用原启动命令，不要将旧数据卷挂入新布局。
+适合 Linux amd64 单机、SQLite 和可信隔离局域网。**从 `v1.0.0-rc.2` 开始支持**。已有 RC1 实例继续使用原启动命令，不要将旧数据卷挂入新布局。
 
 `quick-http` 显式选择明文 HTTP，默认监听 `0.0.0.0:3000`，密码、令牌和文件均未加密。限制防火墙来源，不要映射到公网。需要 HTTPS、反向代理或 MySQL 时使用[固定目录部署](deployment.md)。
 
@@ -8,10 +8,10 @@
 
 ### Docker
 
-以下假定本地镜像名为 `go-file:local`。先确认容器名 `go-file`、卷名 `go-file-data` 和端口 3000 未被占用。使用 Docker 命名卷可免去手动配置 UID 和目录权限。
+先确认容器名 `go-file`、卷名 `go-file-data` 和端口 3000 未被占用。使用 Docker 命名卷可免去手动配置 UID 和目录权限。在线安装直接执行下方命令。离线安装先按[离线镜像说明](docker.md#2-选择一种方式获取镜像)校验和导入，然后将本页镜像名换成 `go-file-platform:v1.0.0-rc.2`。
 
 ```bash
-docker run -d --name go-file --restart unless-stopped --stop-timeout 40 -p 3000:3000 -v go-file-data:/data go-file:local quick-http /data
+docker run -d --name go-file --restart unless-stopped --stop-timeout 40 -p 3000:3000 -v go-file-data:/data ghcr.io/pishen12138/go-file-platform:v1.0.0-rc.2 quick-http /data
 ```
 
 首次创建管理员时在服务器终端查看一次性令牌：
@@ -25,18 +25,18 @@ docker exec go-file cat /data/secrets/setup.key
 在仓库根目录运行，使用[简易模板](../deploy/compose.simple.yml)。以后操作同一实例时保持项目名和卷名不变。Compose 默认创建 `go-file_data`，与上面单命令示例的 `go-file-data` 是两个卷，切勿交替使用。
 
 ```bash
-export APP_IMAGE=go-file:local
+export APP_IMAGE=ghcr.io/pishen12138/go-file-platform:v1.0.0-rc.2
 docker compose -p go-file -f deploy/compose.simple.yml up -d
 docker compose -p go-file -f deploy/compose.simple.yml exec app cat /data/secrets/setup.key
 ```
 
 ### NAS、宝塔和 1Panel
 
-若面板支持 Docker Compose 项目，在容器管理中导入上面的简易模板，设置项目名 `go-file` 和项目环境变量 `APP_IMAGE=go-file:local`。先确认已导入支持 `quick-http` 且与主机 CPU 架构匹配的镜像。仅支持单容器表单时按下表填写。
+若面板支持 Docker Compose 项目，在容器管理中导入上面的简易模板，设置项目名 `go-file` 和上面的项目环境变量 `APP_IMAGE`。先确认主机 CPU 架构与镜像匹配。仅支持单容器表单时按下表填写。
 
 | 字段 | 值 |
 |---|---|
-| 镜像、容器名 | `go-file:local`、`go-file` |
+| 镜像、容器名 | `ghcr.io/pishen12138/go-file-platform:v1.0.0-rc.2`、`go-file` |
 | 启动命令（保留镜像入口） | `quick-http /data` |
 | 端口 | 主机 TCP 3000 → 容器 TCP 3000 |
 | 持久化 | 新命名卷 `go-file-data` → `/data`，读写 |
@@ -46,7 +46,7 @@ docker compose -p go-file -f deploy/compose.simple.yml exec app cat /data/secret
 
 ### Linux 程序
 
-使用普通账号在自己的私有工作目录运行[从源码构建](deployment.md#构建程序)的程序。以下假定程序名为 `gfp`。默认使用当前目录下的 `data`，也可以执行 `./gfp quick-http /绝对路径` 指定目录。
+使用普通账号在自己的私有工作目录运行[校验并解压的预编译程序](deployment.md#使用预编译包)。以下假定程序名为 `gfp`。默认使用当前目录下的 `data`，也可以执行 `./gfp quick-http /绝对路径` 指定目录。
 
 ```bash
 ./gfp quick-http
@@ -81,7 +81,7 @@ docker inspect -f '{{.State.ExitCode}}' go-file
 ```bash
 set -o pipefail
 backup=$(mktemp -d "$HOME/go-file-backup.XXXXXXXX") &&
-docker run --rm --network none --volumes-from go-file:ro --entrypoint tar go-file:local -C /data -cf - . |
+docker run --rm --network none --volumes-from go-file:ro --entrypoint tar ghcr.io/pishen12138/go-file-platform:v1.0.0-rc.2 -C /data -cf - . |
   age -r "${AGE_RECIPIENT:?请指定公开收件人}" -o "$backup/data.tar.age" &&
   sha256sum "$backup/data.tar.age"
 ```
